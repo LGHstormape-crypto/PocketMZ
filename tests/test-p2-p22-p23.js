@@ -293,8 +293,50 @@ function testPostProcAndCompat() {
   assert.strictEqual(compatCtx.process.env.POCKETMZ_WIN_SCALE, 'off');
 }
 
+function testMz30FpsTimeThrottle() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mz/20-render-windows.js'), 'utf8');
+  const idx = code.indexOf('    // 9. Off-screen character sprites');
+  assert.ok(idx > 0);
+  const fpsSection = code.slice(0, idx);
+
+  let fakeNow = 100;
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    performance: { now: () => fakeNow },
+    ConfigManager: { makeData: () => ({}), applyData() {} },
+    Window_Options: { prototype: { addGeneralOptions() {}, statusText: () => '', processOk() {}, cursorRight() {}, cursorLeft() {}, findSymbol: () => 0, redrawItem() {}, playCursorSound() {} } },
+    Scene_Options: { prototype: { maxCommands: () => 5 } },
+    Graphics: { _canRender: () => true },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(fpsSection, ctx);
+
+  // 30 fps mode with 16 ms ticks: 100 -> render, 116 -> skip, 133 -> render
+  ctx.ConfigManager.gkdFrameRate = 30;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+  fakeNow = 116;
+  assert.strictEqual(ctx.Graphics._canRender(), false);
+  fakeNow = 133;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+
+  // 30 fps mode with slow 45 ms ticks: never drop frames
+  fakeNow = 178;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+  fakeNow = 223;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+
+  // 60 fps mode with 16 ms ticks: render every tick
+  ctx.ConfigManager.gkdFrameRate = 60;
+  fakeNow = 239;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+  fakeNow = 255;
+  assert.strictEqual(ctx.Graphics._canRender(), true);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
 testPostProcAndCompat();
+testMz30FpsTimeThrottle();
 console.log('[test-p2-p22-p23] OK');

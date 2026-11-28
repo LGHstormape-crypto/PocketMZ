@@ -56,12 +56,18 @@
         this.redrawItem(this.findSymbol(FPS_KEY));
         this.playCursorSound();
     };
-    let frameNo = 0;
+    let lastRenderAt = 0;
     const _canRender = Graphics._canRender;
     Graphics._canRender = function() {
-        frameNo++;
-        if (ConfigManager[FPS_KEY] !== 60 && (frameNo & 1)) return false;
-        return _canRender.call(this);
+        if (!_canRender.call(this)) return false;
+        if (ConfigManager[FPS_KEY] !== 60) {
+            const now = performance.now();
+            if (lastRenderAt && now - lastRenderAt < 1000 / 30 - 4) return false;
+            lastRenderAt = now;
+        } else {
+            lastRenderAt = 0;
+        }
+        return true;
     };
     // Window_Options may be taller now; let it scroll if the screen is full.
     const _maxCommands = Scene_Options.prototype.maxCommands;
