@@ -488,10 +488,22 @@ class WebGLRenderingContext {
     if (b !== GL.UNSIGNED_BYTE) this._stub('texImage2D(source) type 0x' + b.toString(16));
     this._recordTexMem(target, level, px.width, px.height, a, b);
     if (px.vid && p.vidUploadTex) { p.vidUploadTex(px.vid, target, level, ifmt, a, b, this._flipY, this._premul, false, 0, 0); return; }
+    const tex2d = target === GL.TEXTURE_2D ? this._bound.tex2d[this._activeUnit] : null;
     if (px.cv) {
-      if (a === GL.RGBA && px.width > 0 && px.height > 0) { p.texImageCv(target, level, ifmt, a, b, px.cv, this._flipY, this._premul, false, 0, 0); return; }
+      if (a === GL.RGBA && px.width > 0 && px.height > 0) {
+        const meta = tex2d && tex2d._cvMeta;
+        const canReuse = !!(level === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
+          meta.ifmt === ifmt && meta.flipY === this._flipY && meta.premul === this._premul);
+        const res = p.texImageCv(target, level, ifmt, a, b, px.cv, this._flipY, this._premul, false, 0, 0, tex2d ? tex2d._id : 0, canReuse);
+        if (tex2d && level === 0) {
+          tex2d._cvBgra = (res === 2);
+          tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt, flipY: this._flipY, premul: this._premul };
+        }
+        return;
+      }
       px = { width: px.width, height: px.height, data: px.width > 0 && px.height > 0 ? p.cvReadRGBA(px.cv) : null };
     }
+    if (tex2d && level === 0) { tex2d._cvMeta = null; tex2d._cvBgra = false; }
     if (!px.data) { p.texImage2D(target, level, ifmt, px.width, px.height, 0, a, b, null, false, false); return; }
     p.pixelStorei(GL.UNPACK_ALIGNMENT, 1);   // converted rows may not be 4-byte multiples
     p.texImage2D(target, level, ifmt, px.width, px.height, 0, a, b, this._convert(px, a), this._flipY, this._premul);
@@ -503,13 +515,27 @@ class WebGLRenderingContext {
     // (target, level, xoffset, yoffset, format, type, source)
     let px = this._srcPixels(c);
     if (px.vid && p.vidUploadTex) { p.vidUploadTex(px.vid, target, level, 0, a, b, this._flipY, this._premul, true, xo, yo); return; }
+    const tex2d = target === GL.TEXTURE_2D ? this._bound.tex2d[this._activeUnit] : null;
     if (px.cv) {
-      if (a === GL.RGBA && px.width > 0 && px.height > 0) { p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo); return; }
+      if (a === GL.RGBA && px.width > 0 && px.height > 0) {
+        const meta = tex2d && tex2d._cvMeta;
+        const canReuse = !!(level === 0 && xo === 0 && yo === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
+          meta.flipY === this._flipY && meta.premul === this._premul);
+        p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo, tex2d ? tex2d._id : 0, canReuse);
+        return;
+      }
       px = { width: px.width, height: px.height, data: px.width > 0 && px.height > 0 ? p.cvReadRGBA(px.cv) : null };
     }
+    if (tex2d && level === 0) tex2d._cvMeta = null;
     if (!px.data) return;
+    let upFmt = a, upData = this._convert(px, a);
+    if (tex2d && tex2d._cvBgra && a === GL.RGBA) {
+      const sw = new Uint8Array(upData.length);
+      for (let i = 0; i < upData.length; i += 4) { sw[i] = upData[i + 2]; sw[i + 1] = upData[i + 1]; sw[i + 2] = upData[i]; sw[i + 3] = upData[i + 3]; }
+      upFmt = 0x80E1; upData = sw;
+    }
     p.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
-    p.texSubImage2D(target, level, xo, yo, px.width, px.height, a, b, this._convert(px, a), this._flipY, this._premul);
+    p.texSubImage2D(target, level, xo, yo, px.width, px.height, upFmt, b, upData, this._flipY, this._premul);
     p.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);
   }
   readPixels(x, y, w, h, fmt, type, buf) { this._pmz.readPixels(x, y, w, h, fmt, type, buf); }   // window pixels when the default framebuffer is bound (physical coordinates)
@@ -530,6 +556,7 @@ class WebGLRenderingContext {
   }
   isFramebuffer(f) { return !!f && !f._deleted; }
   framebufferTexture2D(t, a, tt, tex, l) {
+    if (tex) { tex._cvMeta = null; tex._cvBgra = false; }
     if (this._fb && this._fb._att) this._fb._att[a] = (tex && !tex._deleted) ? tex : null;
     this._pmz.framebufferTexture2D(t, a, tt, id(tex), l);
   }

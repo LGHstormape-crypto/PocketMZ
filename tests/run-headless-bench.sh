@@ -102,6 +102,17 @@ if command -v xvfb-run >/dev/null 2>&1; then
 else
   "${SH_CMD[@]}"
 fi
+
+echo "=== Verifying Canvas2D BGRA + dirty-rect pixel accuracy on llvmpipe ==="
+BH_CMD=(
+  env LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy
+  PMZ_RT_DIR="$RT_DIR" "$NODE_BIN" "$REPO/tests/bench-heavy.js" --verify
+)
+if command -v xvfb-run >/dev/null 2>&1; then
+  xvfb-run -a -s "-screen 0 640x480x24" "${BH_CMD[@]}"
+else
+  "${BH_CMD[@]}"
+fi
 XVFB=""
 if command -v xvfb-run >/dev/null 2>&1; then
   XVFB="xvfb-run -a -s \"-screen 0 640x480x24\""

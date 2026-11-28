@@ -10,10 +10,13 @@ Modes:
 
 import argparse
 import glob
+import hashlib
 import json
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import time
 
 TELEMETRY_DIR = "/storage/pocketmz/telemetry"
@@ -536,10 +539,183 @@ def run_report(args):
     return 0
 
 
+def _parse_jsonl(path):
+    start_ev, end_ev = None, None
+    sys_rows, win_rows, stutters, scenes = [], [], [], []
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            kind = ev.get("ev")
+            if kind == "start":
+                start_ev = ev
+            elif kind == "end":
+                end_ev = ev
+            elif kind == "sys":
+                sys_rows.append(ev)
+            elif kind == "win":
+                win_rows.append(ev)
+            elif kind == "stutter":
+                stutters.append(ev)
+            elif kind == "scene":
+                scenes.append(ev)
+    return start_ev, end_ev, sys_rows, win_rows, stutters, scenes
+
+
+def build_summary(path, anonymize=False):
+    start_ev, end_ev, sys_rows, win_rows, stutters, _ = _parse_jsonl(path)
+    raw_game = (start_ev or {}).get("game") or os.path.splitext(os.path.basename(path))[0]
+    game_id = hashlib.sha256(str(raw_game).encode("utf-8")).hexdigest()[:12] if anonymize else str(raw_game)
+    rt = (start_ev or {}).get("rt") or "unknown"
+    dur_sec = end_ev["durSec"] if end_ev and "durSec" in end_ev else max([r.get("up", 0) for r in sys_rows + win_rows] or [0])
+
+    wins = [r for r in win_rows if isinstance(r.get("win"), dict) and r["win"].get("n", 0) > 0]
+    if wins:
+        tot_n = sum(r["win"]["n"] for r in wins)
+        w_avg_ms = sum(r["win"]["avgMs"] * r["win"]["n"] for r in wins) / tot_n
+        avg_fps = round(1000.0 / w_avg_ms, 1) if w_avg_ms > 0 else 0.0
+        p50s = sorted(r["win"]["p50"] for r in wins)
+        fps = {
+            "avg": avg_fps,
+            "p50": round(p50s[len(p50s) // 2], 1),
+            "p95": round(max(r["win"]["p95"] for r in wins), 1),
+            "p99": round(max(r["win"]["p99"] for r in wins), 1),
+        }
+    else:
+        fps = {"avg": 0.0, "p50": 0.0, "p95": 0.0, "p99": 0.0}
+
+    def peak(rows, key):
+        vals = [r[key] for r in rows if key in r and r[key] is not None]
+        return round(max(vals), 1) if vals else None
+
+    peak_mem = {
+        "rssMB": peak(sys_rows, "rssMB"),
+        "drmResMB": peak(sys_rows, "drmResMB"),
+        "swapMB": peak(sys_rows, "swapMB"),
+        "heapMB": peak(win_rows, "heapMB"),
+        "canvasMB": peak(win_rows, "canvasMB"),
+        "imageMB": peak(win_rows, "imageMB"),
+    }
+
+    last_w = win_rows[-1] if win_rows else {}
+    gl_errs = int(last_w.get("glErrs", 0) or 0)
+    other_errs = int(last_w.get("otherErrs", 0) or 0)
+    stubs = sorted({s for r in win_rows for s in (r.get("stubs") or []) if isinstance(s, str)})
+
+    onlines = sorted({r["cpuOnline"] for r in sys_rows if "cpuOnline" in r})
+    pw_w = [abs(r["battV"] * r["battMa"]) / 1000.0 for r in sys_rows if "battV" in r and "battMa" in r and r["battMa"] != 0]
+    power_w = round(sum(pw_w) / len(pw_w), 2) if pw_w else None
+
+    tot_errs = gl_errs + other_errs
+    if tot_errs > 0 or fps["avg"] < 15.0:
+        grade = "D"
+    elif fps["avg"] >= 50.0:
+        grade = "A"
+    elif fps["avg"] >= 30.0:
+        grade = "B"
+    else:
+        grade = "C"
+
+    return {
+        "schemaVersion": 1,
+        "gameId": game_id,
+        "rt": rt,
+        "durationSec": round(float(dur_sec), 1),
+        "fps": fps,
+        "stutterCount": len(stutters),
+        "peakMem": peak_mem,
+        "glErrs": gl_errs,
+        "otherErrs": other_errs,
+        "stubs": stubs,
+        "cpuOnline": onlines,
+        "powerW": power_w,
+        "grade": grade,
+    }
+
+
+def build_matrix(paths, anonymize=False):
+    files = []
+    for p in paths:
+        if os.path.isdir(p):
+            for fn in sorted(os.listdir(p)):
+                if fn.endswith((".jsonl", ".json")):
+                    files.append(os.path.join(p, fn))
+        elif os.path.isfile(p):
+            files.append(p)
+    rows = []
+    for fp in files:
+        if fp.endswith(".json"):
+            with open(fp, "r", encoding="utf-8") as f:
+                s = json.load(f)
+            if isinstance(s, dict) and s.get("schemaVersion") == 1:
+                rows.append(s)
+        else:
+            rows.append(build_summary(fp, anonymize=anonymize))
+    rows.sort(key=lambda r: (r.get("grade", "Z"), -float((r.get("fps") or {}).get("avg", 0.0))))
+    lines = [
+        "| Game | Runtime | Grade | Avg FPS | p99 ms | Peak RSS | Peak DRM | Errors | Stubs |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for r in rows:
+        pm = r.get("peakMem") or {}
+        rss = f"{pm['rssMB']:.1f} MB" if pm.get("rssMB") is not None else "-"
+        drm = f"{pm['drmResMB']:.1f} MB" if pm.get("drmResMB") is not None else "-"
+        errs = int(r.get("glErrs", 0)) + int(r.get("otherErrs", 0))
+        stubs = ", ".join(r.get("stubs") or []) or "-"
+        lines.append(
+            f"| {r.get('gameId', '?')} | {r.get('rt', '?')} | {r.get('grade', '?')} | "
+            f"{(r.get('fps') or {}).get('avg', 0.0):.1f} | {(r.get('fps') or {}).get('p99', 0.0):.1f} | "
+            f"{rss} | {drm} | {errs} | {stubs} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def run_selftest():
+    tmp = tempfile.mkdtemp(prefix="pmz-probe-test-")
+    try:
+        j1 = os.path.join(tmp, "g1.jsonl")
+        j2 = os.path.join(tmp, "g2.jsonl")
+        with open(j1, "w", encoding="utf-8") as f:
+            for ev in [
+                {"ev": "start", "game": "/secret/path/MyGameA", "rt": "beta", "iso": "2026-11-29T00:00:00Z"},
+                {"ev": "sys", "up": 5.0, "rssMB": 180.5, "drmResMB": 48.0, "swapMB": 0.0, "cpuOnline": "0-3"},
+                {"ev": "win", "up": 5.0, "scene": "Scene_Map", "win": {"n": 100, "avgMs": 17.0, "p50": 16.8, "p95": 18.2, "p99": 19.5, "maxMs": 22.0, "jsAvg": 8.0, "swapAvg": 8.0, "over33": 0, "over50": 0, "over100": 0}, "heapMB": 22.0, "canvasMB": 4.0, "imageMB": 20.0, "glErrs": 0, "otherErrs": 0, "stubs": ["indexedDB.open"]},
+                {"ev": "end", "durSec": 10.0},
+            ]:
+                f.write(json.dumps(ev) + "\n")
+        with open(j2, "w", encoding="utf-8") as f:
+            for ev in [
+                {"ev": "start", "game": "/secret/path/MyGameB", "rt": "beta", "iso": "2026-11-29T00:00:00Z"},
+                {"ev": "sys", "up": 5.0, "rssMB": 240.0, "drmResMB": 80.0, "swapMB": 12.0, "cpuOnline": "0-3"},
+                {"ev": "win", "up": 5.0, "scene": "Scene_Map", "win": {"n": 50, "avgMs": 40.0, "p50": 40.0, "p95": 45.0, "p99": 48.0, "maxMs": 55.0, "jsAvg": 30.0, "swapAvg": 5.0, "over33": 50, "over50": 5, "over100": 0}, "heapMB": 30.0, "canvasMB": 12.0, "imageMB": 32.0, "glErrs": 0, "otherErrs": 0},
+                {"ev": "stutter", "up": 6.0, "dt": 110.0, "js": 90.0, "swap": 1.0, "scene": "Scene_Map", "mapId": 1},
+                {"ev": "end", "durSec": 10.0},
+            ]:
+                f.write(json.dumps(ev) + "\n")
+        s1 = build_summary(j1, anonymize=True)
+        assert s1["schemaVersion"] == 1
+        assert s1["grade"] == "A"
+        assert "/secret/" not in json.dumps(s1)
+        assert s1["stubs"] == ["indexedDB.open"]
+        md = build_matrix([j1, j2], anonymize=True)
+        assert "| A |" in md and "| C |" in md
+        assert "/secret/" not in md
+        assert run_report(argparse.Namespace(report=j1, latest=False)) == 0
+        print("pocketmz-probe selftest ok")
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description="PocketMZ telemetry probe")
     ap.add_argument("--record", action="store_true", help="Record telemetry to JSONL")
-    ap.add_argument("--out", help="Output JSONL path")
+    ap.add_argument("--out", help="Output JSONL/summary/matrix path")
     ap.add_argument("--game", default="", help="Game ID")
     ap.add_argument("--title", default="", help="Game title")
     ap.add_argument("--rt", default="", help="Runtime (beta|nw)")
@@ -547,12 +723,38 @@ def main():
     ap.add_argument("--interval", type=float, default=5.0, help="Sampling interval (s)")
     ap.add_argument("--watch-pid", type=int, default=0, help="Stop when parent PID exits")
     ap.add_argument("--report", nargs="?", const="", default=None, help="Analyze JSONL file")
+    ap.add_argument("--summary", nargs="?", const="", default=None, help="Output sanitized JSON summary")
+    ap.add_argument("--anonymize", action="store_true", help="Hash game IDs in summary/matrix")
+    ap.add_argument("--matrix", nargs="+", help="Build Markdown compatibility matrix from JSONL/JSON files")
     ap.add_argument("--latest", action="store_true", help="Analyze latest JSONL in telemetry/")
+    ap.add_argument("--selftest", action="store_true", help="Run self-tests")
     args = ap.parse_args()
+    if args.selftest:
+        return run_selftest()
     if args.record:
         if not args.out:
             ap.error("--record requires --out")
         return run_record(args)
+    if args.summary is not None:
+        target = args.summary or pick_report_path("", True)
+        if not target:
+            print("No telemetry files found", file=sys.stderr)
+            return 1
+        out_txt = json.dumps(build_summary(target, anonymize=args.anonymize), ensure_ascii=False, indent=2) + "\n"
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(out_txt)
+        else:
+            print(out_txt, end="")
+        return 0
+    if args.matrix:
+        md = build_matrix(args.matrix, anonymize=args.anonymize)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(md)
+        else:
+            print(md, end="")
+        return 0
     if args.report is not None or args.latest:
         return run_report(args)
     ap.print_help()

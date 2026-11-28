@@ -16,9 +16,24 @@
 #include <math.h>
 #include <stdio.h>
 
+#ifndef GL_BGRA_EXT
+#define GL_BGRA_EXT 0x80E1
+#endif
+
 static SDL_Window *g_win;
 static SDL_GLContext g_ctx;
-static int g_inited, g_es3;
+static int g_inited, g_es3, g_has_bgra;
+
+static int has_gl_ext(const char *exts, const char *name) {
+  if (!exts || !name) return 0;
+  size_t nlen = strlen(name);
+  const char *p = exts;
+  while ((p = strstr(p, name)) != NULL) {
+    if ((p == exts || p[-1] == ' ') && (p[nlen] == '\0' || p[nlen] == ' ')) return 1;
+    p += nlen;
+  }
+  return 0;
+}
 
 #define CHECK(call) do { napi_status s_ = (call); if (s_ != napi_ok) { napi_throw_error(env, NULL, "napi call failed: " #call); return NULL; } } while (0)
 
@@ -92,6 +107,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   }
   const char *gl_ver = (const char *)glGetString(GL_VERSION);
   if (g_es3 && (!gl_ver || !strstr(gl_ver, "OpenGL ES 3."))) { g_es3 = 0; pmz_gl_load(0); }
+  g_has_bgra = has_gl_ext((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_format_BGRA8888");
   SDL_GL_SetSwapInterval(vsync ? 1 : 0);
   int nj = SDL_NumJoysticks();
   char *gc_map = NULL;
@@ -113,6 +129,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   set_int(env, r, "es3", g_es3);
   set_int(env, r, "hasVao", g_has_vao);
   set_int(env, r, "hasInstancing", g_has_instancing);
+  set_int(env, r, "hasBgra", g_has_bgra);
   return r;
 }
 
