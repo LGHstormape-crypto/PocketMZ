@@ -1,0 +1,60 @@
+name: Compatibility Report（游戏兼容性与遥测摘要反馈）
+description: 提交由 pocketmz-probe.py --summary --anonymize 生成的脱敏性能与兼容摘要，自动汇总至 COMPATIBILITY.md
+title: "[Compat] <游戏/测试ID>: <设备 / 驱动> (Grade ?)"
+labels: ["compat-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请在掌机或 PC 上运行：
+        `python3 pocketmz-probe.py --summary --anonymize <telemetry.jsonl>`
+        该命令会自动对游戏路径/名称做 SHA-256 脱敏，仅保留帧率、内存峰值、错误计数与缺失桩接口。
+  - type: input
+    id: device
+    attributes:
+      label: 掌机型号与 SoC
+      placeholder: 例如：GKD Mini Plus (RK3566) / RG35XX H (H700)
+    validations:
+      required: true
+  - type: dropdown
+    id: driver
+    attributes:
+      label: GPU 驱动
+      options:
+        - Panfrost
+        - libmali
+        - PowerVR
+        - Mesa/Other
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: 系统固件与版本
+      placeholder: 例如：ROCKNIX 20261123 / Stock OS / ArkOS
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: 运行时核心
+      options:
+        - beta
+        - alpha
+    validations:
+      required: true
+  - type: textarea
+    id: summary_json
+    attributes:
+      label: 脱敏摘要 JSON（pocketmz-probe.py --summary --anonymize 输出）
+      description: 请粘贴完整的 JSON 对象（包含 "schemaVersion": 1）
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 补充现象或配置参数
+      placeholder: 例如是否开启 PMZ_GLES=2、PMZ_GPU_FX=0、兼容性问题场景等
+    validations:
+      required: false

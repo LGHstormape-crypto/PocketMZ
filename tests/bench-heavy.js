@@ -200,6 +200,62 @@ function main() {
     fxSt = pmz.cvGpuFxStats();
     assert.ok(fxSt.blurGpu >= 1, 'expected blurGpu >= 1, got ' + JSON.stringify(fxSt));
 
+    // 8. Mode7 highp perspective ground shader + 1024x1024 tiled checkerboard
+    const m7Vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(m7Vs, 'attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv = vec2(a_pos.x*0.5+0.5, 0.5-a_pos.y*0.5); gl_Position = vec4(a_pos,0.0,1.0); }');
+    gl.compileShader(m7Vs);
+    const m7Fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(m7Fs, '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D u_tex; uniform float u_phase; varying vec2 v_uv; void main(){ if (v_uv.y < 0.35) { gl_FragColor = vec4(0.05, 0.08, 0.16, 1.0); return; } float z = max(0.05, v_uv.y - 0.3); float u = (v_uv.x - 0.5) / z + u_phase; float v = 0.25 / z + u_phase * 2.0; gl_FragColor = texture2D(u_tex, vec2(fract(u), fract(v))); }');
+    gl.compileShader(m7Fs);
+    const m7Prog = gl.createProgram();
+    gl.attachShader(m7Prog, m7Vs); gl.attachShader(m7Prog, m7Fs);
+    gl.bindAttribLocation(m7Prog, 0, 'a_pos');
+    gl.linkProgram(m7Prog);
+    const m7Tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, m7Tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    const m7Px = new Uint8Array(1024 * 1024 * 4);
+    for (let y = 0; y < 1024; y++) {
+      for (let x = 0; x < 1024; x++) {
+        const idx = (y * 1024 + x) * 4;
+        const chk = ((x >> 6) ^ (y >> 6)) & 1;
+        m7Px[idx] = chk ? 240 : 30; m7Px[idx + 1] = chk ? 220 : 80; m7Px[idx + 2] = chk ? 40 : 180; m7Px[idx + 3] = 255;
+      }
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, m7Px);
+    gl.useProgram(m7Prog);
+    gl.uniform1f(gl.getUniformLocation(m7Prog, 'u_phase'), 0.0);
+    gl.viewport(0, 0, 128, 128);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const m7Sky = new Uint8Array(4), m7Ground = new Uint8Array(4);
+    const mSky = gl._map(64, 128 - 1 - 16, 1, 1);
+    const mGnd = gl._map(64, 128 - 1 - 96, 1, 1);
+    pmz.readPixels(mSky[0], mSky[1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, m7Sky);
+    pmz.readPixels(mGnd[0], mGnd[1], 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, m7Ground);
+    assert.ok(m7Sky[2] > m7Sky[0] && m7Sky[3] === 255, 'mode7 sky pixel: ' + Array.from(m7Sky));
+    assert.ok(m7Ground[3] === 255 && (m7Ground[0] >= 200 || m7Ground[2] >= 150), 'mode7 ground pixel: ' + Array.from(m7Ground));
+    gl.useProgram(prog);
+    gl.deleteTexture(m7Tex);
+    gl.deleteProgram(m7Prog); gl.deleteShader(m7Vs); gl.deleteShader(m7Fs);
+
+    // 9. APNG 512x512 RGBA streaming texSubImage2D upload
+    const apTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, apTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 512, 512, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const apBuf = new Uint8Array(512 * 512 * 4);
+    for (let i = 0; i < apBuf.length; i += 4) { apBuf[i] = 40; apBuf[i + 1] = 220; apBuf[i + 2] = 90; apBuf[i + 3] = 255; }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, apBuf);
+    const apPx = drawAndRead(apTex, 64, 64);
+    assert.deepStrictEqual(apPx.slice(0, 3), [40, 220, 90], 'apng streaming upload');
+    gl.deleteTexture(apTex);
+
     assert.strictEqual(pmz.getError(), 0, 'no GL errors');
     gl.deleteTexture(tex);
     console.log('[bench-heavy] verify OK', JSON.stringify({ upload: st, gpuFx: fxSt }));
@@ -294,10 +350,60 @@ function main() {
         ctx.filter = 'none';
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
       });
+
+      // Mode7 perspective ground-plane (60 frames, 1024x1024 texture)
+      const m7Vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(m7Vs, 'attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv = vec2(a_pos.x*0.5+0.5, 0.5-a_pos.y*0.5); gl_Position = vec4(a_pos,0.0,1.0); }');
+      gl.compileShader(m7Vs);
+      const m7Fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(m7Fs, '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\nuniform sampler2D u_tex; uniform float u_phase; varying vec2 v_uv; void main(){ if (v_uv.y < 0.35) { gl_FragColor = vec4(0.05, 0.08, 0.16, 1.0); return; } float z = max(0.05, v_uv.y - 0.3); float u = (v_uv.x - 0.5) / z + u_phase; float v = 0.25 / z + u_phase * 2.0; gl_FragColor = texture2D(u_tex, vec2(fract(u), fract(v))); }');
+      gl.compileShader(m7Fs);
+      const m7Prog = gl.createProgram();
+      gl.attachShader(m7Prog, m7Vs); gl.attachShader(m7Prog, m7Fs);
+      gl.bindAttribLocation(m7Prog, 0, 'a_pos');
+      gl.linkProgram(m7Prog);
+      const m7Tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, m7Tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      const m7Px = new Uint8Array(1024 * 1024 * 4);
+      for (let i = 0; i < m7Px.length; i += 4) { m7Px[i] = (i >> 8) & 255; m7Px[i + 1] = 160; m7Px[i + 2] = 90; m7Px[i + 3] = 255; }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1024, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, m7Px);
+      const uPhase = gl.getUniformLocation(m7Prog, 'u_phase');
+      const mode7Ms = bench(60, (i) => {
+        gl.useProgram(m7Prog);
+        gl.bindTexture(gl.TEXTURE_2D, m7Tex);
+        gl.uniform1f(uPhase, i * 0.02);
+        gl.viewport(0, 0, W, H);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      });
+      gl.useProgram(prog);
+      gl.deleteTexture(m7Tex);
+      gl.deleteProgram(m7Prog); gl.deleteShader(m7Vs); gl.deleteShader(m7Fs);
+
+      // APNG 512x512 RGBA streaming upload (30 frames across 16 pre-allocated frames)
+      const apTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, apTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 512, 512, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const apFrames = Array.from({ length: 16 }, (_, f) => {
+        const b = new Uint8Array(512 * 512 * 4);
+        b.fill((f * 17) & 255);
+        return b;
+      });
+      const apngMs = bench(30, (i) => {
+        gl.bindTexture(gl.TEXTURE_2D, apTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, apFrames[i & 15]);
+      });
+      gl.deleteTexture(apTex);
+
       const stats = pmz.cvUploadStats();
       const gpuFxStats = pmz.cvGpuFxStats();
       gl.deleteTexture(tex);
-      return { hudMs, fullMs, textMs, lightMs, multiLightMs, blurDirectMs, blurSurfMs, stats, gpuFxStats };
+      return { hudMs, fullMs, textMs, lightMs, multiLightMs, blurDirectMs, blurSurfMs, mode7Ms, apngMs, stats, gpuFxStats };
     }
 
     const base = runSuite(true, true, false, false);

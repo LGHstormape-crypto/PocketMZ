@@ -78,7 +78,7 @@ function main() {
   execFileSync(py, ['-m', 'py_compile', ...pyFiles], { stdio: 'inherit' });
   console.log('[ci-fast] py_compile OK (' + pyFiles.length + ' .py files)');
 
-  for (const st of ['scripts/pocketmz-cache-trim.py', 'scripts/pocketmz-launcher.py', 'scripts/pocketmz-probe.py']) {
+  for (const st of ['scripts/pocketmz-cache-trim.py', 'scripts/pocketmz-launcher.py', 'scripts/pocketmz-probe.py', 'scripts/pocketmz-compat-aggregate.py']) {
     execFileSync(py, [path.join(REPO, st), '--selftest'], { stdio: 'inherit' });
   }
   console.log('[ci-fast] Python selftests OK');

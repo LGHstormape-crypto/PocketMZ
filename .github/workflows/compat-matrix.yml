@@ -1,0 +1,40 @@
+name: Update Compatibility Matrix
+
+on:
+  issues:
+    types: [labeled, edited, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: read
+
+jobs:
+  update-matrix:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'compat-report')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch compat-report issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/issues?labels=compat-report&state=all&per_page=100" > /tmp/compat-issues.json
+      - name: Regenerate COMPATIBILITY.md
+        run: |
+          python3 scripts/pocketmz-compat-aggregate.py \
+            --seed-json docs/compat-baseline.json \
+            --issues-json /tmp/compat-issues.json \
+            --out COMPATIBILITY.md
+      - name: Commit COMPATIBILITY.md if changed
+        run: |
+          if [ -n "$(git status --porcelain COMPATIBILITY.md)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add COMPATIBILITY.md
+            git commit -m "docs: update COMPATIBILITY.md from compat-report issues"
+            git push
+          fi
