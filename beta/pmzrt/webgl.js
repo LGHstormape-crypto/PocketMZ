@@ -494,7 +494,8 @@ class WebGLRenderingContext {
         const meta = tex2d && tex2d._cvMeta;
         const canReuse = !!(level === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
           meta.ifmt === ifmt && meta.flipY === this._flipY && meta.premul === this._premul);
-        const res = p.texImageCv(target, level, ifmt, a, b, px.cv, this._flipY, this._premul, false, 0, 0, tex2d ? tex2d._id : 0, canReuse);
+        const reuseHint = canReuse ? (tex2d._cvBgra ? 2 : 1) : 0;
+        const res = p.texImageCv(target, level, ifmt, a, b, px.cv, this._flipY, this._premul, false, 0, 0, tex2d ? tex2d._id : 0, reuseHint);
         if (tex2d && level === 0) {
           tex2d._cvBgra = (res === 2);
           tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt, flipY: this._flipY, premul: this._premul };
@@ -521,7 +522,8 @@ class WebGLRenderingContext {
         const meta = tex2d && tex2d._cvMeta;
         const canReuse = !!(level === 0 && xo === 0 && yo === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
           meta.flipY === this._flipY && meta.premul === this._premul);
-        p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo, tex2d ? tex2d._id : 0, canReuse);
+        const reuseHint = canReuse ? (tex2d._cvBgra ? 2 : 1) : 0;
+        p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo, tex2d ? tex2d._id : 0, reuseHint);
         return;
       }
       px = { width: px.width, height: px.height, data: px.width > 0 && px.height > 0 ? p.cvReadRGBA(px.cv) : null };

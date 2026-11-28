@@ -201,9 +201,11 @@ static napi_value Swap(napi_env env, napi_callback_info info) {
 
 static void au_close(void);
 static void vid_close_all(void);
+static void gpufx_shutdown(void);
 static napi_value Shutdown(napi_env env, napi_callback_info info) {
   vid_close_all();
   au_close();
+  gpufx_shutdown();
   if (g_ctx) { SDL_GL_DeleteContext(g_ctx); g_ctx = NULL; }
   if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
   if (g_inited) { SDL_Quit(); g_inited = 0; }

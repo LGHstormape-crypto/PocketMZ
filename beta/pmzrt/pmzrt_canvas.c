@@ -96,9 +96,52 @@ static int parse_color(const char *s, double *o) {   // o = r,g,b,a in 0..1 (non
 }
 
 // ---------------------------------------------------------------------------------------------------
-// state
+// state & GPU FX op list
 // ---------------------------------------------------------------------------------------------------
-typedef struct { double rgba[4]; cairo_pattern_t *pat; } Paint;
+#define CV_MAX_STOPS 8
+#define GPU_OP_MAX 64
+typedef struct { float off, r, g, b, a; } CvStop;
+enum { GPU_OP_CLEAR = 0, GPU_OP_SOLID = 1, GPU_OP_RADIAL = 2, GPU_OP_BLUR = 3 };
+enum { GPU_BLEND_OVER = 0, GPU_BLEND_ADD = 1, GPU_BLEND_DEST_OUT = 2, GPU_BLEND_SOURCE = 3 };
+typedef struct {
+  int kind, blendOp;
+  float x, y, w, h;
+  float alpha;
+  float rgba[4];
+  float gx0, gy0, gr0, gx1, gy1, gr1;
+  int nstops;
+  CvStop stops[CV_MAX_STOPS];
+  int hasCircle;
+  float cx, cy, cr;
+  float blurSigma;
+} GpuOp;
+
+typedef struct {
+  int refs;
+  cairo_pattern_t *pat;
+  int isRadial;
+  double gx0, gy0, gr0, gx1, gy1, gr1;
+  int nstops, stopOverflow;
+  CvStop stops[CV_MAX_STOPS];
+} CvPat;
+
+static CvPat *cvpat_new(cairo_pattern_t *p) {
+  if (!p) return NULL;
+  CvPat *cp = calloc(1, sizeof *cp);
+  if (!cp) { cairo_pattern_destroy(p); return NULL; }
+  cp->refs = 1; cp->pat = p;
+  return cp;
+}
+static CvPat *cvpat_ref(CvPat *cp) { if (cp) cp->refs++; return cp; }
+static void cvpat_unref(CvPat *cp) {
+  if (!cp) return;
+  if (--cp->refs <= 0) {
+    if (cp->pat) cairo_pattern_destroy(cp->pat);
+    free(cp);
+  }
+}
+
+typedef struct { double rgba[4]; CvPat *pat; } Paint;
 #define MAXDASH 16
 typedef struct {
   Paint fill, stroke;
@@ -108,6 +151,7 @@ typedef struct {
   int smooth;
   double shColor[4], shBlur, shX, shY;
   double blur;
+  int hasClip;
   PangoFontDescription *fd; char fontStr[160];
   int align, baseline;   // align: 0 start/left, 1 end/right, 2 center; baseline: 0 alphabetic 1 top 2 hanging 3 middle 4 ideographic 5 bottom
 } State;
@@ -121,6 +165,8 @@ typedef struct Cv {
   cairo_path_t *saved;
   int dirtyFull, dx0, dy0, dx1, dy1;
   uint32_t lastTexId;
+  GpuOp *gpuOps; int gpuNops, gpuCap, gpuMode, gpuHasHeavy, gpuClearAll, gpuClean;
+  int pathKind; double pcx, pcy, pcr;
 } Cv;
 
 static cairo_font_options_t *g_fo, *g_fo_m;   // g_fo_m: same as g_fo but hint metrics off (measureText)
@@ -128,8 +174,8 @@ static int g_measure_frac = 1;                // PMZ_MEASURE=hinted: measureText
 static unsigned g_fontEpoch;
 static PangoLanguage *g_lang;
 
-static void paint_free(Paint *p) { if (p->pat) { cairo_pattern_destroy(p->pat); p->pat = NULL; } }
-static void paint_copy(Paint *d, const Paint *s) { *d = *s; if (d->pat) cairo_pattern_reference(d->pat); }
+static void paint_free(Paint *p) { if (p->pat) { cvpat_unref(p->pat); p->pat = NULL; } }
+static void paint_copy(Paint *d, const Paint *s) { *d = *s; if (d->pat) cvpat_ref(d->pat); }
 static void state_free(State *s) { paint_free(&s->fill); paint_free(&s->stroke); if (s->fd) { pango_font_description_free(s->fd); s->fd = NULL; } }
 static void state_copy(State *d, const State *s) { *d = *s; paint_copy(&d->fill, &s->fill); paint_copy(&d->stroke, &s->stroke); if (s->fd) d->fd = pango_font_description_copy(s->fd); }
 
@@ -243,13 +289,14 @@ static void cv_finalize(napi_env env, void *data, void *hint) {
   Cv *c = data; if (!c) return;
   cv_release_cairo(c);
   if (c->surf) cairo_surface_destroy(c->surf);
+  free(c->gpuOps);
   free(c->stack);
   if (c->mem) { int64_t adj; napi_adjust_external_memory(env, -c->mem, &adj); }
   free(c);
 }
 static Cv *cv_arg(napi_env env, napi_value v) { void *p = NULL; if (napi_get_value_external(env, v, &p) != napi_ok) return NULL; return p; }
 #define CV(i) cv_arg(env, a_[i])
-static void pat_finalize(napi_env env, void *data, void *hint) { if (data) cairo_pattern_destroy(data); }
+static void pat_finalize(napi_env env, void *data, void *hint) { (void)env; (void)hint; cvpat_unref((CvPat *)data); }
 
 // (re)create surface + context for size w x h; resets state, clears pixels
 static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
@@ -271,6 +318,9 @@ static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
   }
   if (with_cr) { c->cr = cairo_create(c->surf); state_init(&c->st); }
   c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = w; c->dy1 = h; c->lastTexId = 0;
+  c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0; c->pathKind = 0;
+  c->gpuMode = (with_cr && w > 0 && h > 0) ? 1 : 0;
+  c->gpuClearAll = c->gpuMode;
   return 1;
 }
 DEFR(cvCreate, 2, Cv *c = calloc(1, sizeof *c); cv_setup(env, c, I(0), I(1), 1);
@@ -341,21 +391,42 @@ static int set_paint_color(napi_env env, Cv *c, Paint *p, napi_value v) {
 }
 DEFR(cvSetFill, 2, Cv *c = CV(0); return ret_b(env, c && c->cr && set_paint_color(env, c, &c->st.fill, a_[1]));)
 DEFR(cvSetStroke, 2, Cv *c = CV(0); return ret_b(env, c && c->cr && set_paint_color(env, c, &c->st.stroke, a_[1]));)
-DEF(cvSetFillPat, 2, Cv *c = CV(0); void *p = NULL; napi_get_value_external(env, a_[1], &p); if (c && c->cr && p) { paint_free(&c->st.fill); c->st.fill.pat = cairo_pattern_reference(p); })
-DEF(cvSetStrokePat, 2, Cv *c = CV(0); void *p = NULL; napi_get_value_external(env, a_[1], &p); if (c && c->cr && p) { paint_free(&c->st.stroke); c->st.stroke.pat = cairo_pattern_reference(p); })
+DEF(cvSetFillPat, 2, Cv *c = CV(0); void *p = NULL; napi_get_value_external(env, a_[1], &p); if (c && c->cr && p) { paint_free(&c->st.fill); c->st.fill.pat = cvpat_ref((CvPat *)p); })
+DEF(cvSetStrokePat, 2, Cv *c = CV(0); void *p = NULL; napi_get_value_external(env, a_[1], &p); if (c && c->cr && p) { paint_free(&c->st.stroke); c->st.stroke.pat = cvpat_ref((CvPat *)p); })
 
 // gradients / patterns
-static napi_value wrap_pattern(napi_env env, cairo_pattern_t *p) { napi_value r; napi_create_external(env, p, pat_finalize, NULL, &r); return r; }
-DEFR(cvLinearGradient, 4, return wrap_pattern(env, cairo_pattern_create_linear(D(0), D(1), D(2), D(3)));)
-DEFR(cvRadialGradient, 6, return wrap_pattern(env, cairo_pattern_create_radial(D(0), D(1), D(2), D(3), D(4), D(5)));)
+static napi_value wrap_pattern(napi_env env, CvPat *cp) { napi_value r; napi_create_external(env, cp, pat_finalize, NULL, &r); return r; }
+DEFR(cvLinearGradient, 4, return wrap_pattern(env, cvpat_new(cairo_pattern_create_linear(D(0), D(1), D(2), D(3))));)
+DEFR(cvRadialGradient, 6,
+  double x0 = D(0), y0 = D(1), r0 = D(2), x1 = D(3), y1 = D(4), r1 = D(5);
+  CvPat *cp = cvpat_new(cairo_pattern_create_radial(x0, y0, r0, x1, y1, r1));
+  if (cp) { cp->isRadial = 1; cp->gx0 = x0; cp->gy0 = y0; cp->gr0 = r0; cp->gx1 = x1; cp->gy1 = y1; cp->gr1 = r1; }
+  return wrap_pattern(env, cp);)
 DEFR(cvAddColorStop, 3, void *p = NULL; napi_get_value_external(env, a_[0], &p); int ok = 0;
-  if (p) { char *s = arg_utf8(env, a_[2]); double o[4]; if (s && parse_color(s, o) && D(1) >= 0 && D(1) <= 1) { cairo_pattern_add_color_stop_rgba(p, D(1), o[0], o[1], o[2], o[3]); ok = 1; } free(s); }
+  if (p) {
+    CvPat *cp = (CvPat *)p; char *s = arg_utf8(env, a_[2]); double o[4]; double off = D(1);
+    if (s && parse_color(s, o) && off >= 0 && off <= 1) {
+      cairo_pattern_add_color_stop_rgba(cp->pat, off, o[0], o[1], o[2], o[3]);
+      if (cp->nstops < CV_MAX_STOPS && !cp->stopOverflow) {
+        int pos = cp->nstops;
+        while (pos > 0 && cp->stops[pos - 1].off > (float)off) { cp->stops[pos] = cp->stops[pos - 1]; pos--; }
+        cp->stops[pos] = (CvStop){ (float)off, (float)o[0], (float)o[1], (float)o[2], (float)o[3] };
+        cp->nstops++;
+      } else {
+        cp->stopOverflow = 1;
+      }
+      ok = 1;
+    }
+    free(s);
+  }
   return ret_b(env, ok);)
 // createPattern(srcCv, mode) mode 0 repeat, 1 no-repeat, 2 repeat-x, 3 repeat-y
+static void cv_gpu_flush_to_cairo(Cv *c);
 DEFR(cvPattern, 2, Cv *s = CV(0); if (!s || !s->surf) return ret_null(env);
+  cv_gpu_flush_to_cairo(s);
   cairo_pattern_t *p = cairo_pattern_create_for_surface(s->surf);
   int m = I(1); cairo_pattern_set_extend(p, m == 1 ? CAIRO_EXTEND_NONE : CAIRO_EXTEND_REPEAT);
-  cairo_pattern_set_filter(p, CAIRO_FILTER_GOOD); return wrap_pattern(env, p);)
+  cairo_pattern_set_filter(p, CAIRO_FILTER_GOOD); return wrap_pattern(env, cvpat_new(p));)
 
 // ---------------------------------------------------------------------------------------------------
 // transforms
@@ -374,27 +445,31 @@ DEFR(cvGetTransform, 1, Cv *c = CV(0); double v[6] = {1, 0, 0, 1, 0, 0}; if (c &
 // ---------------------------------------------------------------------------------------------------
 // paths
 // ---------------------------------------------------------------------------------------------------
-DEF(cvBeginPath, 1, Cv *c = CV(0); if (c && c->cr) cairo_new_path(c->cr))
-DEF(cvClosePath, 1, Cv *c = CV(0); if (c && c->cr && cairo_has_current_point(c->cr)) cairo_close_path(c->cr))
-DEF(cvMoveTo, 3, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2))) cairo_move_to(c->cr, D(1), D(2)))
-DEF(cvLineTo, 3, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2))) cairo_line_to(c->cr, D(1), D(2)))
-DEF(cvRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) { cairo_move_to(c->cr, D(1), D(2)); cairo_rel_line_to(c->cr, D(3), 0); cairo_rel_line_to(c->cr, 0, D(4)); cairo_rel_line_to(c->cr, -D(3), 0); cairo_close_path(c->cr); })
+DEF(cvBeginPath, 1, Cv *c = CV(0); if (c && c->cr) { cairo_new_path(c->cr); c->pathKind = 1; })
+DEF(cvClosePath, 1, Cv *c = CV(0); if (c && c->cr && cairo_has_current_point(c->cr)) { cairo_close_path(c->cr); c->pathKind = 0; })
+DEF(cvMoveTo, 3, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2))) { cairo_move_to(c->cr, D(1), D(2)); c->pathKind = 0; })
+DEF(cvLineTo, 3, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2))) { cairo_line_to(c->cr, D(1), D(2)); c->pathKind = 0; })
+DEF(cvRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) { cairo_move_to(c->cr, D(1), D(2)); cairo_rel_line_to(c->cr, D(3), 0); cairo_rel_line_to(c->cr, 0, D(4)); cairo_rel_line_to(c->cr, -D(3), 0); cairo_close_path(c->cr); c->pathKind = 0; })
 DEF(cvArc, 7, Cv *c = CV(0); if (c && c->cr && D(3) >= 0 && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(4)) && isfinite(D(5))) {
   double a0 = D(4), a1 = D(5);
+  int isFull = (c->pathKind == 1 && fabs(a1 - a0) >= 2 * M_PI - 1e-4 && D(3) > 0);
   if (!B(6)) { if (a1 - a0 >= 2 * M_PI) a1 = a0 + 2 * M_PI; cairo_arc(c->cr, D(1), D(2), D(3), a0, a1); }
-  else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, D(1), D(2), D(3), a0, a1); } })
+  else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, D(1), D(2), D(3), a0, a1); }
+  if (isFull) { c->pathKind = 2; c->pcx = D(1); c->pcy = D(2); c->pcr = D(3); } else c->pathKind = 0; })
 // ellipse(h, x, y, rx, ry, rotation, a0, a1, ccw)
 DEF(cvEllipse, 9, Cv *c = CV(0); if (c && c->cr && D(3) >= 0 && D(4) >= 0) {
+  c->pathKind = 0;
   cairo_save(c->cr); cairo_translate(c->cr, D(1), D(2)); cairo_rotate(c->cr, D(5)); cairo_scale(c->cr, D(3) ? D(3) : 1e-9, D(4) ? D(4) : 1e-9);
   double a0 = D(6), a1 = D(7);
   if (!B(8)) { if (a1 - a0 >= 2 * M_PI) a1 = a0 + 2 * M_PI; cairo_arc(c->cr, 0, 0, 1, a0, a1); } else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, 0, 0, 1, a0, a1); }
   cairo_restore(c->cr); })
-DEF(cvQuadTo, 5, Cv *c = CV(0); if (c && c->cr) { cairo_t *cr = c->cr; double x0, y0, cx = D(1), cy = D(2), x = D(3), y = D(4);
+DEF(cvQuadTo, 5, Cv *c = CV(0); if (c && c->cr) { c->pathKind = 0; cairo_t *cr = c->cr; double x0, y0, cx = D(1), cy = D(2), x = D(3), y = D(4);
   if (!cairo_has_current_point(cr)) cairo_move_to(cr, cx, cy);
   cairo_get_current_point(cr, &x0, &y0);
   cairo_curve_to(cr, x0 + 2.0 / 3.0 * (cx - x0), y0 + 2.0 / 3.0 * (cy - y0), x + 2.0 / 3.0 * (cx - x), y + 2.0 / 3.0 * (cy - y), x, y); })
-DEF(cvBezierTo, 7, Cv *c = CV(0); if (c && c->cr) { if (!cairo_has_current_point(c->cr)) cairo_move_to(c->cr, D(1), D(2)); cairo_curve_to(c->cr, D(1), D(2), D(3), D(4), D(5), D(6)); })
+DEF(cvBezierTo, 7, Cv *c = CV(0); if (c && c->cr) { c->pathKind = 0; if (!cairo_has_current_point(c->cr)) cairo_move_to(c->cr, D(1), D(2)); cairo_curve_to(c->cr, D(1), D(2), D(3), D(4), D(5), D(6)); })
 DEF(cvArcTo, 6, Cv *c = CV(0); if (c && c->cr && D(5) >= 0) {   // arcTo(h, x1, y1, x2, y2, r)
+  c->pathKind = 0;
   cairo_t *cr = c->cr; double x1 = D(1), y1 = D(2), x2 = D(3), y2 = D(4), r = D(5);
   if (!cairo_has_current_point(cr)) cairo_move_to(cr, x1, y1);
   double x0, y0; cairo_get_current_point(cr, &x0, &y0);
@@ -421,8 +496,16 @@ static void path_restore(Cv *c) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// box blur (3 passes ~ gaussian) on a premultiplied ARGB32 surface, in place; outside = transparent
+// GLES2 FX (radial gradients + dual-pass Kawase blur) & CPU cropped 3-pass box blur fallback
 // ---------------------------------------------------------------------------------------------------
+#include "pmzrt_gpufx.h"
+
+static int g_gpu_fx_on = -1, g_gpu_blur_on = -1;
+static void cv_gpu_opts_init(void) {
+  if (g_gpu_fx_on < 0) { const char *e = getenv("PMZ_GPU_FX"); g_gpu_fx_on = !(e && e[0] == '0'); }
+  if (g_gpu_blur_on < 0) { const char *e = getenv("PMZ_GPU_BLUR"); g_gpu_blur_on = !(e && e[0] == '0'); }
+}
+
 static void box_pass(uint8_t *data, int stride, int w, int h, int r, int horiz, uint32_t *tmp) {
   int len = horiz ? w : h, lines = horiz ? h : w, size = 2 * r + 1;
   for (int l = 0; l < lines; l++) {
@@ -441,14 +524,52 @@ static void box_pass(uint8_t *data, int stride, int w, int h, int r, int horiz, 
 }
 static void blur_image_surface(cairo_surface_t *s, double sigma) {
   if (!s || cairo_surface_get_type(s) != CAIRO_SURFACE_TYPE_IMAGE || sigma < 0.3) return;
+  cv_gpu_opts_init();
   cairo_surface_flush(s);
   uint8_t *d = cairo_image_surface_get_data(s); int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s), st = cairo_image_surface_get_stride(s);
   if (!d || w <= 0 || h <= 0) return;
+
+  // Tight ink bounding box scan: skip empty transparent margins completely
+  int bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+  for (int y = 0; y < h; y++) {
+    const uint32_t *row = (const uint32_t *)(d + (size_t)y * st);
+    int rmin = w, rmax = -1;
+    for (int x = 0; x < w; x++) {
+      if (row[x] != 0) { if (x < rmin) rmin = x; rmax = x; }
+    }
+    if (rmax >= 0) {
+      if (rmin < bx0) bx0 = rmin;
+      if (rmax + 1 > bx1) bx1 = rmax + 1;
+      if (y < by0) by0 = y;
+      by1 = y + 1;
+    }
+  }
+  if (bx1 <= bx0 || by1 <= by0) return;
+
+  int pad = (int)ceil(sigma * 3.0) + 2;
+  int rx = bx0 - pad; if (rx < 0) rx = 0;
+  int ry = by0 - pad; if (ry < 0) ry = 0;
+  int rx1 = bx1 + pad; if (rx1 > w) rx1 = w;
+  int ry1 = by1 + pad; if (ry1 > h) ry1 = h;
+  int rw = rx1 - rx, rh = ry1 - ry;
+  if (rw <= 0 || rh <= 0) return;
+
+  if (g_gpu_blur_on && g_inited && rw >= 32 && rh >= 32 && (int64_t)rw * rh >= 4096 && sigma >= 1.0) {
+    if (gpufx_kawase_surface(d, st, w, h, rx, ry, rw, rh, sigma)) {
+      g_fxBlurGpu++;
+      cairo_surface_mark_dirty(s);
+      return;
+    }
+  }
+
   int n = 3; double wi = sqrt(12.0 * sigma * sigma / n + 1); int wl = (int)floor(wi); if (!(wl & 1)) wl--; if (wl < 1) wl = 1; int wu = wl + 2;
   double mi = (12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0); int m = (int)lround(mi);
-  uint32_t *tmp = malloc((size_t)(w > h ? w : h) * 4); if (!tmp) return;
-  for (int i = 0; i < n; i++) { int size = i < m ? wl : wu, r = (size - 1) / 2; if (r < 1) continue; box_pass(d, st, w, h, r, 1, tmp); box_pass(d, st, w, h, r, 0, tmp); }
-  free(tmp); cairo_surface_mark_dirty(s);
+  uint32_t *tmp = malloc((size_t)(rw > rh ? rw : rh) * 4); if (!tmp) return;
+  uint8_t *sub = d + (size_t)ry * st + (size_t)rx * 4;
+  for (int i = 0; i < n; i++) { int size = i < m ? wl : wu, r = (size - 1) / 2; if (r < 1) continue; box_pass(sub, st, rw, rh, r, 1, tmp); box_pass(sub, st, rw, rh, r, 0, tmp); }
+  free(tmp);
+  g_fxBlurCpu++;
+  cairo_surface_mark_dirty(s);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -499,12 +620,12 @@ static void paint_path(Cv *c, int stroke, int evenodd) {
     cairo_set_source_rgba(cr, p->rgba[0], p->rgba[1], p->rgba[2], p->rgba[3] * s->alpha);
     if (stroke) cairo_stroke_preserve(cr); else cairo_fill_preserve(cr);
   } else if (s->alpha >= 1) {
-    cairo_set_source(cr, p->pat);
+    cairo_set_source(cr, p->pat->pat);
     if (stroke) cairo_stroke_preserve(cr); else cairo_fill_preserve(cr);
   } else if (!stroke) {
-    cairo_save(cr); cairo_clip_preserve(cr); cairo_set_source(cr, p->pat); cairo_paint_with_alpha(cr, s->alpha); cairo_restore(cr);
+    cairo_save(cr); cairo_clip_preserve(cr); cairo_set_source(cr, p->pat->pat); cairo_paint_with_alpha(cr, s->alpha); cairo_restore(cr);
   } else {
-    cairo_push_group(cr); cairo_set_operator(cr, CAIRO_OPERATOR_OVER); cairo_set_source(cr, p->pat); cairo_stroke_preserve(cr);
+    cairo_push_group(cr); cairo_set_operator(cr, CAIRO_OPERATOR_OVER); cairo_set_source(cr, p->pat->pat); cairo_stroke_preserve(cr);
     cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, s->alpha);
   }
 }
@@ -559,22 +680,216 @@ static void cv_dirty_user_rect(Cv *c, double x, double y, double w, double h, in
   cv_dirty_dev_rect(c, minx - pad, miny - pad, maxx + pad, maxy + pad);
 }
 
+static int cv_gpu_blend(cairo_operator_t op, int *out) {
+  if (op == CAIRO_OPERATOR_OVER) { *out = GPU_BLEND_OVER; return 1; }
+  if (op == CAIRO_OPERATOR_ADD) { *out = GPU_BLEND_ADD; return 1; }
+  if (op == CAIRO_OPERATOR_DEST_OUT) { *out = GPU_BLEND_DEST_OUT; return 1; }
+  if (op == CAIRO_OPERATOR_SOURCE) { *out = GPU_BLEND_SOURCE; return 1; }
+  return 0;
+}
+static cairo_operator_t cv_cairo_op(int blendOp) {
+  if (blendOp == GPU_BLEND_ADD) return CAIRO_OPERATOR_ADD;
+  if (blendOp == GPU_BLEND_DEST_OUT) return CAIRO_OPERATOR_DEST_OUT;
+  if (blendOp == GPU_BLEND_SOURCE) return CAIRO_OPERATOR_SOURCE;
+  return CAIRO_OPERATOR_OVER;
+}
+static void cv_gpu_push(Cv *c, const GpuOp *op) {
+  if (c->gpuNops >= c->gpuCap) {
+    int nc = c->gpuCap ? c->gpuCap * 2 : 16;
+    GpuOp *p = realloc(c->gpuOps, (size_t)nc * sizeof(GpuOp));
+    if (!p) return;
+    c->gpuOps = p; c->gpuCap = nc;
+  }
+  c->gpuOps[c->gpuNops++] = *op;
+  c->gpuClean = 0;
+}
+static void cv_gpu_flush_to_cairo(Cv *c) {
+  if (!c || !c->gpuMode) return;
+  int clearAll = c->gpuClearAll, nops = c->gpuNops, heavy = c->gpuHasHeavy;
+  c->gpuMode = 0; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClearAll = 0; c->gpuClean = 0;
+  if (heavy) g_fxFallbacks++;
+  if (!c->surf) return;
+  if (clearAll) {
+    cairo_surface_flush(c->surf);
+    unsigned char *d = cairo_image_surface_get_data(c->surf);
+    int st = cairo_image_surface_get_stride(c->surf);
+    if (d) memset(d, 0, (size_t)st * c->h);
+    cairo_surface_mark_dirty(c->surf);
+  }
+  if (!c->cr || nops <= 0) { cv_dirty_full(c); return; }
+  path_save(c);
+  cairo_save(c->cr);
+  cairo_identity_matrix(c->cr);
+  for (int i = 0; i < nops; i++) {
+    const GpuOp *op = &c->gpuOps[i];
+    if (op->kind == GPU_OP_CLEAR) {
+      cairo_save(c->cr);
+      cairo_set_operator(c->cr, CAIRO_OPERATOR_CLEAR);
+      cairo_rectangle(c->cr, op->x, op->y, op->w, op->h);
+      cairo_fill(c->cr);
+      cairo_restore(c->cr);
+    } else if (op->kind == GPU_OP_SOLID) {
+      cairo_save(c->cr);
+      cairo_set_operator(c->cr, cv_cairo_op(op->blendOp));
+      if (op->hasCircle) { cairo_arc(c->cr, op->cx, op->cy, op->cr, 0, 2 * M_PI); cairo_clip(c->cr); }
+      cairo_rectangle(c->cr, op->x, op->y, op->w, op->h);
+      cairo_set_source_rgba(c->cr, op->rgba[0], op->rgba[1], op->rgba[2], op->rgba[3] * op->alpha);
+      cairo_fill(c->cr);
+      cairo_restore(c->cr);
+    } else if (op->kind == GPU_OP_RADIAL) {
+      cairo_pattern_t *pat = cairo_pattern_create_radial(op->gx0, op->gy0, op->gr0, op->gx1, op->gy1, op->gr1);
+      for (int k = 0; k < op->nstops; k++) {
+        cairo_pattern_add_color_stop_rgba(pat, op->stops[k].off, op->stops[k].r, op->stops[k].g, op->stops[k].b, op->stops[k].a);
+      }
+      cairo_save(c->cr);
+      cairo_set_operator(c->cr, cv_cairo_op(op->blendOp));
+      if (op->hasCircle) { cairo_arc(c->cr, op->cx, op->cy, op->cr, 0, 2 * M_PI); cairo_clip(c->cr); }
+      cairo_rectangle(c->cr, op->x, op->y, op->w, op->h);
+      if (op->alpha >= 1.0f) { cairo_set_source(c->cr, pat); cairo_fill(c->cr); }
+      else { cairo_clip(c->cr); cairo_set_source(c->cr, pat); cairo_paint_with_alpha(c->cr, op->alpha); }
+      cairo_restore(c->cr);
+      cairo_pattern_destroy(pat);
+    } else if (op->kind == GPU_OP_BLUR) {
+      cairo_push_group(c->cr);
+      cairo_set_operator(c->cr, CAIRO_OPERATOR_SOURCE);
+      cairo_set_source_surface(c->cr, c->surf, 0, 0);
+      cairo_paint(c->cr);
+      blur_image_surface(cairo_get_group_target(c->cr), op->blurSigma);
+      cairo_pattern_t *grp = cairo_pop_group(c->cr);
+      cairo_save(c->cr);
+      cairo_set_operator(c->cr, CAIRO_OPERATOR_SOURCE);
+      cairo_set_source(c->cr, grp);
+      cairo_paint(c->cr);
+      cairo_restore(c->cr);
+      cairo_pattern_destroy(grp);
+    }
+  }
+  cairo_restore(c->cr);
+  path_restore(c);
+  cv_dirty_full(c);
+}
+
+static int cv_gpu_try_record_rect(Cv *c, double ux, double uy, double uw, double uh, int hasCircle, double ucx, double ucy, double ucr) {
+  cv_gpu_opts_init();
+  if (!g_gpu_fx_on || !g_inited || !c->cr || c->w <= 0 || c->h <= 0) return 0;
+  State *s = &c->st;
+  if (has_shadow(s) || s->hasClip) return 0;
+  int blurDirect = (s->blur > 0);
+  if (blurDirect && (!g_gpu_blur_on || c->gpuNops > 0 || !c->gpuClearAll)) return 0;
+
+  int blendOp = 0;
+  if (!cv_gpu_blend(s->op, &blendOp)) return 0;
+
+  cairo_matrix_t m; cairo_get_matrix(c->cr, &m);
+  if (m.xy != 0 || m.yx != 0 || m.xx <= 0 || m.yy <= 0) return 0;
+
+  double x = ux * m.xx + m.x0, y = uy * m.yy + m.y0;
+  double w = uw * m.xx, h = uh * m.yy;
+  if (w < 0) { x += w; w = -w; }
+  if (h < 0) { y += h; h = -h; }
+
+  Paint *p = &s->fill;
+  if (p->pat) {
+    if (!p->pat->isRadial || p->pat->stopOverflow || p->pat->nstops <= 0) return 0;
+    if (fabs(m.xx - m.yy) > 1e-4) return 0;
+  }
+  if (hasCircle && fabs(m.xx - m.yy) > 1e-4) return 0;
+
+  // An opaque full-canvas fill resets the frame into GPU-eligible mode
+  int isFullOpaque = (!p->pat && !hasCircle && !blurDirect &&
+    (blendOp == GPU_BLEND_OVER || blendOp == GPU_BLEND_SOURCE) &&
+    p->rgba[3] * s->alpha >= 0.999 &&
+    x <= 0.01 && y <= 0.01 && x + w >= c->w - 0.01 && y + h >= c->h - 0.01);
+  if (isFullOpaque) {
+    c->gpuMode = 1; c->gpuClearAll = 0; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0;
+  }
+
+  if (!c->gpuMode) return 0;
+  if (c->gpuNops + (blurDirect ? 2 : 1) > GPU_OP_MAX) {
+    cv_gpu_flush_to_cairo(c);
+    return 0;
+  }
+
+  GpuOp op;
+  memset(&op, 0, sizeof op);
+  op.blendOp = blendOp;
+  op.x = (float)x; op.y = (float)y; op.w = (float)w; op.h = (float)h;
+  op.alpha = (float)s->alpha;
+  if (hasCircle) {
+    op.hasCircle = 1;
+    op.cx = (float)(ucx * m.xx + m.x0);
+    op.cy = (float)(ucy * m.yy + m.y0);
+    op.cr = (float)(ucr * m.xx);
+  }
+  if (p->pat) {
+    op.kind = GPU_OP_RADIAL;
+    op.gx0 = (float)(p->pat->gx0 * m.xx + m.x0);
+    op.gy0 = (float)(p->pat->gy0 * m.yy + m.y0);
+    op.gr0 = (float)(p->pat->gr0 * m.xx);
+    op.gx1 = (float)(p->pat->gx1 * m.xx + m.x0);
+    op.gy1 = (float)(p->pat->gy1 * m.yy + m.y0);
+    op.gr1 = (float)(p->pat->gr1 * m.xx);
+    op.nstops = p->pat->nstops;
+    memcpy(op.stops, p->pat->stops, (size_t)op.nstops * sizeof(CvStop));
+    c->gpuHasHeavy = 1;
+  } else {
+    op.kind = GPU_OP_SOLID;
+    for (int i = 0; i < 4; i++) op.rgba[i] = (float)p->rgba[i];
+  }
+  cv_gpu_push(c, &op);
+
+  if (blurDirect) {
+    GpuOp bop;
+    memset(&bop, 0, sizeof bop);
+    bop.kind = GPU_OP_BLUR;
+    bop.blurSigma = (float)s->blur;
+    cv_gpu_push(c, &bop);
+    c->gpuHasHeavy = 1;
+  }
+  return 1;
+}
+
 DEF(cvFill, 2, Cv *c = CV(0); if (c && c->cr) {
+  if (!B(1) && c->pathKind == 2 && cv_gpu_try_record_rect(c, c->pcx - c->pcr, c->pcy - c->pcr, c->pcr * 2.0, c->pcr * 2.0, 1, c->pcx, c->pcy, c->pcr)) return NULL;
+  cv_gpu_flush_to_cairo(c);
   double x1 = 0, y1 = 0, x2 = 0, y2 = 0; cairo_path_extents(c->cr, &x1, &y1, &x2, &y2);
   if (x2 > x1 && y2 > y1) cv_dirty_user_rect(c, x1, y1, x2 - x1, y2 - y1, 0);
   int fx = fx_begin(c); paint_path(c, 0, B(1)); fx_end(c, fx); })
 DEF(cvStroke, 1, Cv *c = CV(0); if (c && c->cr) {
+  cv_gpu_flush_to_cairo(c);
   setup_stroke(c); double x1 = 0, y1 = 0, x2 = 0, y2 = 0; cairo_stroke_extents(c->cr, &x1, &y1, &x2, &y2);
   if (x2 > x1 && y2 > y1) cv_dirty_user_rect(c, x1, y1, x2 - x1, y2 - y1, 1);
   int fx = fx_begin(c); paint_path(c, 1, 0); fx_end(c, fx); })
-DEF(cvClip, 2, Cv *c = CV(0); if (c && c->cr) { cairo_set_fill_rule(c->cr, B(1) ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING); cairo_clip_preserve(c->cr); })
+DEF(cvClip, 2, Cv *c = CV(0); if (c && c->cr) { cv_gpu_flush_to_cairo(c); c->st.hasClip = 1; cairo_set_fill_rule(c->cr, B(1) ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING); cairo_clip_preserve(c->cr); })
 DEF(cvFillRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4)) && D(3) != 0 && D(4) != 0) {
+  if (cv_gpu_try_record_rect(c, D(1), D(2), D(3), D(4), 0, 0, 0, 0)) return NULL;
+  cv_gpu_flush_to_cairo(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 0);
   path_save(c); int fx = fx_begin(c); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); paint_path(c, 0, 0); fx_end(c, fx); path_restore(c); })
 DEF(cvStrokeRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) {
+  cv_gpu_flush_to_cairo(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 1);
   path_save(c); int fx = fx_begin(c); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); paint_path(c, 1, 0); fx_end(c, fx); path_restore(c); })
 DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) {
+  cv_gpu_opts_init();
+  if (g_gpu_fx_on && g_inited && !c->st.hasClip) {
+    cairo_matrix_t m; cairo_get_matrix(c->cr, &m);
+    if (m.xy == 0 && m.yx == 0 && m.xx > 0 && m.yy > 0) {
+      double x = D(1) * m.xx + m.x0, y = D(2) * m.yy + m.y0, w = D(3) * m.xx, h = D(4) * m.yy;
+      if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
+      if (x <= 0.01 && y <= 0.01 && x + w >= c->w - 0.01 && y + h >= c->h - 0.01) {
+        c->gpuMode = 1; c->gpuClearAll = 1; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0;
+        return NULL;
+      }
+      if (c->gpuMode && c->gpuNops < GPU_OP_MAX) {
+        GpuOp op; memset(&op, 0, sizeof op);
+        op.kind = GPU_OP_CLEAR; op.x = (float)x; op.y = (float)y; op.w = (float)w; op.h = (float)h;
+        cv_gpu_push(c, &op);
+        return NULL;
+      }
+    }
+  }
+  cv_gpu_flush_to_cairo(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 0);
   path_save(c); cairo_save(c->cr); cairo_set_operator(c->cr, CAIRO_OPERATOR_CLEAR); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); cairo_fill(c->cr); cairo_restore(c->cr); path_restore(c); })
 
@@ -583,6 +898,8 @@ DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(
 // ---------------------------------------------------------------------------------------------------
 DEF(cvDrawImage, 10, Cv *c = CV(0), *src = CV(1);
   if (c && c->cr && src && src->surf && src->w > 0 && src->h > 0) {
+    cv_gpu_flush_to_cairo(src);
+    cv_gpu_flush_to_cairo(c);
     double sx = D(2), sy = D(3), sw = D(4), sh = D(5), dx = D(6), dy = D(7), dw = D(8), dh = D(9);
     if (isfinite(sx + sy + sw + sh + dx + dy + dw + dh) && sw != 0 && sh != 0 && dw != 0 && dh != 0) {
       if (sw < 0) { sx += sw; sw = -sw; dx += dw; dw = -dw; } if (sh < 0) { sy += sh; sh = -sh; dy += dh; dh = -dh; }
@@ -612,6 +929,7 @@ DEF(cvDrawImage, 10, Cv *c = CV(0), *src = CV(1);
 // cvGetImageData(h, x, y, w, h, out Uint8ClampedArray)
 DEF(cvGetImageData, 6, Cv *c = CV(0); void *p; size_t len; int x = I(1), y = I(2), w = I(3), h = I(4);
   if (c && c->surf && w > 0 && h > 0 && argbytes(env, a_[5], &p, &len) && len >= (size_t)w * h * 4) {
+    cv_gpu_flush_to_cairo(c);
     uint8_t *o = p; memset(o, 0, (size_t)w * h * 4);
     cairo_surface_flush(c->surf); const uint8_t *d = cairo_image_surface_get_data(c->surf); int st = cairo_image_surface_get_stride(c->surf);
     int x0 = x < 0 ? 0 : x, x1 = x + w > c->w ? c->w : x + w, y0 = y < 0 ? 0 : y, y1 = y + h > c->h ? c->h : y + h;
@@ -627,6 +945,7 @@ DEF(cvGetImageData, 6, Cv *c = CV(0); void *p; size_t len; int x = I(1), y = I(2
 // cvPutImageData(h, data, w, h, dx, dy, dirtyX, dirtyY, dirtyW, dirtyH)
 DEF(cvPutImageData, 10, Cv *c = CV(0); void *p; size_t len; int iw = I(2), ih = I(3), dx = I(4), dy = I(5), rx = I(6), ry = I(7), rw = I(8), rh = I(9);
   if (c && c->surf && iw > 0 && ih > 0 && argbytes(env, a_[1], &p, &len) && len >= (size_t)iw * ih * 4) {
+    cv_gpu_flush_to_cairo(c);
     if (rw < 0) { rx += rw; rw = -rw; } if (rh < 0) { ry += rh; rh = -rh; }
     if (rx < 0) { rw += rx; rx = 0; } if (ry < 0) { rh += ry; ry = 0; } if (rx + rw > iw) rw = iw - rx; if (ry + rh > ih) rh = ih - ry;
     cairo_surface_flush(c->surf); uint8_t *d = cairo_image_surface_get_data(c->surf); int st = cairo_image_surface_get_stride(c->surf);
@@ -664,6 +983,18 @@ DEFR(cvUploadStats, 0,
   set_int(env, o, "bgra", g_upBgra); set_int(env, o, "swizzle", g_upSwiz);
   set_int(env, o, "pixelsUploaded", g_upPxUp); set_int(env, o, "pixelsSaved", g_upPxSaved);
   set_int(env, o, "hasBgra", g_has_bgra);
+  return o;)
+
+DEF(cvSetGpuFx, 2, g_gpu_fx_on = B(0) ? 1 : 0; g_gpu_blur_on = B(1) ? 1 : 0;)
+DEF(cvResetGpuFxStats, 0, g_fxRadialFrames = g_fxRadialOps = g_fxBlurGpu = g_fxBlurCpu = g_fxBlurZeroReadback = g_fxFallbacks = 0;)
+DEFR(cvGpuFxStats, 0,
+  napi_value o; napi_create_object(env, &o);
+  set_int(env, o, "radialFrames", g_fxRadialFrames);
+  set_int(env, o, "radialOps", g_fxRadialOps);
+  set_int(env, o, "blurGpu", g_fxBlurGpu);
+  set_int(env, o, "blurCpu", g_fxBlurCpu);
+  set_int(env, o, "blurZeroReadback", g_fxBlurZeroReadback);
+  set_int(env, o, "fallbacks", g_fxFallbacks);
   return o;)
 
 static uint8_t *scratch_get(size_t need, int *owned) {
@@ -705,7 +1036,28 @@ DEFR(texImageCv, 13,
     upload_opts_init();
     GLenum target = E(0), ifmt = E(2), fmt = E(3);
     int level = I(1), flip = B(6), premul = B(7), sub = B(8), xoff = I(9), yoff = I(10);
-    uint32_t texId = U(11); int canReuse = B(12);
+    uint32_t texId = U(11); int reuseHint = I(12); int canReuse = (reuseHint > 0);
+    if (c->gpuMode && c->gpuHasHeavy) {
+      if (!flip && premul && !sub && level == 0 && xoff == 0 && yoff == 0 && target == GL_TEXTURE_2D &&
+          ifmt == GL_RGBA && fmt == GL_RGBA && texId != 0) {
+        if (reuseHint == 1 && c->lastTexId == texId && c->gpuClean) {
+          g_upSkip++; g_upPxSaved += (double)c->w * c->h;
+          napi_value rv; napi_create_int32(env, 1, &rv); return rv;
+        }
+        if (gpufx_render_ops_to_tex(texId, c->w, c->h, reuseHint == 1 && c->lastTexId == texId,
+                                    c->gpuClearAll, c->gpuOps, c->gpuNops)) {
+          g_fxRadialFrames++;
+          g_fxRadialOps += c->gpuNops;
+          c->lastTexId = texId;
+          c->gpuClean = 1;
+          cv_dirty_clear(c);
+          napi_value rv; napi_create_int32(env, 1, &rv); return rv;
+        }
+      }
+      cv_gpu_flush_to_cairo(c);
+    } else if (c->gpuMode) {
+      cv_gpu_flush_to_cairo(c);
+    }
     cairo_surface_flush(c->surf);
     const uint8_t *d = cairo_image_surface_get_data(c->surf);
     int st = cairo_image_surface_get_stride(c->surf);
@@ -775,6 +1127,7 @@ DEFR(texImageCv, 13,
   napi_value rv; napi_create_int32(env, ret_fmt, &rv); return rv;)
 // non-premultiplied RGBA copy as a fresh Uint8Array (used for formats other than RGBA)
 DEFR(cvReadRGBA, 1, Cv *c = CV(0); if (!c || !c->surf || c->w <= 0 || c->h <= 0) return ret_null(env);
+  cv_gpu_flush_to_cairo(c);
   int owned = 0; size_t n = (size_t)c->w * c->h * 4; uint8_t *px = cv_to_rgba(c, 0, 0, &owned); if (!px) return ret_null(env);
   void *buf; napi_value ab, ta; napi_create_arraybuffer(env, n, &buf, &ab); memcpy(buf, px, n); if (owned) free(px); napi_create_typedarray(env, napi_uint8_array, n, ab, 0, &ta); return ta;)
 
@@ -785,6 +1138,7 @@ static cairo_status_t png_write(void *cl, const unsigned char *data, unsigned in
   memcpy(g->d + g->n, data, length); g->n += length; return CAIRO_STATUS_SUCCESS;
 }
 DEFR(cvToPng, 1, Cv *c = CV(0); if (!c || !c->surf || c->w <= 0 || c->h <= 0) return ret_null(env);
+  cv_gpu_flush_to_cairo(c);
   Grow g = {0}; cairo_status_t st = cairo_surface_write_to_png_stream(c->surf, png_write, &g);
   if (st != CAIRO_STATUS_SUCCESS) { free(g.d); return ret_null(env); }
   napi_value r; napi_create_buffer_copy(env, g.n, g.d, NULL, &r); free(g.d); return r;)
@@ -936,6 +1290,7 @@ DEFR(textCacheStats, 0, double v[3] = { g_scHit, g_scMiss, (double)g_scBytes }; 
 // cvText(h, text, x, y, maxWidth(-1 = none), stroke)
 DEF(cvText, 6, Cv *c = CV(0); char *t = arg_utf8(env, a_[1]);
   if (c && c->cr && t && isfinite(D(2)) && isfinite(D(3)) && !(D(4) == 0)) {
+    cv_gpu_flush_to_cairo(c);
     layout_prepare(c, t);
     PangoRectangle ink, lg; pango_layout_get_extents(c->layout, &ink, &lg);
     double width = lg.width / (double)PANGO_SCALE, base = pango_layout_get_baseline(c->layout) / (double)PANGO_SCALE, maxw = D(4), sx = 1;
@@ -959,7 +1314,7 @@ DEF(cvText, 6, Cv *c = CV(0); char *t = arg_utf8(env, a_[1]);
     else {
       Paint *p = &c->st.fill;
       if (!p->pat) { cairo_set_source_rgba(cr, p->rgba[0], p->rgba[1], p->rgba[2], p->rgba[3] * c->st.alpha); pango_cairo_show_layout(cr, c->layout); }
-      else { cairo_push_group(cr); cairo_set_operator(cr, CAIRO_OPERATOR_OVER); cairo_set_source(cr, p->pat); pango_cairo_show_layout(cr, c->layout); cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, c->st.alpha); }
+      else { cairo_push_group(cr); cairo_set_operator(cr, CAIRO_OPERATOR_OVER); cairo_set_source(cr, p->pat->pat); pango_cairo_show_layout(cr, c->layout); cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, c->st.alpha); }
     }
     cairo_restore(cr); fx_end(c, fx); path_restore(c);
   }
