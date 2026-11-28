@@ -8,7 +8,7 @@
 //   createDelay, createConvolver, createWaveShaper, createMediaElementSource, createOscillator (silent), listener, resume/suspend/close.
 // Buffers keep the file's own sample rate (not resampled to the context rate); the mixer resamples while mixing.
 module.exports.create = function ({ pmz, log, warn, volume, dump, env }) {
-  const info = pmz.auInit(volume, dump || '', +(env.PMZ_AUDIO_RATE || 44100), +(env.PMZ_AUDIO_BUF || 2048));
+  const info = pmz.auInit(volume, dump || '', +(env.PMZ_AUDIO_RATE || 44100), +(env.PMZ_AUDIO_BUF || 1024));
   const hasDevice = !!(info && info.ok);
   log('AUDIO ' + JSON.stringify(info));
   if (!hasDevice) warn('audio: no output device (' + (info && info.error) + '), running silent');

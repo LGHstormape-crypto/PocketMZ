@@ -113,6 +113,14 @@ if command -v xvfb-run >/dev/null 2>&1; then
 else
   "${BH_CMD[@]}"
 fi
+
+echo "=== Verifying lock-free SPSC audio + async Ogg prefetcher ==="
+OGG_TEST=""
+if command -v ffmpeg >/dev/null 2>&1; then
+  OGG_TEST="$WORK/test-stream.ogg"
+  ffmpeg -y -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=10" -c:a libvorbis -q:a 3 "$OGG_TEST" >/dev/null 2>&1 || OGG_TEST=""
+fi
+SDL_AUDIODRIVER=dummy PMZ_RT_DIR="$RT_DIR" "$NODE_BIN" "$REPO/tests/audio-lockfree-test.js" ${OGG_TEST:+"$OGG_TEST"}
 XVFB=""
 if command -v xvfb-run >/dev/null 2>&1; then
   XVFB="xvfb-run -a -s \"-screen 0 640x480x24\""
