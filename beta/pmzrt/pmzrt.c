@@ -22,7 +22,7 @@
 
 static SDL_Window *g_win;
 static SDL_GLContext g_ctx;
-static int g_inited, g_es3, g_has_bgra;
+static int g_inited, g_es3, g_has_bgra, g_fbo_invalidate = 1;
 
 static int has_gl_ext(const char *exts, const char *name) {
   if (!exts || !name) return 0;
@@ -108,6 +108,8 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   const char *gl_ver = (const char *)glGetString(GL_VERSION);
   if (g_es3 && (!gl_ver || !strstr(gl_ver, "OpenGL ES 3."))) { g_es3 = 0; pmz_gl_load(0); }
   g_has_bgra = has_gl_ext((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_format_BGRA8888");
+  const char *fbo_inv_env = getenv("PMZ_FBO_INVALIDATE");
+  g_fbo_invalidate = !(fbo_inv_env && (fbo_inv_env[0] == '0' || !strcmp(fbo_inv_env, "off")));
   SDL_GL_SetSwapInterval(vsync ? 1 : 0);
   int nj = SDL_NumJoysticks();
   char *gc_map = NULL;
@@ -130,6 +132,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   set_int(env, r, "hasVao", g_has_vao);
   set_int(env, r, "hasInstancing", g_has_instancing);
   set_int(env, r, "hasBgra", g_has_bgra);
+  set_int(env, r, "hasInvalidateFramebuffer", g_es3 && g_has_invalidate_fb && g_fbo_invalidate);
   return r;
 }
 
@@ -514,6 +517,14 @@ DEF(readPixels, 7,
 DEFR(createFramebuffer, 0, GLuint i = 0; glGenFramebuffers(1, &i); return ret_d(env, i);)
 DEF(deleteFramebuffer, 1, GLuint i = U(0); glDeleteFramebuffers(1, &i))
 DEF(bindFramebuffer, 2, glBindFramebuffer(E(0), U(1)))
+DEF(invalidateDepthStencil, 2,
+  if (g_es3 && g_fbo_invalidate && glInvalidateFramebuffer) {
+    int mask = I(1);
+    GLenum atts[2]; GLsizei n = 0;
+    if (mask & 1) atts[n++] = GL_DEPTH_ATTACHMENT;
+    if (mask & 2) atts[n++] = GL_STENCIL_ATTACHMENT;
+    if (n > 0) glInvalidateFramebuffer(E(0), n, atts);
+  })
 DEF(framebufferTexture2D, 5, glFramebufferTexture2D(E(0), E(1), E(2), U(3), I(4)))
 DEF(framebufferRenderbuffer, 4, glFramebufferRenderbuffer(E(0), E(1), E(2), U(3)))
 DEFR(checkFramebufferStatus, 1, return ret_d(env, glCheckFramebufferStatus(E(0)));)

@@ -11,6 +11,7 @@ async function pump() {
   }
 }
 function scriptName(p) { return path.basename(p, '.js'); }
+let stockSpriteUpdate = null;
 async function runScript(el) {
   const file = resolvePath(el.src);
   let code;
@@ -25,6 +26,15 @@ async function runScript(el) {
   document.currentScript = el;
   // emscripten libs sniff `process` and would take their Node path (require/__dirname): hide it during load so they use the web path (XHR)
   const hideProc = false, realProc = null;
+  const compatOn = patchProcess.env.POCKETMZ_COMPAT_MODE === '1';
+  if (isPlugin && name.startsWith('SoR_MiniMap') && !compatOn &&
+      String(patchProcess.env.POCKETMZ_SOR_MINIMAP_FIX || 'on').toLowerCase() !== 'off') {
+    const sorRe = /function\s+FindSymbolFromEvID\s*\(\s*ev\s*\)\s*\{\s*return\s+\$gameMap\.events\(\)\.find\s*\(\s*(?:elem|\(\s*elem\s*\))\s*=>\s*elem\._eventId\s*==\s*ev\.eid\s*\)\s*;?\s*\}/;
+    if (sorRe.test(code)) {
+      code = code.replace(sorRe, 'function FindSymbolFromEvID(ev){return ($gameMap&&$gameMap._pmzFindEv)?$gameMap._pmzFindEv(ev.eid):$gameMap.events().find(elem=>elem._eventId==ev.eid);}');
+    }
+  }
+  const preApngSpriteUpd = (isPlugin && name === 'ApngPicture' && typeof globalThis.Sprite === 'function') ? globalThis.Sprite.prototype.update : null;
   try {
     if (hideProc) globalThis.process = undefined;
     if (isPlugin && name.startsWith(SKIP_PREFIX)) {
@@ -32,7 +42,13 @@ async function runScript(el) {
       // window whose require/process/nw are the same, as function parameters (not globals: engine and other plugins keep seeing a plain browser)
       const fn = vm.runInThisContext('(function (window, require, process, nw) {' + code + '\n})', { filename: file });
       fn.call(globalThis, patchWindow, require, patchProcess, nwShim); loadedPlugins.push(name);
-    } else { vm.runInThisContext(code, { filename: file }); if (isPlugin) loadedPlugins.push(name); }
+    } else {
+      vm.runInThisContext(code, { filename: file });
+      if (isPlugin) loadedPlugins.push(name);
+      if (preApngSpriteUpd && globalThis.Sprite && globalThis.Sprite.prototype.update !== preApngSpriteUpd) {
+        globalThis.__pmzApngHook = { stock: stockSpriteUpdate, pre: preApngSpriteUpd, post: globalThis.Sprite.prototype.update };
+      }
+    }
   }
   catch (e) {
     if (isPlugin && e instanceof ReferenceError) {
@@ -69,7 +85,7 @@ async function afterScript(name) {
     if (RealApp && !MV) PIXI.Application = class extends RealApp { constructor(o) { try { super(o); } catch (e) { log('PIXI.Application FAILED', e && e.stack || e); otherErrors.push('PIXI.Application: ' + (e && e.stack)); throw e; } } };
     await measure('baseline_shims_pixi');
   }
-  if (name === 'rmmz_core') Utils.canUseWebGL = () => true;
+  if (name === 'rmmz_core') { Utils.canUseWebGL = () => true; stockSpriteUpdate = globalThis.Sprite ? globalThis.Sprite.prototype.update : null; }
   if (name === 'effekseer.min') {
     if (typeof effekseer !== 'undefined' && EFK_FAKE) effekseer.createContext = () => makeFakeEffekseerContext();
   }

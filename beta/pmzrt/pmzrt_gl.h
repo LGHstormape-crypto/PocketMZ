@@ -151,14 +151,15 @@
   X(PFNGLISVERTEXARRAYPROC, glIsVertexArray) \
   X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced) \
   X(PFNGLDRAWELEMENTSINSTANCEDPROC, glDrawElementsInstanced) \
-  X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor)
+  X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor) \
+  X(PFNGLINVALIDATEFRAMEBUFFERPROC, glInvalidateFramebuffer)
 
 #define PMZ_GL_DECL(T, name) static T pmz_##name;
 PMZ_GL_CORE_LIST(PMZ_GL_DECL)
 PMZ_GL_OPT_LIST(PMZ_GL_DECL)
 #undef PMZ_GL_DECL
 
-static int g_has_vao, g_has_instancing;
+static int g_has_vao, g_has_instancing, g_has_invalidate_fb;
 
 static int pmz_has_ext(const char *exts, const char *name) {
   if (!exts || !name) return 0;
@@ -213,6 +214,13 @@ static const char *pmz_gl_load(int es3) {
   } else {
     pmz_glDrawArraysInstanced = NULL; pmz_glDrawElementsInstanced = NULL; pmz_glVertexAttribDivisor = NULL;
     g_has_instancing = 0;
+  }
+  if (es3) {
+    pmz_glInvalidateFramebuffer = (PFNGLINVALIDATEFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glInvalidateFramebuffer");
+    g_has_invalidate_fb = pmz_glInvalidateFramebuffer != NULL;
+  } else {
+    pmz_glInvalidateFramebuffer = NULL;
+    g_has_invalidate_fb = 0;
   }
   return NULL;
 }
@@ -356,5 +364,6 @@ static const char *pmz_gl_load(int es3) {
 #define glDrawArraysInstanced pmz_glDrawArraysInstanced
 #define glDrawElementsInstanced pmz_glDrawElementsInstanced
 #define glVertexAttribDivisor pmz_glVertexAttribDivisor
+#define glInvalidateFramebuffer pmz_glInvalidateFramebuffer
 
 #endif

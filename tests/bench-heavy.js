@@ -22,6 +22,7 @@ function main() {
   gl = new webgl.WebGLRenderingContext(mainC, {}, {
     pmz, drawableWidth: glInfo.drawableWidth, drawableHeight: glInfo.drawableHeight,
     es3: glInfo.es3, hasVao: glInfo.hasVao, hasInstancing: glInfo.hasInstancing,
+    hasInvalidateFramebuffer: glInfo.hasInvalidateFramebuffer,
   });
 
   // Simple textured quad program for pixel-accuracy readback
@@ -395,6 +396,73 @@ function main() {
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // 13. Offscreen FBO depth/stencil discard (glInvalidateFramebuffer) + nested stencil safety
+    const fboA = gl.createFramebuffer(), texA = gl.createTexture(), rbA = gl.createRenderbuffer();
+    gl.bindTexture(gl.TEXTURE_2D, texA);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rbA);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_STENCIL, 128, 128);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texA, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, rbA);
+    assert.strictEqual(gl.checkFramebufferStatus(gl.FRAMEBUFFER), gl.FRAMEBUFFER_COMPLETE, 'fboA complete');
+    // Flat-color shader for stencil mask test
+    const fcFs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fcFs, 'precision mediump float; uniform vec4 u_col; void main(){ gl_FragColor = u_col; }');
+    gl.compileShader(fcFs);
+    const fcProg = gl.createProgram();
+    gl.attachShader(fcProg, vs); gl.attachShader(fcProg, fcFs);
+    gl.bindAttribLocation(fcProg, 0, 'a_pos');
+    gl.linkProgram(fcProg);
+    const uCol = gl.getUniformLocation(fcProg, 'u_col');
+    // Render masked green left half + unmasked red background on FBO A; while STENCIL_TEST=true, switch to FBO B & return (nested filter case)
+    const fboB = gl.createFramebuffer(), texB = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texB);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 64, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboB);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texB, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA);
+    gl.viewport(0, 0, 128, 128);
+    gl.clearColor(1, 0, 0, 1);
+    gl.clearStencil(0);
+    gl.stencilMask(0xff);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.useProgram(fcProg);
+    // Write stencil=1 on left half (x < 64)
+    gl.enable(gl.STENCIL_TEST);
+    gl.colorMask(false, false, false, false);
+    gl.stencilFunc(gl.ALWAYS, 1, 0xff);
+    gl.stencilOp(gl.REPLACE, gl.REPLACE, gl.REPLACE);
+    gl.viewport(0, 0, 64, 128);
+    gl.uniform4f(uCol, 0, 0, 0, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Switch away to FBO B while STENCIL_TEST is active -> must NOT discard FBO A's stencil!
+    gl.colorMask(true, true, true, true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboB);
+    gl.viewport(0, 0, 64, 64);
+    gl.clearColor(0, 0, 1, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    // Switch back to FBO A & draw green full-screen gated by stencil == 1
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA);
+    gl.viewport(0, 0, 128, 128);
+    gl.stencilFunc(gl.EQUAL, 1, 0xff);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.stencilMask(0);
+    gl.uniform4f(uCol, 0, 1, 0, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.STENCIL_TEST);
+    gl.stencilMask(0xff);
+    // Now unbind FBO A with STENCIL_TEST=false -> triggers glInvalidateFramebuffer(DEPTH/STENCIL)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(prog);
+    assert.deepStrictEqual(drawAndRead(texA, 32, 64).slice(0, 3), [0, 255, 0], 'fboA left stencil-masked green');
+    assert.deepStrictEqual(drawAndRead(texA, 96, 64).slice(0, 3), [255, 0, 0], 'fboA right unmasked red');
+    gl.deleteFramebuffer(fboB); gl.deleteTexture(texB);
+    gl.deleteFramebuffer(fboA); gl.deleteTexture(texA); gl.deleteRenderbuffer(rbA);
+    gl.deleteProgram(fcProg); gl.deleteShader(fcFs);
 
     assert.strictEqual(pmz.getError(), 0, 'no GL errors');
     gl.deleteTexture(tex);

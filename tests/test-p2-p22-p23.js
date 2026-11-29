@@ -564,6 +564,136 @@ function testMapLightAndSortCache() {
   tm._sortChildren();
   assert.strictEqual(tm.children[0].y, 25);
   assert.strictEqual(tm.children[1].y, 30);
+
+  // Consecutive-miss circuit breaker (3 misses -> cooldown skips light field iteration while keeping _sortChildren pre-check)
+  let curMapId = 1, frontChecks = 0;
+  ctx.$gameMap.mapId = () => curMapId;
+  tm._layerLights = [{ x: 5, y: 6, rgb: '255,200,100', angle: 0, radius: 10, alpha: 0.8, isFront: () => { frontChecks++; return true; } }];
+  tm._pmzMlMiss = 0; tm._pmzMlCool = 0; tm._pmzMlSig = null;
+  for (let i = 0; i < 10; i++) {
+    tm._layerLights[0].alpha = 0.5 + i * 0.01;
+    tm._paintDarknessLayer(0, 0);
+  }
+  assert.strictEqual(frontChecks, 4, 'initial + 3 misses should trip circuit breaker');
+  assert.ok(tm._pmzMlCool > 0);
+  tm.children[0].y = 40;
+  tm._sortChildren();
+  assert.strictEqual(tm.children[0].y, 30, '_sortChildren still sorts when needed during cooldown');
+  assert.strictEqual(tm.children[1].y, 40);
+  curMapId = 2; // map change resets breaker
+  tm._paintDarknessLayer(0, 0);
+  assert.strictEqual(frontChecks, 5);
+  assert.strictEqual(tm._pmzMlCool, 0);
+}
+
+function testSelfSwitchAndClampOpt() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/common/selfswitch-clamp-opt.js'), 'utf8');
+  let changes = 0;
+  function Game_SelfSwitches() { this.initialize(); }
+  Game_SelfSwitches.prototype.initialize = function () { this.clear(); };
+  Game_SelfSwitches.prototype.clear = function () { this._data = {}; };
+  Game_SelfSwitches.prototype.value = function (key) { return !!this._data[key]; };
+  Game_SelfSwitches.prototype.setValue = function (key, value) {
+    if (value) this._data[key] = true; else delete this._data[key];
+    this.onChange();
+  };
+  Game_SelfSwitches.prototype.onChange = function () { changes++; };
+  function NumClamp(min, max) { return Math.min(Math.max(this, min), max); }
+  const Num = function (v) { return Number(v); };
+  Num.prototype = Object.create(Number.prototype);
+  Num.prototype.clamp = NumClamp;
+
+  const ctx = { window: null, process: { env: {} }, Game_SelfSwitches };
+  ctx.window = ctx;
+  vm.runInNewContext('"use strict";\n' + code, ctx);
+  // Test clamp replacement directly on real Number.prototype inside sandbox
+  const clampCtx = { window: null, process: { env: {} }, Game_SelfSwitches };
+  clampCtx.window = clampCtx;
+  const clampRes = vm.runInNewContext(
+    '"use strict";\nNumber.prototype.clamp = function(min, max){ return Math.min(Math.max(this, min), max); };\n' +
+    code + '\n({ mid:(5).clamp(0,10), lo:(-2).clamp(0,10), hi:(20).clamp(0,10), inv:(7).clamp(10,5), nan:(NaN).clamp(0,10), nanHi:(5).clamp(0,NaN) })',
+    clampCtx
+  );
+  assert.deepStrictEqual({ mid: clampRes.mid, lo: clampRes.lo, hi: clampRes.hi, inv: clampRes.inv }, { mid: 5, lo: 0, hi: 10, inv: 5 });
+  assert.ok(Number.isNaN(clampRes.nan));
+  assert.ok(Number.isNaN(clampRes.nanHi));
+
+  const ss = new Game_SelfSwitches();
+  ss.setValue([1, 23, 'A'], true);
+  assert.strictEqual(ss.value([1, 23, 'A']), true);
+  assert.strictEqual(ss.value3(1, 23, 'A'), true);
+  assert.strictEqual(ss.value('1,23,A'), true);
+  assert.strictEqual(ss.value([1, 23, 'B']), false);
+  assert.strictEqual(ss._data['1,23,A'], true);
+
+  ss.setValue('2,5,C', true);
+  assert.strictEqual(ss.value([2, 5, 'C']), true);
+  ss.setValue([2, 5, 'C'], false);
+  assert.strictEqual(ss.value([2, 5, 'C']), false);
+
+  // Save-load replacement of _data without calling clear()
+  ss._data = { '9,88,D': true };
+  assert.strictEqual(ss.value([9, 88, 'D']), true);
+  assert.strictEqual(ss.value([1, 23, 'A']), false);
+
+  // Direct _data mutation + onChange()
+  ss._data['9,88,B'] = true;
+  ss.onChange();
+  assert.strictEqual(ss.value([9, 88, 'B']), true);
+  assert.ok(changes >= 4);
+}
+
+function testSoRMiniMapAndApngFast() {
+  const sorCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/19-sor-minimap-opt.js'), 'utf8');
+  function Game_Map() { this._events = []; }
+  Game_Map.prototype.setup = function () {};
+  Game_Map.prototype.setupEvents = function () {};
+  Game_Map.prototype.refresh = function () {};
+  const ctx1 = { window: null, process: { env: {} }, Game_Map };
+  ctx1.window = ctx1;
+  vm.runInNewContext(sorCode, ctx1);
+  const map = new Game_Map();
+  map._events = [null, { _eventId: 1, name: 'a' }, { _eventId: 5, name: 'b' }];
+  assert.strictEqual(map._pmzFindEv(5).name, 'b');
+  assert.strictEqual(map._pmzFindEv('1').name, 'a');
+  assert.strictEqual(map._pmzFindEv(99), undefined);
+  map._events.push({ _eventId: 99, name: 'dyn' });
+  assert.strictEqual(map._pmzFindEv(99).name, 'dyn');
+
+  // ApngPicture fast path
+  const apCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/06-apng-picture.js'), 'utf8');
+  let stockCalls = 0, apngCalls = 0, childCalls = 0;
+  function Sprite() { this.children = []; }
+  const stockUpd = function () { stockCalls++; for (const c of this.children) if (c.update) c.update(); };
+  Sprite.prototype.update = stockUpd;
+  const apngUpd = function () {
+    stockUpd.apply(this, arguments);
+    if (this._apngSprite) apngCalls++;
+  };
+  Sprite.prototype.update = apngUpd;
+  const ctx2 = {
+    window: null,
+    process: { env: {} },
+    hasPlugin: (n) => n === 'ApngPicture',
+    Sprite,
+    SceneManager: { setupApngLoaderIfNeed() {} },
+    __pmzApngHook: { stock: stockUpd, pre: stockUpd, post: apngUpd },
+  };
+  ctx2.window = ctx2;
+  vm.runInNewContext(apCode, ctx2);
+
+  const leaf = new Sprite();
+  leaf.update();
+  assert.strictEqual(stockCalls, 0, 'non-APNG stock Sprite.update bypasses ApngPicture wrapper');
+  const parent = new Sprite();
+  parent.children.push({ update() { childCalls++; } });
+  parent.update();
+  assert.strictEqual(childCalls, 1);
+  assert.strictEqual(apngCalls, 0);
+  const ap = new Sprite();
+  ap._apngSprite = {};
+  ap.update();
+  assert.strictEqual(apngCalls, 1);
 }
 
 testGenericIme();
@@ -576,4 +706,6 @@ testEventDepIndex();
 testMzVisualThrottle();
 testPluginCommonBaseCache();
 testMapLightAndSortCache();
+testSelfSwitchAndClampOpt();
+testSoRMiniMapAndApngFast();
 console.log('[test-p2-p22-p23] OK');

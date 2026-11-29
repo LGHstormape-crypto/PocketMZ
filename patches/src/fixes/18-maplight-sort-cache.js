@@ -12,6 +12,18 @@
                 const ab = al && al.bitmap;
                 const lights = this._layerLights;
                 if (!this._needsRepaint && db && lights && window.$gameMap) {
+                    const mapId = $gameMap.mapId ? $gameMap.mapId() : 0;
+                    if (this._pmzMlMapId !== mapId) {
+                        this._pmzMlMapId = mapId;
+                        this._pmzMlMiss = 0;
+                        this._pmzMlCool = 0;
+                        this._pmzMlSig = null;
+                    }
+                    if (this._pmzMlCool > 0) {
+                        this._pmzMlCool--;
+                        this._pmzMlSig = null;
+                        return _origPaintDark.call(this, startX, startY);
+                    }
                     const ox = this.origin ? this.origin.x : 0;
                     const oy = this.origin ? this.origin.y : 0;
                     const dc = $gameMap.darknessColor();
@@ -22,11 +34,18 @@
                         sig += ";" + l.x + "," + l.y + "," + l.rgb + "," + (l.isFront && l.isFront() ? 1 : 0) + "," + l.angle + "," + l.radius + "," + l.alpha;
                     }
                     if (this._pmzMlSig === sig && this._pmzMlDb === db && this._pmzMlAb === ab) {
+                        this._pmzMlMiss = 0;
+                        this._pmzMlCool = 0;
                         return;
                     }
-                    this._pmzMlSig = sig;
-                    this._pmzMlDb = db;
-                    this._pmzMlAb = ab;
+                    if (this._pmzMlSig !== null && this._pmzMlSig !== undefined && ++this._pmzMlMiss >= 3) {
+                        this._pmzMlCool = 60;
+                        this._pmzMlSig = null;
+                    } else {
+                        this._pmzMlSig = sig;
+                        this._pmzMlDb = db;
+                        this._pmzMlAb = ab;
+                    }
                 } else {
                     this._pmzMlSig = null;
                 }

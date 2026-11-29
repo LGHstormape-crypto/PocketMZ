@@ -867,6 +867,34 @@
             };
         }
     }
+
+    // ---- ApngPicture non-APNG Sprite.prototype.update fast path (POCKETMZ_APNG_FAST=off disables) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_APNG_FAST) || "on").toLowerCase() !== "off" &&
+        hasPlugin("ApngPicture") && window.Sprite && Sprite.prototype.update && !Sprite.prototype.update._pmzApngFast) {
+        const h = window.__pmzApngHook;
+        if (h && Sprite.prototype.update === h.post && typeof h.pre === "function") {
+            const postFn = h.post;
+            const preFn = h.pre;
+            let fastUpdate;
+            if (preFn === h.stock) {
+                fastUpdate = function() {
+                    if (this._apngSprite) return postFn.call(this);
+                    const ch = this.children;
+                    for (let i = 0, n = ch.length; i < n; i++) {
+                        const c = ch[i];
+                        if (c.update) c.update();
+                    }
+                };
+            } else {
+                fastUpdate = function() {
+                    if (this._apngSprite) return postFn.call(this);
+                    return preFn.call(this);
+                };
+            }
+            fastUpdate._pmzApngFast = true;
+            Sprite.prototype.update = fastUpdate;
+        }
+    }
 // --- module: patches/src/fixes/07-nuun-state-icons.js ---
     // ---- NUUN_StateTurn + NUUN_StateIconSideBySide (14.88 MB IconSet clones) -
     //   NUUN_StateTurn.js:275 allocates `new Bitmap(this.bitmap.width, this.bitmap.height)`
@@ -1546,6 +1574,18 @@
                 const ab = al && al.bitmap;
                 const lights = this._layerLights;
                 if (!this._needsRepaint && db && lights && window.$gameMap) {
+                    const mapId = $gameMap.mapId ? $gameMap.mapId() : 0;
+                    if (this._pmzMlMapId !== mapId) {
+                        this._pmzMlMapId = mapId;
+                        this._pmzMlMiss = 0;
+                        this._pmzMlCool = 0;
+                        this._pmzMlSig = null;
+                    }
+                    if (this._pmzMlCool > 0) {
+                        this._pmzMlCool--;
+                        this._pmzMlSig = null;
+                        return _origPaintDark.call(this, startX, startY);
+                    }
                     const ox = this.origin ? this.origin.x : 0;
                     const oy = this.origin ? this.origin.y : 0;
                     const dc = $gameMap.darknessColor();
@@ -1556,11 +1596,18 @@
                         sig += ";" + l.x + "," + l.y + "," + l.rgb + "," + (l.isFront && l.isFront() ? 1 : 0) + "," + l.angle + "," + l.radius + "," + l.alpha;
                     }
                     if (this._pmzMlSig === sig && this._pmzMlDb === db && this._pmzMlAb === ab) {
+                        this._pmzMlMiss = 0;
+                        this._pmzMlCool = 0;
                         return;
                     }
-                    this._pmzMlSig = sig;
-                    this._pmzMlDb = db;
-                    this._pmzMlAb = ab;
+                    if (this._pmzMlSig !== null && this._pmzMlSig !== undefined && ++this._pmzMlMiss >= 3) {
+                        this._pmzMlCool = 60;
+                        this._pmzMlSig = null;
+                    } else {
+                        this._pmzMlSig = sig;
+                        this._pmzMlDb = db;
+                        this._pmzMlAb = ab;
+                    }
                 } else {
                     this._pmzMlSig = null;
                 }
@@ -1602,6 +1649,54 @@
             wrappedSort._pmzSortCache = true;
             TM._sortChildren = wrappedSort;
             void _origSort;
+        }
+    }
+// --- module: patches/src/fixes/19-sor-minimap-opt.js ---
+    // ---- SoR_MiniMap O(1) event lookup index by _eventId (POCKETMZ_SOR_MINIMAP_FIX=off disables) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_SOR_MINIMAP_FIX) || "on").toLowerCase() !== "off" &&
+        window.Game_Map && !Game_Map.prototype._pmzFindEv) {
+
+        const GM = Game_Map.prototype;
+        const rebuildEvById = map => {
+            const src = map._events;
+            const m = new Map();
+            if (src) {
+                for (let i = 0, n = src.length; i < n; i++) {
+                    const ev = src[i];
+                    if (ev && ev._eventId !== undefined) m.set(ev._eventId, ev);
+                }
+            }
+            map._pmzEvById = m;
+            map._pmzEvByIdSrc = src;
+            map._pmzEvByIdLen = src ? src.length : 0;
+            return m;
+        };
+
+        GM._pmzFindEv = function(eid) {
+            const src = this._events;
+            if (!src) return undefined;
+            const len = src.length;
+            let m = this._pmzEvById;
+            if (!m || this._pmzEvByIdSrc !== src || this._pmzEvByIdLen !== len) {
+                m = rebuildEvById(this);
+            }
+            let ev = m.get(eid);
+            if (ev !== undefined) return ev;
+            if (typeof eid === "string") {
+                const n = Number(eid);
+                if (Number.isFinite(n) && String(n) === eid) return m.get(n);
+            }
+            return undefined;
+        };
+
+        for (const k of ["setup", "setupEvents", "refresh"]) {
+            const orig = GM[k];
+            if (typeof orig === "function") {
+                GM[k] = function() {
+                    this._pmzEvById = null;
+                    return orig.apply(this, arguments);
+                };
+            }
         }
     }
 })();

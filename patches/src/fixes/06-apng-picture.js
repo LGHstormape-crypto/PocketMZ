@@ -427,3 +427,31 @@
             };
         }
     }
+
+    // ---- ApngPicture non-APNG Sprite.prototype.update fast path (POCKETMZ_APNG_FAST=off disables) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_APNG_FAST) || "on").toLowerCase() !== "off" &&
+        hasPlugin("ApngPicture") && window.Sprite && Sprite.prototype.update && !Sprite.prototype.update._pmzApngFast) {
+        const h = window.__pmzApngHook;
+        if (h && Sprite.prototype.update === h.post && typeof h.pre === "function") {
+            const postFn = h.post;
+            const preFn = h.pre;
+            let fastUpdate;
+            if (preFn === h.stock) {
+                fastUpdate = function() {
+                    if (this._apngSprite) return postFn.call(this);
+                    const ch = this.children;
+                    for (let i = 0, n = ch.length; i < n; i++) {
+                        const c = ch[i];
+                        if (c.update) c.update();
+                    }
+                };
+            } else {
+                fastUpdate = function() {
+                    if (this._apngSprite) return postFn.call(this);
+                    return preFn.call(this);
+                };
+            }
+            fastUpdate._pmzApngFast = true;
+            Sprite.prototype.update = fastUpdate;
+        }
+    }

@@ -169,6 +169,9 @@ class WebGLRenderingContext {
     this._hasInstancing = hasInstOpt && !wa.has('no_instancing');
     this._hasUintIndex = this._es3 || this._glExt.includes(' OES_element_index_uint ');
     this._packedDS = (this._es3 || this._glExt.includes(' OES_packed_depth_stencil ')) && !wa.has('no_packed_depth_stencil');
+    this._stencilTest = false;
+    this._fboInvalidate = (opts.fboInvalidate !== undefined ? !!opts.fboInvalidate : !!opts.hasInvalidateFramebuffer) &&
+      typeof p.invalidateDepthStencil === 'function';
     const hp = p.getShaderPrecisionFormat(GL.FRAGMENT_SHADER, GL.HIGH_FLOAT);
     this._fragHighp = !wa.has('no_highp_frag') && hp[2] > 0;
     this.caps = {
@@ -274,7 +277,16 @@ class WebGLRenderingContext {
   viewport(x, y, w, h) { this._vp = [x, y, w, h]; this._applyViewport(); }
   scissor(x, y, w, h) { this._sc = [x, y, w, h]; this._applyScissor(); }
   bindFramebuffer(t, fb) {
-    const was = !!this._fb; this._fb = fb || null; this._pmz.bindFramebuffer(t, fb ? fb._id : this._defaultFboId);
+    const next = fb && !fb._deleted ? fb : null;
+    const prev = this._fb;
+    if (this._fboInvalidate && prev && prev !== next && !this._stencilTest && (t === GL.FRAMEBUFFER || t === 0x8CA9)) {
+      const att = prev._att;
+      if (att) {
+        const mask = (att[GL.DEPTH_ATTACHMENT] ? 1 : 0) | (att[GL.STENCIL_ATTACHMENT] ? 2 : 0) | (att[GL.DEPTH_STENCIL_ATTACHMENT] ? 3 : 0);
+        if (mask) this._pmz.invalidateDepthStencil(t, mask);
+      }
+    }
+    const was = !!prev; this._fb = next; this._pmz.bindFramebuffer(t, next ? next._id : this._defaultFboId);
     // PIXI skips viewport/scissor calls it believes are unchanged: re-issue them when switching between window and offscreen
     if (was !== !!this._fb) { this._applyViewport(); this._applyScissor(); }
   }
@@ -299,8 +311,8 @@ class WebGLRenderingContext {
   depthFunc(f) { this._pmz.depthFunc(f); }
   depthMask(m) { this._pmz.depthMask(m); }
   depthRange(a, b) { this._pmz.depthRange(a, b); }
-  disable(c) { this._pmz.disable(c); }
-  enable(c) { this._pmz.enable(c); }
+  disable(c) { if (c === GL.STENCIL_TEST) this._stencilTest = false; this._pmz.disable(c); }
+  enable(c) { if (c === GL.STENCIL_TEST) this._stencilTest = true; this._pmz.enable(c); }
   frontFace(m) { this._pmz.frontFace(m); }
   hint(t, m) { this._pmz.hint(t, m); }
   lineWidth(w) { this._pmz.lineWidth(w); }

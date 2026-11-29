@@ -24,6 +24,8 @@ function createMainGL(canvas, attrs, probe) {
   const gl = new webgl.WebGLRenderingContext(canvas, attrs, {
     pmz, drawableWidth: glInfo.drawableWidth, drawableHeight: glInfo.drawableHeight,
     es3: glInfo.es3, hasVao: glInfo.hasVao, hasInstancing: glInfo.hasInstancing,
+    hasInvalidateFramebuffer: glInfo.hasInvalidateFramebuffer,
+    fboInvalidate: proc.env.PMZ_FBO_INVALIDATE !== '0' && String(proc.env.PMZ_FBO_INVALIDATE || 'on').toLowerCase() !== 'off',
     gpuWorkarounds: proc.env.PMZ_GPU_WORKAROUNDS || '',
     glMemWeight: proc.env.PMZ_GL_MEM_WEIGHT !== undefined && proc.env.PMZ_GL_MEM_WEIGHT !== '' ? parseFloat(proc.env.PMZ_GL_MEM_WEIGHT) : 0.5,
     onWarn: warnOnce, probe: !!probe,
