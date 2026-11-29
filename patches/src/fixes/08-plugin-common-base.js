@@ -52,4 +52,43 @@
                 return undefined;
             };
         }
+
+        if (String((window.process && process.env && process.env.POCKETMZ_PCB_PROXY_CACHE) || "on").toLowerCase() !== "off" &&
+            typeof PluginManagerEx.createParameter === "function" &&
+            typeof PluginManagerEx.findTextParamSuffixList === "function") {
+            try {
+                const sampleParam = PluginManagerEx.createParameter({ src: "PocketMZ_PluginFixes.js" });
+                const PP = sampleParam && Object.getPrototypeOf(sampleParam);
+                if (PP && typeof PP._convert === "function" && !PP._convert._pmzCached) {
+                    const textSuffixCache = new Map();
+                    const isTextParam = name => {
+                        let hit = textSuffixCache.get(name);
+                        if (hit !== undefined) return hit;
+                        if (textSuffixCache.size >= 2048) textSuffixCache.clear();
+                        const list = PluginManagerEx.findTextParamSuffixList();
+                        hit = false;
+                        for (let i = 0; i < list.length; i++) {
+                            if (list[i].test ? list[i].test(name) : String(name).match(list[i])) { hit = true; break; }
+                        }
+                        textSuffixCache.set(name, hit);
+                        return hit;
+                    };
+                    const origConvert = PP._convert;
+                    const wrappedConvert = function(param, paramName) {
+                        if ((typeof param !== "object" || param === null) &&
+                            (typeof param !== "string" || (param.indexOf("\\") < 0 && param.indexOf("\x1b") < 0))) {
+                            const cache = this._pmzConvCache || (this._pmzConvCache = Object.create(null));
+                            const hit = cache[paramName];
+                            if (hit && hit.raw === param) return hit.val;
+                            const val = isTextParam(paramName) ? String(param) : PluginManagerEx.convertVariables(param);
+                            cache[paramName] = { raw: param, val };
+                            return val;
+                        }
+                        return origConvert.call(this, param, paramName);
+                    };
+                    wrappedConvert._pmzCached = true;
+                    PP._convert = wrappedConvert;
+                }
+            } catch (e) {}
+        }
     }

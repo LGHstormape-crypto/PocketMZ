@@ -51,7 +51,9 @@
         for (const k of [
             "POCKETMZ_MAP_REFRESH_GUARD", "POCKETMZ_CLOSED_WIN_SKIP", "POCKETMZ_EMPTY_CHAR_SKIP",
             "POCKETMZ_EMPTY_PIC_SKIP", "POCKETMZ_TONEFILTER_FIX", "POCKETMZ_WIN_SCALE",
-            "POCKETMZ_TILE_ATLAS", "POCKETMZ_SKIPBRANCH_CACHE"
+            "POCKETMZ_TILE_ATLAS", "POCKETMZ_SKIPBRANCH_CACHE",
+            "POCKETMZ_EVENTS_CACHE", "POCKETMZ_EVENT_DEP_INDEX", "POCKETMZ_MZ_VISUAL_THROTTLE",
+            "POCKETMZ_PCB_PROXY_CACHE", "POCKETMZ_MAPLIGHT_CACHE"
         ]) {
             if (!process.env[k]) process.env[k] = "off";
         }
@@ -314,16 +316,15 @@
         const _origSmUpdate = SceneManager.update;
         SceneManager.update = function(deltaTime) {
             if (this.isSceneChanging && this.isSceneChanging()) _graceTicks = 2;
-            if (!this._pmzHookedTick && this.updateMain && this.updateScene) {
+            if (!this._pmzHookedTick && this.determineRepeatNumber && this.updateMain && this.updateScene) {
                 this._pmzHookedTick = true;
                 const origDetermine = this.determineRepeatNumber;
-                const origUpdateMain = this.updateMain;
                 const origUpdateScene = this.updateScene;
                 let _repeatN = 1, _repeatIdx = 0;
-                this.updateMain = function() {
-                    _repeatN = origDetermine ? origDetermine.call(this, this._deltaTime || 0) : 1;
+                this.determineRepeatNumber = function(dt) {
+                    _repeatN = origDetermine.call(this, dt);
                     _repeatIdx = 0;
-                    return origUpdateMain.call(this);
+                    return _repeatN;
                 };
                 this.updateScene = function() {
                     if (_graceTicks > 0) {
@@ -1607,16 +1608,13 @@
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
 
-        const GM = Game_Map.prototype;
-        const _origSetupEvents = GM.setupEvents;
-        GM.setupEvents = function() {
-            this._pmzDepOk = false;
-            const r = _origSetupEvents.call(this);
+        const rebuildIndex = map => {
+            map._pmzDepOk = false;
             try {
-                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return r;
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
                 const sw = new Set();
                 const vr = new Set();
-                const evs = this._events;
+                const evs = map._events;
                 if (evs) {
                     for (let i = 0, n = evs.length; i < n; i++) {
                         const ev = evs[i];
@@ -1640,19 +1638,32 @@
                         if (c && c.trigger > 0 && c.switchId > 0) sw.add(c.switchId);
                     }
                 }
-                this._pmzDepSw = sw;
-                this._pmzDepVr = vr;
-                this._pmzDepEvLen = evs ? evs.length : 0;
-                this._pmzDepOk = true;
+                map._pmzDepSw = sw;
+                map._pmzDepVr = vr;
+                map._pmzDepEvLen = evs ? evs.length : 0;
+                map._pmzDepOk = true;
+                return true;
             } catch (e) {
-                this._pmzDepOk = false;
+                map._pmzDepOk = false;
+                return false;
             }
+        };
+
+        const GM = Game_Map.prototype;
+        const _origSetupEvents = GM.setupEvents;
+        GM.setupEvents = function() {
+            const r = _origSetupEvents.call(this);
+            rebuildIndex(this);
             return r;
         };
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
-            if (_depKind !== 0 && this._pmzDepOk && this._events && this._events.length === this._pmzDepEvLen) {
+            if (_depKind !== 0 && this._pmzDepOk && this._events) {
+                if (this._events.length !== this._pmzDepEvLen) {
+                    rebuildIndex(this);
+                    return _origReqRefresh.call(this);
+                }
                 if (_depKind === 1 && !this._pmzDepSw.has(_depId)) return;
                 if (_depKind === 2 && !this._pmzDepVr.has(_depId)) return;
             }
@@ -1673,11 +1684,11 @@
         };
 
         const _origVarSet = Game_Variables.prototype.setValue;
+        const _floorsNum = String(_origVarSet).includes("Math.floor");
         Game_Variables.prototype.setValue = function(variableId, value) {
             if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
-                let nv = value;
-                if (typeof nv === "number") nv = Math.floor(nv);
-                if (this._data && this._data[variableId] === nv) return;
+                const nv = (_floorsNum && typeof value === "number") ? Math.floor(value) : value;
+                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) return;
             }
             const pk = _depKind, pid = _depId;
             _depKind = 2; _depId = variableId;

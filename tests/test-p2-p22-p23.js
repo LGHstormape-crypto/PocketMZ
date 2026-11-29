@@ -291,6 +291,11 @@ function testPostProcAndCompat() {
   assert.strictEqual(compatCtx.process.env.POCKETMZ_CLOSED_WIN_SKIP, 'off');
   assert.strictEqual(compatCtx.process.env.POCKETMZ_EMPTY_CHAR_SKIP, 'off');
   assert.strictEqual(compatCtx.process.env.POCKETMZ_WIN_SCALE, 'off');
+  assert.strictEqual(compatCtx.process.env.POCKETMZ_EVENTS_CACHE, 'off');
+  assert.strictEqual(compatCtx.process.env.POCKETMZ_EVENT_DEP_INDEX, 'off');
+  assert.strictEqual(compatCtx.process.env.POCKETMZ_MZ_VISUAL_THROTTLE, 'off');
+  assert.strictEqual(compatCtx.process.env.POCKETMZ_PCB_PROXY_CACHE, 'off');
+  assert.strictEqual(compatCtx.process.env.POCKETMZ_MAPLIGHT_CACHE, 'off');
 }
 
 function testMz30FpsTimeThrottle() {
@@ -385,7 +390,7 @@ function testEventDepIndex() {
   function Game_Switches() { this._data = []; }
   Game_Switches.prototype.setValue = function (id, v) { this._data[id] = !!v; ctx.$gameMap.requestRefresh(); };
   function Game_Variables() { this._data = []; }
-  Game_Variables.prototype.setValue = function (id, v) { this._data[id] = v; ctx.$gameMap.requestRefresh(); };
+  Game_Variables.prototype.setValue = function (id, v) { if (typeof v === 'number') v = Math.floor(v); this._data[id] = v; ctx.$gameMap.requestRefresh(); };
   const ctx = {
     window: null,
     process: { env: {} },
@@ -416,11 +421,18 @@ function testEventDepIndex() {
   ctx.$gameMap.requestRefresh(); // direct call -> refreshes
   assert.strictEqual(refreshes, 4);
 
+  // Dynamic event spawn -> length changes -> rebuilds index & refreshes
+  ctx.$gameMap._events.push({ event: () => ({ pages: [{ conditions: { switch1Valid: true, switch1Id: 12 } }] }) });
+  sw.setValue(12, true);
+  assert.strictEqual(refreshes, 5);
+  sw.setValue(3, true); // still unrelated after rebuild -> skipped
+  assert.strictEqual(refreshes, 5);
+
   // Plugin override fallback
   Game_Event.prototype.meetsConditions = function () { return true; };
   ctx.$gameMap.setupEvents();
   sw.setValue(3, false);
-  assert.strictEqual(refreshes, 5);
+  assert.strictEqual(refreshes, 6);
 }
 
 function testMzVisualThrottle() {
@@ -466,6 +478,94 @@ function testMzVisualThrottle() {
   assert.strictEqual(origSkipCalls, 1);
 }
 
+function testPluginCommonBaseCache() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/fixes/08-plugin-common-base.js'), 'utf8');
+  let convertCalls = 0, suffixCalls = 0;
+  function PluginParam(p) { this._p = p || {}; }
+  PluginParam.prototype._convert = function (param, name) {
+    convertCalls++;
+    if (name && name.endsWith('Text')) return String(param);
+    return ctx.PluginManagerEx.convertVariables(param);
+  };
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    hasPlugin: (n) => n === 'PluginCommonBase',
+    PluginManagerEx: {
+      convertVariables(t) { convertCalls++; return t === 'true' ? true : Number(t) === parseFloat(t) ? parseFloat(t) : String(t); },
+      findTextParamSuffixList() { suffixCalls++; return [/Text$/]; },
+      createParameter() { return new PluginParam({}); },
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  const pp = new PluginParam({});
+  convertCalls = 0;
+  assert.strictEqual(pp._convert('123', 'Opacity'), 123);
+  assert.strictEqual(pp._pmzConvCache.Opacity.val, 123);
+  assert.strictEqual(pp._convert('123', 'Opacity'), 123); // cached hit!
+  assert.strictEqual(convertCalls, 0);
+
+  assert.strictEqual(pp._convert('456', 'Opacity'), 456); // raw changed -> recomputes
+  assert.strictEqual(pp._pmzConvCache.Opacity.val, 456);
+
+  assert.strictEqual(pp._convert('\\V[1]', 'Opacity'), '\\V[1]'); // dynamic escape -> never cached
+  assert.strictEqual(pp._convert('\\V[1]', 'Opacity'), '\\V[1]');
+  assert.strictEqual(convertCalls, 4); // 2 + 2
+  assert.ok(suffixCalls <= 1);
+}
+
+function testMapLightAndSortCache() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/fixes/18-maplight-sort-cache.js'), 'utf8');
+  let paintCalls = 0, sortCalls = 0;
+  function Tilemap() {
+    this._needsRepaint = false;
+    this._darknessLayer = { bitmap: { width: 100, height: 100 } };
+    this._additiveLayer = null;
+    this.origin = { x: 0, y: 0 };
+    this._layerLights = [{ x: 5, y: 6, rgb: '255,200,100', angle: 0, radius: 10, alpha: 0.8, isFront: () => true }];
+    this.children = [];
+  }
+  Tilemap.prototype._paintDarknessLayer = function () { paintCalls++; };
+  Tilemap.prototype._compareChildOrder = function (a, b) {
+    return a.z !== b.z ? a.z - b.z : a.y !== b.y ? a.y - b.y : a.spriteId - b.spriteId;
+  };
+  Tilemap.prototype._sortChildren = function () { sortCalls++; this.children.sort(this._compareChildOrder.bind(this)); };
+
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    hasPlugin: (n) => n === 'MPP_MapLight',
+    $gameMap: { darknessColor: () => 'rgb(0,0,0)' },
+    Tilemap,
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  const tm = new Tilemap();
+  tm._paintDarknessLayer(0, 0);
+  tm._paintDarknessLayer(0, 0); // identical -> skipped
+  assert.strictEqual(paintCalls, 1);
+
+  tm._layerLights[0].x = 6; // player moved -> immediate repaint
+  tm._paintDarknessLayer(0, 0);
+  assert.strictEqual(paintCalls, 2);
+
+  tm._layerLights[0].angle = 90; // player turned -> immediate repaint
+  tm._paintDarknessLayer(0, 0);
+  assert.strictEqual(paintCalls, 3);
+
+  tm.children = [{ z: 0, y: 10, spriteId: 1 }, { z: 0, y: 20, spriteId: 2 }, { z: 3, y: 5, spriteId: 3 }];
+  tm._sortChildren(); // already sorted -> skipped
+  assert.strictEqual(sortCalls, 0);
+  tm.children[1].y = 25;
+  tm.children[0].y = 30; // out of order -> sorted
+  tm._sortChildren();
+  assert.strictEqual(tm.children[0].y, 25);
+  assert.strictEqual(tm.children[1].y, 30);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -474,4 +574,6 @@ testMz30FpsTimeThrottle();
 testMapEventsCache();
 testEventDepIndex();
 testMzVisualThrottle();
+testPluginCommonBaseCache();
+testMapLightAndSortCache();
 console.log('[test-p2-p22-p23] OK');

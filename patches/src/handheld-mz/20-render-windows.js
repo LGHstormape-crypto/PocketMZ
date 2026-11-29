@@ -97,16 +97,15 @@
         const _origSmUpdate = SceneManager.update;
         SceneManager.update = function(deltaTime) {
             if (this.isSceneChanging && this.isSceneChanging()) _graceTicks = 2;
-            if (!this._pmzHookedTick && this.updateMain && this.updateScene) {
+            if (!this._pmzHookedTick && this.determineRepeatNumber && this.updateMain && this.updateScene) {
                 this._pmzHookedTick = true;
                 const origDetermine = this.determineRepeatNumber;
-                const origUpdateMain = this.updateMain;
                 const origUpdateScene = this.updateScene;
                 let _repeatN = 1, _repeatIdx = 0;
-                this.updateMain = function() {
-                    _repeatN = origDetermine ? origDetermine.call(this, this._deltaTime || 0) : 1;
+                this.determineRepeatNumber = function(dt) {
+                    _repeatN = origDetermine.call(this, dt);
                     _repeatIdx = 0;
-                    return origUpdateMain.call(this);
+                    return _repeatN;
                 };
                 this.updateScene = function() {
                     if (_graceTicks > 0) {

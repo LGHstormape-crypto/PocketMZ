@@ -66,6 +66,7 @@ const TARGETS = [
       'patches/src/fixes/15-dtext-picture.js',
       'patches/src/fixes/16-generic-ime.js',
       'patches/src/fixes/17-mz-visual-throttle.js',
+      'patches/src/fixes/18-maplight-sort-cache.js',
       'patches/src/fixes/99-footer.js',
     ],
   },
