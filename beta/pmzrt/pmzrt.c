@@ -202,10 +202,12 @@ static napi_value Swap(napi_env env, napi_callback_info info) {
 static void au_close(void);
 static void vid_close_all(void);
 static void gpufx_shutdown(void);
+static void buf_cache_reset(void);
 static napi_value Shutdown(napi_env env, napi_callback_info info) {
   vid_close_all();
   au_close();
   gpufx_shutdown();
+  buf_cache_reset();
   if (g_ctx) { SDL_GL_DeleteContext(g_ctx); g_ctx = NULL; }
   if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
   if (g_inited) { SDL_Quit(); g_inited = 0; }
@@ -371,21 +373,70 @@ DEF(pixelStorei, 2, GLenum p = E(0); if (p == GL_UNPACK_ALIGNMENT) g_unpackAlign
 
 // ---- buffers ----
 DEFR(createBuffer, 0, GLuint i = 0; glGenBuffers(1, &i); return ret_d(env, i);)
-DEF(deleteBuffer, 1, GLuint i = U(0); glDeleteBuffers(1, &i))
-DEF(bindBuffer, 2, glBindBuffer(E(0), U(1)))
-// bufferData(target, typedArray | byteSize, usage)
-DEF(bufferData, 3, void *p; size_t len; if (argbytes(env, a_[1], &p, &len)) glBufferData(E(0), (GLsizeiptr)len, p, E(2)); else glBufferData(E(0), (GLsizeiptr)D(1), NULL, E(2)))
-// bufferSubData at offset 0 (PIXI re-uploads its batch/geometry buffers every frame): first orphan the buffer (glBufferData
-// with NULL, same size and usage) so the driver gives it fresh storage instead of waiting for the GPU to finish the draws that
-// still read the old contents (on panfrost that wait was ~1 ms per call). PMZ_ORPHAN=0 turns this off.
+#define BUF_CACHE_N 256
+typedef struct { GLuint id; GLsizeiptr size; GLenum usage; uint8_t state; } BufMeta; // state: 0=empty, 1=used, 2=tombstone
+static BufMeta g_bufs[BUF_CACHE_N];
+static GLuint g_boundAb;
+static void buf_cache_reset(void) { memset(g_bufs, 0, sizeof g_bufs); g_boundAb = 0; }
+static BufMeta *buf_cache_find(GLuint id) {
+  if (!id) return NULL;
+  unsigned h = (id * 2654435761u) & (BUF_CACHE_N - 1);
+  for (unsigned i = 0; i < 32; i++) {
+    BufMeta *m = &g_bufs[(h + i) & (BUF_CACHE_N - 1)];
+    if (m->state == 1 && m->id == id) return m;
+    if (m->state == 0) return NULL;
+  }
+  return NULL;
+}
+static void buf_cache_set(GLuint id, GLsizeiptr size, GLenum usage) {
+  if (!id) return;
+  unsigned h = (id * 2654435761u) & (BUF_CACHE_N - 1);
+  BufMeta *slot = NULL;
+  for (unsigned i = 0; i < 32; i++) {
+    BufMeta *m = &g_bufs[(h + i) & (BUF_CACHE_N - 1)];
+    if (m->state == 1 && m->id == id) { slot = m; break; }
+    if (m->state == 2 && !slot) slot = m;
+    if (m->state == 0) { if (!slot) slot = m; break; }
+  }
+  if (!slot) slot = &g_bufs[h];
+  slot->id = id; slot->size = size; slot->usage = usage; slot->state = 1;
+}
+static void buf_cache_del(GLuint id) {
+  if (!id) return;
+  if (g_boundAb == id) g_boundAb = 0;
+  unsigned h = (id * 2654435761u) & (BUF_CACHE_N - 1);
+  for (unsigned i = 0; i < 32; i++) {
+    BufMeta *m = &g_bufs[(h + i) & (BUF_CACHE_N - 1)];
+    if (m->state == 1 && m->id == id) { m->state = 2; m->id = 0; m->size = 0; return; }
+    if (m->state == 0) return;
+  }
+}
+DEF(deleteBuffer, 1, GLuint i = U(0); buf_cache_del(i); glDeleteBuffers(1, &i))
+DEF(bindBuffer, 2, GLenum t = E(0); GLuint b = U(1); if (t == GL_ARRAY_BUFFER) g_boundAb = b; glBindBuffer(t, b))
+// bufferData(target, typedArray | byteSize, usage) - only cache ARRAY_BUFFER (ELEMENT_ARRAY_BUFFER binding is VAO-local)
+DEF(bufferData, 3, void *p; size_t len; GLenum t = E(0); GLenum u = E(2); GLsizeiptr sz;
+  if (argbytes(env, a_[1], &p, &len)) { sz = (GLsizeiptr)len; glBufferData(t, sz, p, u); }
+  else { sz = (GLsizeiptr)D(1); glBufferData(t, sz, NULL, u); }
+  if (t == GL_ARRAY_BUFFER && g_boundAb) buf_cache_set(g_boundAb, sz, u);)
+// bufferSubData at offset 0 (PIXI re-uploads its batch/geometry buffers every frame): orphan via cached size/usage (0 glGet* calls on hit)
 static int g_orphan = -1;
 DEF(setOrphan, 1, g_orphan = B(0) ? 1 : 0)
 DEF(bufferSubData, 3, void *p; size_t len; if (argbytes(env, a_[2], &p, &len)) {
   if (g_orphan < 0) { const char *o = getenv("PMZ_ORPHAN"); g_orphan = !(o && o[0] == '0'); }
   GLenum t = E(0); GLintptr off = (GLintptr)D(1);
   if (g_orphan && off == 0) {
-    GLint size = 0, usage = GL_DYNAMIC_DRAW; glGetBufferParameteriv(t, GL_BUFFER_SIZE, &size); glGetBufferParameteriv(t, GL_BUFFER_USAGE, &usage);
-    if ((size_t)size >= len) { glBufferData(t, size, NULL, (GLenum)usage); }
+    GLsizeiptr size = 0; GLenum usage = GL_DYNAMIC_DRAW;
+    BufMeta *m = (t == GL_ARRAY_BUFFER) ? buf_cache_find(g_boundAb) : NULL;
+    if (m) { size = m->size; usage = m->usage; }
+    else {
+      GLint s0 = 0, u0 = GL_DYNAMIC_DRAW;
+      glGetBufferParameteriv(t, GL_BUFFER_SIZE, &s0);
+      glGetBufferParameteriv(t, GL_BUFFER_USAGE, &u0);
+      size = (GLsizeiptr)s0; usage = (GLenum)u0;
+      if (t == GL_ARRAY_BUFFER && g_boundAb && size > 0) buf_cache_set(g_boundAb, size, usage);
+    }
+    if (size == (GLsizeiptr)len) { glBufferData(t, size, p, usage); return NULL; }
+    if (size > (GLsizeiptr)len) { glBufferData(t, size, NULL, usage); }
   }
   glBufferSubData(t, off, (GLsizeiptr)len, p); })
 DEFR(getBufferParameter, 2, GLint v = 0; glGetBufferParameteriv(E(0), E(1), &v); return ret_d(env, v);)

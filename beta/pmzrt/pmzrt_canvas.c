@@ -99,10 +99,18 @@ static int parse_color(const char *s, double *o) {   // o = r,g,b,a in 0..1 (non
 // state & GPU FX op list
 // ---------------------------------------------------------------------------------------------------
 #define CV_MAX_STOPS 8
-#define GPU_OP_MAX 64
+#define GPU_OP_MAX 128
 typedef struct { float off, r, g, b, a; } CvStop;
-enum { GPU_OP_CLEAR = 0, GPU_OP_SOLID = 1, GPU_OP_RADIAL = 2, GPU_OP_BLUR = 3 };
+enum { GPU_OP_CLEAR = 0, GPU_OP_SOLID = 1, GPU_OP_RADIAL = 2, GPU_OP_BLUR = 3, GPU_OP_BLIT = 4 };
 enum { GPU_BLEND_OVER = 0, GPU_BLEND_ADD = 1, GPU_BLEND_DEST_OUT = 2, GPU_BLEND_SOURCE = 3 };
+typedef struct GpuBlitTex {
+  int refs;
+  GLuint tex;
+  int w, h;
+  uint64_t ver;
+  cairo_surface_t *surf;
+} GpuBlitTex;
+
 typedef struct {
   int kind, blendOp;
   float x, y, w, h;
@@ -114,7 +122,22 @@ typedef struct {
   int hasCircle;
   float cx, cy, cr;
   float blurSigma;
+  float qx[4], qy[4], u0, v0, u1, v1;
+  int smooth;
+  GpuBlitTex *blit;
+  cairo_matrix_t blitMat;
+  double bsx, bsy, bsw, bsh, bdx, bdy, bdw, bdh;
 } GpuOp;
+
+static GpuBlitTex *gpublit_ref(GpuBlitTex *b) { if (b) b->refs++; return b; }
+static void gpublit_unref(GpuBlitTex *b) {
+  if (!b) return;
+  if (--b->refs <= 0) {
+    if (b->tex && g_inited) glDeleteTextures(1, &b->tex);
+    if (b->surf) cairo_surface_destroy(b->surf);
+    free(b);
+  }
+}
 
 typedef struct {
   int refs;
@@ -167,6 +190,8 @@ typedef struct Cv {
   uint32_t lastTexId;
   GpuOp *gpuOps; int gpuNops, gpuCap, gpuMode, gpuHasHeavy, gpuClearAll, gpuClean;
   int pathKind; double pcx, pcy, pcr;
+  uint64_t surfVer;
+  GpuBlitTex *blitTex;
 } Cv;
 
 static cairo_font_options_t *g_fo, *g_fo_m;   // g_fo_m: same as g_fo but hint metrics off (measureText)
@@ -285,8 +310,48 @@ static void cv_release_cairo(Cv *c) {
   state_free(&c->st);
   if (c->cr) { cairo_destroy(c->cr); c->cr = NULL; }
 }
+static void cv_gpu_clear_ops(Cv *c) {
+  if (!c) return;
+  for (int i = 0; i < c->gpuNops; i++) {
+    if (c->gpuOps[i].blit) { gpublit_unref(c->gpuOps[i].blit); c->gpuOps[i].blit = NULL; }
+  }
+  c->gpuNops = 0;
+}
+static void cv_invalidate_blit(Cv *c) {
+  if (c && c->blitTex) { gpublit_unref(c->blitTex); c->blitTex = NULL; }
+}
+static void cv_touch_surf(Cv *c) {
+  if (!c) return;
+  c->surfVer++;
+  if (c->blitTex) {
+    GpuBlitTex *bt = c->blitTex;
+    if (bt->refs > 1 && bt->tex == 0 && bt->surf == c->surf && c->surf && c->w > 0 && c->h > 0) {
+      cairo_surface_t *snap = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, c->w, c->h);
+      if (cairo_surface_status(snap) == CAIRO_STATUS_SUCCESS) {
+        cairo_surface_flush(c->surf);
+        const uint8_t *src = cairo_image_surface_get_data(c->surf);
+        int sst = cairo_image_surface_get_stride(c->surf);
+        uint8_t *dst = cairo_image_surface_get_data(snap);
+        int dst_st = cairo_image_surface_get_stride(snap);
+        if (src && dst) {
+          int copy_bytes = (sst < dst_st ? sst : dst_st);
+          for (int y = 0; y < c->h; y++) memcpy(dst + (size_t)y * dst_st, src + (size_t)y * sst, (size_t)copy_bytes);
+        }
+        cairo_surface_mark_dirty(snap);
+        cairo_surface_destroy(bt->surf);
+        bt->surf = snap;
+      } else {
+        cairo_surface_destroy(snap);
+      }
+    }
+    gpublit_unref(bt);
+    c->blitTex = NULL;
+  }
+}
 static void cv_finalize(napi_env env, void *data, void *hint) {
   Cv *c = data; if (!c) return;
+  cv_gpu_clear_ops(c);
+  cv_invalidate_blit(c);
   cv_release_cairo(c);
   if (c->surf) cairo_surface_destroy(c->surf);
   free(c->gpuOps);
@@ -301,6 +366,7 @@ static void pat_finalize(napi_env env, void *data, void *hint) { (void)env; (voi
 // (re)create surface + context for size w x h; resets state, clears pixels
 static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
   cv_global_init();
+  cv_touch_surf(c);
   if (w < 0) w = 0; if (h < 0) h = 0;
   int sameSize = c->surf && c->w == w && c->h == h;
   if (c->cr) { cv_release_cairo(c); }
@@ -318,7 +384,8 @@ static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
   }
   if (with_cr) { c->cr = cairo_create(c->surf); state_init(&c->st); }
   c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = w; c->dy1 = h; c->lastTexId = 0;
-  c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0; c->pathKind = 0;
+  cv_gpu_clear_ops(c); cv_invalidate_blit(c);
+  c->gpuHasHeavy = 0; c->gpuClean = 0; c->pathKind = 0;
   c->gpuMode = (with_cr && w > 0 && h > 0) ? 1 : 0;
   c->gpuClearAll = c->gpuMode;
   return 1;
@@ -341,6 +408,7 @@ DEFR(cvFromRGBA, 3, void *p; size_t len; int w = I(1), h = I(2);
     }
   }
   cairo_surface_mark_dirty(c->surf);
+  c->surfVer++;
   c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = w; c->dy1 = h; c->lastTexId = 0;
   napi_value r; napi_create_external(env, c, cv_finalize, NULL, &r); return r;)
 
@@ -694,6 +762,7 @@ static cairo_operator_t cv_cairo_op(int blendOp) {
   return CAIRO_OPERATOR_OVER;
 }
 static void cv_gpu_push(Cv *c, const GpuOp *op) {
+  cv_touch_surf(c);
   if (c->gpuNops >= c->gpuCap) {
     int nc = c->gpuCap ? c->gpuCap * 2 : 16;
     GpuOp *p = realloc(c->gpuOps, (size_t)nc * sizeof(GpuOp));
@@ -708,7 +777,20 @@ static void cv_gpu_flush_to_cairo(Cv *c) {
   int clearAll = c->gpuClearAll, nops = c->gpuNops, heavy = c->gpuHasHeavy;
   c->gpuMode = 0; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClearAll = 0; c->gpuClean = 0;
   if (heavy) g_fxFallbacks++;
-  if (!c->surf) return;
+  if (!c->surf || !c->cr || nops <= 0) {
+    for (int i = 0; i < nops; i++) { if (c->gpuOps[i].blit) { gpublit_unref(c->gpuOps[i].blit); c->gpuOps[i].blit = NULL; } }
+    if (c->surf && clearAll) {
+      cv_touch_surf(c);
+      cairo_surface_flush(c->surf);
+      unsigned char *d = cairo_image_surface_get_data(c->surf);
+      int st = cairo_image_surface_get_stride(c->surf);
+      if (d) memset(d, 0, (size_t)st * c->h);
+      cairo_surface_mark_dirty(c->surf);
+    }
+    if (c->surf) cv_dirty_full(c);
+    return;
+  }
+  cv_touch_surf(c);
   if (clearAll) {
     cairo_surface_flush(c->surf);
     unsigned char *d = cairo_image_surface_get_data(c->surf);
@@ -716,7 +798,6 @@ static void cv_gpu_flush_to_cairo(Cv *c) {
     if (d) memset(d, 0, (size_t)st * c->h);
     cairo_surface_mark_dirty(c->surf);
   }
-  if (!c->cr || nops <= 0) { cv_dirty_full(c); return; }
   path_save(c);
   cairo_save(c->cr);
   cairo_identity_matrix(c->cr);
@@ -762,7 +843,33 @@ static void cv_gpu_flush_to_cairo(Cv *c) {
       cairo_paint(c->cr);
       cairo_restore(c->cr);
       cairo_pattern_destroy(grp);
+    } else if (op->kind == GPU_OP_BLIT && op->blit && op->blit->surf) {
+      GpuBlitTex *bt = op->blit;
+      int full = (op->bsx == 0 && op->bsy == 0 && op->bsw == bt->w && op->bsh == bt->h);
+      cairo_surface_t *ss = bt->surf, *sub = NULL;
+      if (!full) {
+        double rw = floor(op->bsw + 0.5), rh = floor(op->bsh + 0.5);
+        sub = cairo_surface_create_for_rectangle(bt->surf, floor(op->bsx + 0.5), floor(op->bsy + 0.5), rw < 1 ? 1 : rw, rh < 1 ? 1 : rh);
+        ss = sub;
+      }
+      cairo_save(c->cr);
+      cairo_set_matrix(c->cr, &op->blitMat);
+      cairo_set_operator(c->cr, cv_cairo_op(op->blendOp));
+      cairo_translate(c->cr, op->bdx, op->bdy);
+      cairo_scale(c->cr, op->bdw / op->bsw, op->bdh / op->bsh);
+      cairo_set_source_surface(c->cr, ss, 0, 0);
+      cairo_pattern_t *pt = cairo_get_source(c->cr);
+      cairo_pattern_set_extend(pt, CAIRO_EXTEND_PAD);
+      cairo_pattern_set_filter(pt, op->smooth ? CAIRO_FILTER_GOOD : CAIRO_FILTER_NEAREST);
+      cairo_rectangle(c->cr, 0, 0, op->bsw, op->bsh);
+      cairo_clip(c->cr);
+      cairo_paint_with_alpha(c->cr, op->alpha);
+      cairo_restore(c->cr);
+      if (sub) cairo_surface_destroy(sub);
     }
+  }
+  for (int i = 0; i < nops; i++) {
+    if (c->gpuOps[i].blit) { gpublit_unref(c->gpuOps[i].blit); c->gpuOps[i].blit = NULL; }
   }
   cairo_restore(c->cr);
   path_restore(c);
@@ -801,7 +908,9 @@ static int cv_gpu_try_record_rect(Cv *c, double ux, double uy, double uw, double
     p->rgba[3] * s->alpha >= 0.999 &&
     x <= 0.01 && y <= 0.01 && x + w >= c->w - 0.01 && y + h >= c->h - 0.01);
   if (isFullOpaque) {
-    c->gpuMode = 1; c->gpuClearAll = 0; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0;
+    cv_gpu_clear_ops(c);
+    cv_touch_surf(c);
+    c->gpuMode = 1; c->gpuClearAll = 0; c->gpuHasHeavy = 0; c->gpuClean = 0;
   }
 
   if (!c->gpuMode) return 0;
@@ -852,11 +961,13 @@ static int cv_gpu_try_record_rect(Cv *c, double ux, double uy, double uw, double
 DEF(cvFill, 2, Cv *c = CV(0); if (c && c->cr) {
   if (!B(1) && c->pathKind == 2 && cv_gpu_try_record_rect(c, c->pcx - c->pcr, c->pcy - c->pcr, c->pcr * 2.0, c->pcr * 2.0, 1, c->pcx, c->pcy, c->pcr)) return NULL;
   cv_gpu_flush_to_cairo(c);
+  cv_touch_surf(c);
   double x1 = 0, y1 = 0, x2 = 0, y2 = 0; cairo_path_extents(c->cr, &x1, &y1, &x2, &y2);
   if (x2 > x1 && y2 > y1) cv_dirty_user_rect(c, x1, y1, x2 - x1, y2 - y1, 0);
   int fx = fx_begin(c); paint_path(c, 0, B(1)); fx_end(c, fx); })
 DEF(cvStroke, 1, Cv *c = CV(0); if (c && c->cr) {
   cv_gpu_flush_to_cairo(c);
+  cv_touch_surf(c);
   setup_stroke(c); double x1 = 0, y1 = 0, x2 = 0, y2 = 0; cairo_stroke_extents(c->cr, &x1, &y1, &x2, &y2);
   if (x2 > x1 && y2 > y1) cv_dirty_user_rect(c, x1, y1, x2 - x1, y2 - y1, 1);
   int fx = fx_begin(c); paint_path(c, 1, 0); fx_end(c, fx); })
@@ -864,10 +975,12 @@ DEF(cvClip, 2, Cv *c = CV(0); if (c && c->cr) { cv_gpu_flush_to_cairo(c); c->st.
 DEF(cvFillRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4)) && D(3) != 0 && D(4) != 0) {
   if (cv_gpu_try_record_rect(c, D(1), D(2), D(3), D(4), 0, 0, 0, 0)) return NULL;
   cv_gpu_flush_to_cairo(c);
+  cv_touch_surf(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 0);
   path_save(c); int fx = fx_begin(c); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); paint_path(c, 0, 0); fx_end(c, fx); path_restore(c); })
 DEF(cvStrokeRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) {
   cv_gpu_flush_to_cairo(c);
+  cv_touch_surf(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 1);
   path_save(c); int fx = fx_begin(c); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); paint_path(c, 1, 0); fx_end(c, fx); path_restore(c); })
 DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) {
@@ -878,7 +991,8 @@ DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(
       double x = D(1) * m.xx + m.x0, y = D(2) * m.yy + m.y0, w = D(3) * m.xx, h = D(4) * m.yy;
       if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
       if (x <= 0.01 && y <= 0.01 && x + w >= c->w - 0.01 && y + h >= c->h - 0.01) {
-        c->gpuMode = 1; c->gpuClearAll = 1; c->gpuNops = 0; c->gpuHasHeavy = 0; c->gpuClean = 0;
+        cv_gpu_clear_ops(c); cv_touch_surf(c);
+        c->gpuMode = 1; c->gpuClearAll = 1; c->gpuHasHeavy = 0; c->gpuClean = 0;
         return NULL;
       }
       if (c->gpuMode && c->gpuNops < GPU_OP_MAX) {
@@ -890,6 +1004,7 @@ DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(
     }
   }
   cv_gpu_flush_to_cairo(c);
+  cv_touch_surf(c);
   cv_dirty_user_rect(c, D(1), D(2), D(3), D(4), 0);
   path_save(c); cairo_save(c->cr); cairo_set_operator(c->cr, CAIRO_OPERATOR_CLEAR); cairo_rectangle(c->cr, D(1), D(2), D(3), D(4)); cairo_fill(c->cr); cairo_restore(c->cr); path_restore(c); })
 
@@ -899,7 +1014,6 @@ DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(
 DEF(cvDrawImage, 10, Cv *c = CV(0), *src = CV(1);
   if (c && c->cr && src && src->surf && src->w > 0 && src->h > 0) {
     cv_gpu_flush_to_cairo(src);
-    cv_gpu_flush_to_cairo(c);
     double sx = D(2), sy = D(3), sw = D(4), sh = D(5), dx = D(6), dy = D(7), dw = D(8), dh = D(9);
     if (isfinite(sx + sy + sw + sh + dx + dy + dw + dh) && sw != 0 && sh != 0 && dw != 0 && dh != 0) {
       if (sw < 0) { sx += sw; sw = -sw; dx += dw; dw = -dw; } if (sh < 0) { sy += sh; sh = -sh; dy += dh; dh = -dh; }
@@ -907,6 +1021,50 @@ DEF(cvDrawImage, 10, Cv *c = CV(0), *src = CV(1);
       if (sx < 0) { dx -= sx * kx; dw += sx * kx; sw += sx; sx = 0; } if (sy < 0) { dy -= sy * ky; dh += sy * ky; sh += sy; sy = 0; }
       if (sx + sw > src->w) { dw -= (sx + sw - src->w) * kx; sw = src->w - sx; } if (sy + sh > src->h) { dh -= (sy + sh - src->h) * ky; sh = src->h - sy; }
       if (sw > 0 && sh > 0 && dw != 0 && dh != 0) {
+        cv_gpu_opts_init();
+        int blendOp = 0;
+        if (g_gpu_fx_on && g_inited && c->gpuMode && c->gpuHasHeavy && src != c &&
+            !has_shadow(&c->st) && c->st.blur <= 0 && !c->st.hasClip && c->gpuNops < GPU_OP_MAX &&
+            (int64_t)src->w * src->h <= 512 * 512 &&
+            cairo_image_surface_get_stride(src->surf) == src->w * 4 &&
+            cv_gpu_blend(c->st.op, &blendOp)) {
+          if (src->blitTex && (src->blitTex->ver != src->surfVer || src->blitTex->w != src->w || src->blitTex->h != src->h)) {
+            cv_invalidate_blit(src);
+          }
+          if (!src->blitTex) {
+            GpuBlitTex *bt = calloc(1, sizeof *bt);
+            if (bt) {
+              bt->refs = 1; bt->w = src->w; bt->h = src->h; bt->ver = src->surfVer;
+              bt->surf = cairo_surface_reference(src->surf);
+              src->blitTex = bt;
+            }
+          }
+          if (src->blitTex) {
+            double cx[4] = { dx, dx + dw, dx, dx + dw };
+            double cy[4] = { dy, dy, dy + dh, dy + dh };
+            int ok = 1;
+            for (int i = 0; i < 4; i++) {
+              cairo_user_to_device(c->cr, &cx[i], &cy[i]);
+              if (!isfinite(cx[i]) || !isfinite(cy[i])) { ok = 0; break; }
+            }
+            if (ok) {
+              GpuOp op; memset(&op, 0, sizeof op);
+              op.kind = GPU_OP_BLIT; op.blendOp = blendOp; op.alpha = (float)c->st.alpha;
+              op.smooth = c->st.smooth;
+              for (int i = 0; i < 4; i++) { op.qx[i] = (float)cx[i]; op.qy[i] = (float)cy[i]; }
+              op.u0 = (float)(sx / src->w); op.v0 = (float)(sy / src->h);
+              op.u1 = (float)((sx + sw) / src->w); op.v1 = (float)((sy + sh) / src->h);
+              op.blit = gpublit_ref(src->blitTex);
+              cairo_get_matrix(c->cr, &op.blitMat);
+              op.bsx = sx; op.bsy = sy; op.bsw = sw; op.bsh = sh;
+              op.bdx = dx; op.bdy = dy; op.bdw = dw; op.bdh = dh;
+              cv_gpu_push(c, &op);
+              return NULL;
+            }
+          }
+        }
+        cv_gpu_flush_to_cairo(c);
+        cv_touch_surf(c);
         cv_dirty_user_rect(c, dx, dy, dw, dh, 0);
         cairo_t *cr = c->cr; int full = sx == 0 && sy == 0 && sw == src->w && sh == src->h;
         cairo_surface_t *ss = src->surf, *sub = NULL;
@@ -946,6 +1104,7 @@ DEF(cvGetImageData, 6, Cv *c = CV(0); void *p; size_t len; int x = I(1), y = I(2
 DEF(cvPutImageData, 10, Cv *c = CV(0); void *p; size_t len; int iw = I(2), ih = I(3), dx = I(4), dy = I(5), rx = I(6), ry = I(7), rw = I(8), rh = I(9);
   if (c && c->surf && iw > 0 && ih > 0 && argbytes(env, a_[1], &p, &len) && len >= (size_t)iw * ih * 4) {
     cv_gpu_flush_to_cairo(c);
+    cv_touch_surf(c);
     if (rw < 0) { rx += rw; rw = -rw; } if (rh < 0) { ry += rh; rh = -rh; }
     if (rx < 0) { rw += rx; rx = 0; } if (ry < 0) { rh += ry; ry = 0; } if (rx + rw > iw) rw = iw - rx; if (ry + rh > ih) rh = ih - ry;
     cairo_surface_flush(c->surf); uint8_t *d = cairo_image_surface_get_data(c->surf); int st = cairo_image_surface_get_stride(c->surf);
@@ -968,6 +1127,9 @@ DEF(cvPutImageData, 10, Cv *c = CV(0); void *p; size_t len; int iw = I(2), ih = 
 static uint8_t *g_scratch; static size_t g_scratchCap;
 __attribute__((optimize("O3"))) static void swizzle_row(uint32_t *restrict o, const uint32_t *restrict s, int n) {
   for (int x = 0; x < n; x++) { uint32_t v = s[x]; o[x] = (v & 0xff00ff00u) | ((v >> 16) & 0xffu) | ((v & 0xffu) << 16); }
+}
+__attribute__((optimize("O3"))) static void swizzle_inplace(uint32_t *p, int n) {
+  for (int x = 0; x < n; x++) { uint32_t v = p[x]; p[x] = (v & 0xff00ff00u) | ((v >> 16) & 0xffu) | ((v & 0xffu) << 16); }
 }
 static int g_bgra_on = -1, g_dirty_on = -1;
 static double g_upFull, g_upSub, g_upSkip, g_upBgra, g_upSwiz, g_upPxUp, g_upPxSaved;
@@ -1036,15 +1198,19 @@ DEFR(texImageCv, 13,
     upload_opts_init();
     GLenum target = E(0), ifmt = E(2), fmt = E(3);
     int level = I(1), flip = B(6), premul = B(7), sub = B(8), xoff = I(9), yoff = I(10);
-    uint32_t texId = U(11); int reuseHint = I(12); int canReuse = (reuseHint > 0);
+    uint32_t texId = U(11); int reuseHint = I(12);
+    int canReuse = (reuseHint & 1) != 0;
+    int texIsBgra = (reuseHint & 2) != 0;
+    int fullSub = (reuseHint & 4) != 0;
     if (c->gpuMode && c->gpuHasHeavy) {
-      if (!flip && premul && !sub && level == 0 && xoff == 0 && yoff == 0 && target == GL_TEXTURE_2D &&
-          ifmt == GL_RGBA && fmt == GL_RGBA && texId != 0) {
-        if (reuseHint == 1 && c->lastTexId == texId && c->gpuClean) {
+      if (!flip && premul && (!sub || fullSub) && level == 0 && xoff == 0 && yoff == 0 && target == GL_TEXTURE_2D &&
+          (sub || ifmt == GL_RGBA) && fmt == GL_RGBA && texId != 0) {
+        if (canReuse && !texIsBgra && c->lastTexId == texId && c->gpuClean) {
           g_upSkip++; g_upPxSaved += (double)c->w * c->h;
           napi_value rv; napi_create_int32(env, 1, &rv); return rv;
         }
-        if (gpufx_render_ops_to_tex(texId, c->w, c->h, reuseHint == 1 && c->lastTexId == texId,
+        int alreadyRgba = (!texIsBgra && ((canReuse && c->lastTexId == texId) || fullSub));
+        if (gpufx_render_ops_to_tex(texId, c->w, c->h, alreadyRgba,
                                     c->gpuClearAll, c->gpuOps, c->gpuNops)) {
           g_fxRadialFrames++;
           g_fxRadialOps += c->gpuNops;
@@ -1061,19 +1227,19 @@ DEFR(texImageCv, 13,
     cairo_surface_flush(c->surf);
     const uint8_t *d = cairo_image_surface_get_data(c->surf);
     int st = cairo_image_surface_get_stride(c->surf);
-    int useBgra = (g_has_bgra && g_bgra_on && !flip && premul && ifmt == GL_RGBA && fmt == GL_RGBA && st == c->w * 4);
-    int sameTex = (canReuse && texId != 0 && c->lastTexId == texId && !flip && level == 0 && xoff == 0 && yoff == 0);
+    int wantBgra = (g_has_bgra && g_bgra_on && !flip && premul && fmt == GL_RGBA && st == c->w * 4 && (sub ? texIsBgra : (ifmt == GL_RGBA)));
+    int sameTex = (canReuse && texId != 0 && c->lastTexId == texId && !flip && level == 0 && xoff == 0 && yoff == 0 && texIsBgra == wantBgra);
     int al; glGetIntegerv(GL_UNPACK_ALIGNMENT, &al); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     if (sameTex && g_dirty_on && !c->dirtyFull) {
       if (c->dx0 >= c->dx1 || c->dy0 >= c->dy1) {
         g_upSkip++; g_upPxSaved += (double)c->w * c->h;
         glPixelStorei(GL_UNPACK_ALIGNMENT, al);
-        napi_value rv; napi_create_int32(env, useBgra ? 2 : 1, &rv); return rv;
+        napi_value rv; napi_create_int32(env, wantBgra ? 2 : 1, &rv); return rv;
       }
       int dw = c->dx1 - c->dx0, dh = c->dy1 - c->dy0;
       if ((int64_t)dw * dh * 10 <= (int64_t)c->w * c->h * 7) {
-        if (useBgra) {
+        if (wantBgra) {
           if (c->dx0 == 0 && dw == c->w) {
             glTexSubImage2D(target, 0, 0, c->dy0, c->w, dh, GL_BGRA_EXT, GL_UNSIGNED_BYTE, d + (size_t)c->dy0 * st);
           } else {
@@ -1107,18 +1273,30 @@ DEFR(texImageCv, 13,
       }
     }
 
-    if (useBgra) {
+    if (wantBgra) {
       if (sub || sameTex) glTexSubImage2D(target, level, xoff, yoff, c->w, c->h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, d);
       else glTexImage2D(target, level, GL_BGRA_EXT, c->w, c->h, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, d);
       g_upBgra++; ret_fmt = 2;
     } else {
       int owned = 0; uint8_t *px = cv_to_rgba(c, flip, premul, &owned);
       if (px) {
-        if (sub || sameTex) glTexSubImage2D(target, level, xoff, yoff, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        else glTexImage2D(target, level, ifmt, c->w, c->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (sub && texIsBgra) {
+          if (fullSub) {
+            glTexImage2D(target, level, GL_RGBA, c->w, c->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            ret_fmt = 1;
+          } else {
+            swizzle_inplace((uint32_t *)px, c->w * c->h);
+            glTexSubImage2D(target, level, xoff, yoff, c->w, c->h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, px);
+            ret_fmt = 2;
+          }
+        } else {
+          if (sub || sameTex) glTexSubImage2D(target, level, xoff, yoff, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+          else glTexImage2D(target, level, ifmt, c->w, c->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+          ret_fmt = 1;
+        }
         if (owned) free(px);
       }
-      g_upSwiz++; ret_fmt = 1;
+      g_upSwiz++;
     }
     g_upFull++; g_upPxUp += (double)c->w * c->h;
     if (texId != 0 && level == 0 && xoff == 0 && yoff == 0) { c->lastTexId = texId; cv_dirty_clear(c); }
@@ -1291,6 +1469,7 @@ DEFR(textCacheStats, 0, double v[3] = { g_scHit, g_scMiss, (double)g_scBytes }; 
 DEF(cvText, 6, Cv *c = CV(0); char *t = arg_utf8(env, a_[1]);
   if (c && c->cr && t && isfinite(D(2)) && isfinite(D(3)) && !(D(4) == 0)) {
     cv_gpu_flush_to_cairo(c);
+    cv_touch_surf(c);
     layout_prepare(c, t);
     PangoRectangle ink, lg; pango_layout_get_extents(c->layout, &ink, &lg);
     double width = lg.width / (double)PANGO_SCALE, base = pango_layout_get_baseline(c->layout) / (double)PANGO_SCALE, maxw = D(4), sx = 1;

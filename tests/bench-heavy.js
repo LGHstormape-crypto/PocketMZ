@@ -256,6 +256,146 @@ function main() {
     assert.deepStrictEqual(apPx.slice(0, 3), [40, 220, 90], 'apng streaming upload');
     gl.deleteTexture(apTex);
 
+    // 10. PIXI 5 texImage2D(null) + texSubImage2D BGRA promotion + non-BGRA partial/full fallback
+    pmz.cvResetUploadStats();
+    const p5c = new c2d.HTMLCanvasElement();
+    p5c.width = 128; p5c.height = 128;
+    const p5ctx = p5c.getContext('2d');
+    p5ctx.fillStyle = '#ff0000'; p5ctx.fillRect(0, 0, 64, 128);
+    p5ctx.fillStyle = '#0000ff'; p5ctx.fillRect(64, 0, 64, 128);
+    const p5Tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, p5Tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, p5c);
+    assert.deepStrictEqual(drawAndRead(p5Tex, 32, 64).slice(0, 3), [255, 0, 0], 'p5 bgra left red');
+    assert.deepStrictEqual(drawAndRead(p5Tex, 96, 64).slice(0, 3), [0, 0, 255], 'p5 bgra right blue');
+    if (glInfo.hasBgra) {
+      const p5St = pmz.cvUploadStats();
+      assert.ok(p5St.bgra >= 1, 'expected p5 texSubImage2D promotion to BGRA >= 1, got ' + JSON.stringify(p5St));
+    }
+    // 10a: partial flipY=true canvas sub-upload on BGRA texture
+    const subC = new c2d.HTMLCanvasElement();
+    subC.width = 32; subC.height = 32;
+    const subCtx = subC.getContext('2d');
+    subCtx.fillStyle = '#00ff00'; subCtx.fillRect(0, 0, 32, 16);
+    subCtx.fillStyle = '#ffff00'; subCtx.fillRect(0, 16, 32, 16);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, subC);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    assert.deepStrictEqual(drawAndRead(p5Tex, 24, 24).slice(0, 3), [255, 255, 0], 'p5 flipY partial top half yellow');
+    assert.deepStrictEqual(drawAndRead(p5Tex, 24, 40).slice(0, 3), [0, 255, 0], 'p5 flipY partial bottom half green');
+    // 10b: partial 9-arg Uint8Array sub-upload on BGRA texture
+    const rawSub = new Uint8Array(16 * 16 * 4);
+    for (let i = 0; i < rawSub.length; i += 4) { rawSub[i] = 20; rawSub[i + 1] = 200; rawSub[i + 2] = 240; rawSub[i + 3] = 255; }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 80, 16, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, rawSub);
+    assert.deepStrictEqual(drawAndRead(p5Tex, 88, 24).slice(0, 3), [20, 200, 240], 'p5 9-arg partial cyan');
+    // 10c: full 9-arg Uint8Array rebuild
+    const rawFull = new Uint8Array(128 * 128 * 4);
+    for (let i = 0; i < rawFull.length; i += 4) { rawFull[i] = 180; rawFull[i + 1] = 60; rawFull[i + 2] = 220; rawFull[i + 3] = 255; }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, rawFull);
+    assert.deepStrictEqual(drawAndRead(p5Tex, 64, 64).slice(0, 3), [180, 60, 220], 'p5 9-arg full rebuild');
+    assert.strictEqual(pmz.getError(), 0, 'no GL errors after p5 sub-uploads');
+    gl.deleteTexture(p5Tex);
+
+    // 11. GPU_OP_BLIT (MPP_MapLight pattern) + surfVer invalidation + CPU fallback
+    const frontC = new c2d.HTMLCanvasElement();
+    frontC.width = 48; frontC.height = 48;
+    const fCtx2 = frontC.getContext('2d');
+    fCtx2.fillStyle = 'rgba(0, 240, 120, 1)';
+    fCtx2.fillRect(0, 0, 48, 48);
+
+    const renderMapLight = (useGpu) => {
+      pmz.cvSetGpuFx(useGpu, useGpu);
+      const mc = new c2d.HTMLCanvasElement();
+      mc.width = 128; mc.height = 128;
+      const mctx = mc.getContext('2d');
+      mctx.globalCompositeOperation = 'copy';
+      mctx.fillStyle = 'rgba(10, 15, 25, 1)';
+      mctx.fillRect(0, 0, 128, 128);
+      mctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < 40; k++) {
+        const lx = 24 + ((k * 19) % 80), ly = 24 + ((k * 23) % 80);
+        const g = mctx.createRadialGradient(lx, ly, 2, lx, ly, 24);
+        g.addColorStop(0, 'rgba(12, 8, 4, 0.5)');
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        mctx.fillStyle = g;
+        mctx.fillRect(lx - 24, ly - 24, 48, 48);
+      }
+      mctx.save();
+      mctx.translate(64, 64);
+      mctx.rotate(0.4);
+      mctx.globalAlpha = 0.7;
+      mctx.drawImage(frontC, -24, -24, 48, 48);
+      mctx.restore();
+      mctx.globalCompositeOperation = 'source-over';
+      const mt = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, mt);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, mc);
+      const pts = [drawAndRead(mt, 64, 64), drawAndRead(mt, 76, 64), drawAndRead(mt, 8, 8)];
+      gl.deleteTexture(mt);
+      return { pts, mc, mctx };
+    };
+
+    pmz.cvResetGpuFxStats();
+    const cpuBlit = renderMapLight(false);
+    const gpuBlit = renderMapLight(true);
+    for (let pi = 0; pi < 3; pi++) {
+      for (let ch = 0; ch < 4; ch++) {
+        assert.ok(Math.abs(cpuBlit.pts[pi][ch] - gpuBlit.pts[pi][ch]) <= 6,
+          `GPU_OP_BLIT mismatch pt=${pi} ch=${ch}: cpu=${cpuBlit.pts[pi]} gpu=${gpuBlit.pts[pi]}`);
+      }
+    }
+    fxSt = pmz.cvGpuFxStats();
+    assert.ok(fxSt.radialFrames >= 1, 'expected radialFrames >= 1 for GPU_OP_BLIT, got ' + JSON.stringify(fxSt));
+    assert.strictEqual(fxSt.fallbacks, 0, 'expected fallbacks === 0 for GPU_OP_BLIT, got ' + JSON.stringify(fxSt));
+    // Verify surfVer invalidation: mutate frontC and re-render
+    fCtx2.fillStyle = 'rgba(240, 20, 10, 1)';
+    fCtx2.fillRect(0, 0, 48, 48);
+    const gpuBlit2 = renderMapLight(true);
+    assert.ok(gpuBlit2.pts[0][0] > gpuBlit2.pts[0][1] + 50, 'surfVer invalidation updated blit texture: ' + gpuBlit2.pts[0]);
+    // Verify GPU_OP_BLIT CPU fallback via getImageData
+    const fbPx = gpuBlit2.mctx.getImageData(64, 64, 1, 1).data;
+    assert.ok(fbPx[0] > fbPx[1] + 50 && fbPx[3] >= 250, 'GPU_OP_BLIT CPU fallback pixel: ' + Array.from(fbPx));
+
+    // 12. Buffer cache (#1) with VAO + EBO + deleteBuffer + bufferSubData
+    const vao = gl.createVertexArray ? gl.createVertexArray() : null;
+    if (vao) gl.bindVertexArray(vao);
+    const ab = gl.createBuffer();
+    const eb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ab);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 2, 1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    // Equal-size and partial bufferSubData at offset 0
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([-1, -1, 1, -1]));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    if (vao) { gl.bindVertexArray(null); gl.deleteVertexArray(vao); }
+    gl.deleteBuffer(ab);
+    gl.deleteBuffer(eb);
+    const ab2 = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ab2);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.DYNAMIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]));
+    gl.deleteBuffer(ab2);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
     assert.strictEqual(pmz.getError(), 0, 'no GL errors');
     gl.deleteTexture(tex);
     console.log('[bench-heavy] verify OK', JSON.stringify({ upload: st, gpuFx: fxSt }));

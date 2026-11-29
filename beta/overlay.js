@@ -20,16 +20,34 @@ const STYLE_KEYS = [
   ['transform', 'transform'], ['padding', 'padding'], ['textAlign', 'text-align'], ['zIndex', 'z-index'],
 ];
 
-function readStyle(el) {
+function readStyleCached(el) {
   const st = el && el.style;
-  const o = parseCss(st && st.cssText);
-  if (st) {
-    for (const [camel, kebab] of STYLE_KEYS) {
+  if (!st) return { o: {}, sig: '' };
+  const cssText = st.cssText || '';
+  let inlineSig = '';
+  for (let i = 0; i < STYLE_KEYS.length; i++) {
+    const [camel, kebab] = STYLE_KEYS[i];
+    const v = (st[camel] !== undefined && st[camel] !== '') ? st[camel]
+      : (kebab !== camel && st[kebab] !== undefined && st[kebab] !== '') ? st[kebab] : undefined;
+    if (v !== undefined) inlineSig += kebab + ':' + v + ';';
+  }
+  const c = el._pmzStyleCache;
+  if (c && c.cssText === cssText && c.inlineSig === inlineSig) return c;
+  const o = parseCss(cssText);
+  if (inlineSig) {
+    for (let i = 0; i < STYLE_KEYS.length; i++) {
+      const [camel, kebab] = STYLE_KEYS[i];
       if (st[camel] !== undefined && st[camel] !== '') o[kebab] = String(st[camel]);
       else if (kebab !== camel && st[kebab] !== undefined && st[kebab] !== '') o[kebab] = String(st[kebab]);
     }
   }
-  return o;
+  const next = { cssText, inlineSig, o, sig: cssText + '|' + inlineSig };
+  el._pmzStyleCache = next;
+  return next;
+}
+
+function readStyle(el) {
+  return readStyleCached(el).o;
 }
 
 const px = v => { const m = /^(-?[\d.]+)px/.exec(String(v || '')); return m ? parseFloat(m[1]) : null; };
@@ -250,28 +268,36 @@ function create(opts) {
       if (el.hidden) continue;
       if (el.id === 'pmzMenu') { menuEl = el; continue; }
       if (!SUPPORTED_TAGS.has(el.tagName)) continue;
-      const css = readStyle(el);
+      const sc = readStyleCached(el);
+      const css = sc.o;
       if (css.display === 'none' || css.visibility === 'hidden' || css.opacity === '0') continue;
       if (/^(fixed|absolute)$/i.test(css.position || '')) {
-        nonMenu.push({ el, css, z: parseInt(css['z-index'], 10) || 0, ord: ord++ });
+        nonMenu.push({ el, css, cssSig: sc.sig, z: parseInt(css['z-index'], 10) || 0, ord: ord++ });
       }
     }
-    nonMenu.sort((a, b) => (a.z - b.z) || (a.ord - b.ord));
-    const live = nonMenu.map(n => ({ el: n.el, css: n.css }));
-    if (menuEl) live.push({ el: menuEl, menu: true });
-
     const cur = getCursor ? getCursor() : null;
-    if (!live.length && !cur) {
+    if (!nonMenu.length && !menuEl && !cur) {
       const was = visible;
       api.domChanged = !!lastDomSig;
       api.hitTargets = [];
       visible = false; lastSig = null; lastDomSig = '';
       return was ? 'hide' : null;
     }
+    if (nonMenu.length > 1) nonMenu.sort((a, b) => (a.z - b.z) || (a.ord - b.ord));
+    const live = nonMenu.map(n => ({ el: n.el, css: n.css, cssSig: n.cssSig }));
+    if (menuEl) live.push({ el: menuEl, menu: true });
+
     const vp = getViewport ? getViewport() : { x0: 0, y0: 0, w: W, h: H };
-    const domSig = vp.x0 + ',' + vp.y0 + ',' + vp.w + ',' + vp.h + '|' + live.map(l => l.menu
-      ? 'M' + JSON.stringify((function dump(e) { return [e.className, text(e), (e.children || []).map(dump)]; })(l.el))
-      : 'F' + l.el.tagName + '|' + text(l.el) + '|' + JSON.stringify(l.css) + '|' + (l.el.src || '') + '|' + (l.el.complete ? 1 : 0)).join('#');
+    let domSig = vp.x0 + ',' + vp.y0 + ',' + vp.w + ',' + vp.h + '|';
+    for (let i = 0; i < live.length; i++) {
+      const l = live[i];
+      if (i > 0) domSig += '#';
+      if (l.menu) {
+        domSig += 'M' + JSON.stringify((function dump(e) { return [e.className, text(e), (e.children || []).map(dump)]; })(l.el));
+      } else {
+        domSig += 'F' + l.el.tagName + '|' + text(l.el) + '|' + l.cssSig + '|' + (l.el.src || '') + '|' + (l.el.complete ? 1 : 0);
+      }
+    }
     const curSig = cur ? (cur.x + ',' + cur.y + ',' + (cur.down ? 1 : 0)) : '';
     const sig = domSig + '@@' + curSig;
     api.domChanged = domSig !== lastDomSig;

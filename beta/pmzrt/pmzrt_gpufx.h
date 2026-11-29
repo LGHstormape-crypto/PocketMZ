@@ -35,7 +35,7 @@ static double g_fxRadialFrames, g_fxRadialOps, g_fxBlurGpu, g_fxBlurCpu, g_fxBlu
 typedef struct {
   int inited, failed;
   GLuint fbo, vbo, vao;
-  GLuint solidProg, radialProg, downProg, upProg;
+  GLuint solidProg, radialProg, downProg, upProg, blitProg;
   // solidProg uniforms
   GLint sRect, sCanvas, sColor, sClip;
   // radialProg uniforms
@@ -43,6 +43,8 @@ typedef struct {
   // kawase down/up uniforms
   GLint dTex, dHp, dZero;
   GLint uTex, uHp;
+  // blitProg uniforms
+  GLint bQx, bQy, bCanvas, bUv, bTex, bAlpha;
   // scratch mip chain + surfTex
   GLuint mipTex[GPUFX_MAX_MIPS];
   int mipW[GPUFX_MAX_MIPS], mipH[GPUFX_MAX_MIPS];
@@ -180,6 +182,7 @@ static void gpufx_shutdown(void) {
     if (g_fx.radialProg) glDeleteProgram(g_fx.radialProg);
     if (g_fx.downProg) glDeleteProgram(g_fx.downProg);
     if (g_fx.upProg) glDeleteProgram(g_fx.upProg);
+    if (g_fx.blitProg) glDeleteProgram(g_fx.blitProg);
     if (g_fx.vbo) glDeleteBuffers(1, &g_fx.vbo);
     if (g_fx.vao && g_has_vao) glDeleteVertexArrays(1, &g_fx.vao);
     if (g_fx.fbo) glDeleteFramebuffers(1, &g_fx.fbo);
@@ -334,11 +337,41 @@ static int gpufx_init(void) {
     "  gl_FragColor = sum / 12.0;\n"
     "}\n";
 
+  static const char *BLIT_VS =
+    "attribute vec2 a_pos;\n"
+    "uniform vec4 u_qx, u_qy, u_uv;\n"
+    "uniform vec2 u_canvas;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  float topX = mix(u_qx.x, u_qx.y, a_pos.x);\n"
+    "  float botX = mix(u_qx.z, u_qx.w, a_pos.x);\n"
+    "  float topY = mix(u_qy.x, u_qy.y, a_pos.x);\n"
+    "  float botY = mix(u_qy.z, u_qy.w, a_pos.x);\n"
+    "  vec2 px = vec2(mix(topX, botX, a_pos.y), mix(topY, botY, a_pos.y));\n"
+    "  v_uv = u_uv.xy + a_pos * u_uv.zw;\n"
+    "  gl_Position = vec4((px / u_canvas) * 2.0 - 1.0, 0.0, 1.0);\n"
+    "}\n";
+
+  static const char *BLIT_FS =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "precision highp float;\n"
+    "#else\n"
+    "precision mediump float;\n"
+    "#endif\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform float u_alpha;\n"
+    "varying vec2 v_uv;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(u_tex, v_uv);\n"
+    "  gl_FragColor = vec4(c.b, c.g, c.r, c.a) * u_alpha;\n"
+    "}\n";
+
   g_fx.solidProg = gpufx_link(QUAD_RECT_VS, SOLID_FS);
   g_fx.radialProg = gpufx_link(QUAD_RECT_VS, RADIAL_FS);
   g_fx.downProg = gpufx_link(FULL_VS, KAWASE_DOWN_FS);
   g_fx.upProg = gpufx_link(FULL_VS, KAWASE_UP_FS);
-  if (!g_fx.solidProg || !g_fx.radialProg || !g_fx.downProg || !g_fx.upProg) {
+  g_fx.blitProg = gpufx_link(BLIT_VS, BLIT_FS);
+  if (!g_fx.solidProg || !g_fx.radialProg || !g_fx.downProg || !g_fx.upProg || !g_fx.blitProg) {
     g_fx.failed = 1;
     return 0;
   }
@@ -367,6 +400,13 @@ static int gpufx_init(void) {
 
   g_fx.uTex = glGetUniformLocation(g_fx.upProg, "u_tex");
   g_fx.uHp = glGetUniformLocation(g_fx.upProg, "u_hp");
+
+  g_fx.bQx = glGetUniformLocation(g_fx.blitProg, "u_qx");
+  g_fx.bQy = glGetUniformLocation(g_fx.blitProg, "u_qy");
+  g_fx.bCanvas = glGetUniformLocation(g_fx.blitProg, "u_canvas");
+  g_fx.bUv = glGetUniformLocation(g_fx.blitProg, "u_uv");
+  g_fx.bTex = glGetUniformLocation(g_fx.blitProg, "u_tex");
+  g_fx.bAlpha = glGetUniformLocation(g_fx.blitProg, "u_alpha");
 
   static const float kQuad[8] = { 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f, 1.f };
   glGenBuffers(1, &g_fx.vbo);
@@ -592,6 +632,35 @@ static int gpufx_render_ops_to_tex(GLuint texId, int w, int h, int alreadyRgba, 
       g_fxBlurZeroReadback++;
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texId, 0);
       glViewport(0, 0, w, h);
+    } else if (op->kind == GPU_OP_BLIT && op->blit && op->blit->surf) {
+      GpuBlitTex *bt = op->blit;
+      if (!bt->tex) {
+        cairo_surface_flush(bt->surf);
+        const uint8_t *sd = cairo_image_surface_get_data(bt->surf);
+        int sst = cairo_image_surface_get_stride(bt->surf);
+        if (!sd || sst != bt->w * 4) continue;
+        glGenTextures(1, &bt->tex);
+        glBindTexture(GL_TEXTURE_2D, bt->tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bt->w, bt->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, sd);
+      } else {
+        glBindTexture(GL_TEXTURE_2D, bt->tex);
+      }
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, op->smooth ? GL_LINEAR : GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, op->smooth ? GL_LINEAR : GL_NEAREST);
+      gpufx_set_blend(op->blendOp);
+      glUseProgram(g_fx.blitProg);
+      glUniform4f(g_fx.bQx, op->qx[0], op->qx[1], op->qx[2], op->qx[3]);
+      glUniform4f(g_fx.bQy, op->qy[0], op->qy[1], op->qy[2], op->qy[3]);
+      glUniform2f(g_fx.bCanvas, (float)w, (float)h);
+      glUniform4f(g_fx.bUv, op->u0, op->v0, op->u1 - op->u0, op->v1 - op->v0);
+      glUniform1i(g_fx.bTex, 0);
+      glUniform1f(g_fx.bAlpha, op->alpha);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
   }
 
