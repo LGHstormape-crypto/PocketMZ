@@ -811,6 +811,196 @@ function testAdvancedBloomAndAlphaFilterSkip() {
   assert.strictEqual(fm._pmzBloomPool.list.length, 3);
 }
 
+function testSingleTickDecisionNoDrift() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mz/20-render-windows.js'), 'utf8');
+  const idx = code.indexOf('    const _Sprite_Character_update = Sprite_Character.prototype.update;');
+  assert.ok(idx > 0);
+  const fpsSection = code.slice(0, idx);
+
+  let fakeNow = 100;
+  let rendered = 0;
+  const tickFlags = [];
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    performance: { now: () => fakeNow },
+    ConfigManager: { makeData: () => ({}), applyData() {} },
+    Window_Options: { prototype: { addGeneralOptions() {}, statusText: () => '', processOk() {}, cursorRight() {}, cursorLeft() {}, findSymbol: () => 0, redrawItem() {}, playCursorSound() {} } },
+    Scene_Options: { prototype: { maxCommands: () => 5 } },
+    SceneManager: {
+      isSceneChanging: () => false,
+      determineRepeatNumber: () => 1,
+      updateMain() { this.updateScene(); },
+      updateScene() {
+        tickFlags.push(ctx.__pmzRenderTick);
+        // Simulate 18ms spent inside SceneManager.update()
+        fakeNow += 18;
+      },
+      update(dt) {
+        this.determineRepeatNumber(dt);
+        this.updateMain(dt);
+      },
+    },
+    Graphics: {
+      _canRender: () => true,
+      _onTick(dt) {
+        ctx.SceneManager.update(dt);
+        if (this._canRender()) rendered++;
+      },
+    },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(fpsSection, ctx);
+
+  // Warmup 2 grace ticks so _graceTicks reaches 0
+  fakeNow = 100;
+  ctx.Graphics._onTick(16.67);
+  fakeNow = 133;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 2);
+
+  // Tick at t=166 (33ms since lastRenderAt=133 >= 29.33ms): renders
+  fakeNow = 166;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 3);
+  assert.strictEqual(tickFlags[2], true);
+
+  // Tick at t=194 (28ms since lastRenderAt=166 < 29.33ms):
+  // _onTick decides NOT to render, even though after 18ms update fakeNow=212 (46ms >= 29.33ms).
+  fakeNow = 194;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 3, 'must not render after _onTick decided not to render');
+  assert.strictEqual(tickFlags[3], false);
+
+  // Tick at t=199 (33ms since lastRenderAt=166 >= 29.33ms):
+  // _onTick decides TO render; update takes 18ms -> fakeNow=217.
+  // lastRenderAt must be recorded as tickNow (199), not post-update 217!
+  fakeNow = 199;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 4);
+  assert.strictEqual(tickFlags[4], true);
+
+  // Tick at t=232 (33ms since 199 >= 29.33ms, but only 15ms since 217):
+  // Must still render at 30fps without phase drift to 20fps.
+  fakeNow = 232;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 5, 'lastRenderAt must use tickNow so 30fps does not drift to 20fps');
+  assert.strictEqual(tickFlags[5], true);
+}
+
+function testNoJsonExSavePollutionAndLegacyCleanup() {
+  const files = [
+    'patches/src/common/map-events-cache.js',
+    'patches/src/common/event-dep-index.js',
+    'patches/src/common/selfswitch-clamp-opt.js',
+    'patches/src/fixes/19-sor-minimap-opt.js',
+  ];
+  function Game_Map() { this._mapId = 1; this._events = []; this._needsRefresh = false; }
+  Game_Map.prototype.setupEvents = function () {
+    this._events = [null, { _eventId: 1, event: () => ({ pages: [{ conditions: { switch1Valid: true, switch1Id: 5, variableValid: true, variableId: 3 } }] }) }];
+  };
+  Game_Map.prototype.events = function () { return this._events.filter(Boolean); };
+  Game_Map.prototype.requestRefresh = function () { this._needsRefresh = true; };
+
+  function Game_Switches() { this._data = []; }
+  Game_Switches.prototype.setValue = function (id, v) { this._data[id] = !!v; };
+  function Game_Variables() { this._data = []; }
+  Game_Variables.prototype.value = function (id) { return this._data[id] || 0; };
+  Game_Variables.prototype.setValue = function (id, v) { this._data[id] = Math.floor(v); };
+  function Game_SelfSwitches() { this._data = {}; }
+  Game_SelfSwitches.prototype.value = function (key) { return !!this._data[key]; };
+  Game_SelfSwitches.prototype.setValue = function (key, v) { if (v) this._data[key] = true; else delete this._data[key]; };
+  Game_SelfSwitches.prototype.clear = function () { this._data = {}; };
+  Game_SelfSwitches.prototype.onChange = function () {};
+  function Game_Event() {}
+  Game_Event.prototype.meetsConditions = function () { return false; };
+  function Game_CommonEvent() {}
+  const DataManager = {
+    extractSaveContents(contents) {
+      ctx.$gameMap = contents.map;
+      ctx.$gameSelfSwitches = contents.selfSwitches;
+      ctx.$gameParty = contents.party;
+      ctx.$gameActors = contents.actors;
+    },
+  };
+  function SoR_MiniMap() { this.EVSymbols = [{ eid: 1, type: 1 }]; }
+  SoR_MiniMap.prototype.FindSymbolFromEvID = function (id) { return this.EVSymbols.find((s) => s.eid === id) || null; };
+
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    $dataCommonEvents: [null, { trigger: 1, switchId: 5 }],
+    $gameMap: null,
+    $gameSwitches: null,
+    $gameVariables: null,
+    $gameSelfSwitches: null,
+    Game_Map,
+    Game_Switches,
+    Game_Variables,
+    Game_SelfSwitches,
+    Game_Event,
+    Game_CommonEvent,
+    DataManager,
+    SoR_MiniMap,
+  };
+  ctx.window = ctx;
+  for (const rel of files) {
+    vm.runInNewContext(fs.readFileSync(path.join(REPO, rel), 'utf8'), ctx);
+  }
+
+  ctx.$gameMap = new Game_Map();
+  ctx.$gameSwitches = new Game_Switches();
+  ctx.$gameVariables = new Game_Variables();
+  ctx.$gameSelfSwitches = new Game_SelfSwitches();
+  ctx.$gameMap.setupEvents();
+  ctx.$gameMap.events();
+  ctx.$gameSwitches.setValue(5, true);
+  ctx.$gameVariables.setValue(3, 10);
+  ctx.$gameSelfSwitches.setValue([1, 1, 'A'], true);
+  assert.strictEqual(ctx.$gameSelfSwitches.value([1, 1, 'A']), true);
+  const mm = new SoR_MiniMap();
+  assert.strictEqual(mm.FindSymbolFromEvID(1).eid, 1);
+
+  for (const obj of [ctx.$gameMap, ctx.$gameSelfSwitches, mm, ctx.$gameMap._events[1]]) {
+    const polluted = Object.keys(obj).filter((k) => k.startsWith('_pmz') || k === '_gkdFan');
+    assert.deepStrictEqual(polluted, []);
+  }
+  assert.ok(!JSON.stringify(ctx.$gameMap).includes('_pmz'));
+  assert.ok(!JSON.stringify(ctx.$gameSelfSwitches).includes('_pmz'));
+
+  // Simulate loading a legacy save where Set/Map became plain {}
+  const legacyMap = new Game_Map();
+  legacyMap.setupEvents();
+  legacyMap._pmzDepOk = true;
+  legacyMap._pmzDepSw = {};
+  legacyMap._pmzDepVr = {};
+  legacyMap._pmzEventsCache = [];
+  legacyMap._pmzEvVer = 1;
+  const legacySs = new Game_SelfSwitches();
+  legacySs._pmzSsTree = {};
+  const legacyContents = {
+    map: legacyMap,
+    selfSwitches: legacySs,
+    party: { _pmzPassive: {} },
+    actors: { _data: [null, { _pmzPassive: {} }] },
+  };
+  ctx.$gameMap = legacyMap;
+  ctx.$gameSelfSwitches = legacySs;
+  DataManager.extractSaveContents(legacyContents);
+
+  assert.strictEqual('_pmzDepSw' in legacyMap, false);
+  assert.strictEqual('_pmzEventsCache' in legacyMap, false);
+  assert.strictEqual('_pmzSsTree' in legacySs, false);
+  assert.strictEqual('_pmzPassive' in legacyContents.party, false);
+  assert.strictEqual('_pmzPassive' in legacyContents.actors._data[1], false);
+
+  // Must not throw after legacy save load
+  ctx.$gameSwitches.setValue(5, false);
+  ctx.$gameVariables.setValue(3, 20);
+  assert.strictEqual(ctx.$gameSelfSwitches.value([1, 1, 'A']), false);
+  assert.deepStrictEqual(ctx.$gameMap.events().length, 1);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -825,4 +1015,6 @@ testSelfSwitchAndClampOpt();
 testSoRMiniMapAndApngFast();
 testMogPartyHudFix();
 testAdvancedBloomAndAlphaFilterSkip();
+testSingleTickDecisionNoDrift();
+testNoJsonExSavePollutionAndLegacyCleanup();
 console.log('[test-p2-p22-p23] OK');

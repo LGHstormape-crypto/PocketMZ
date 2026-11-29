@@ -72,7 +72,7 @@
     }
 
     // 4. Off-screen & empty-graphic character sprites (same as PocketMZ_Handheld.js section 9)
-    const CULL_X = 200, CULL_TOP = 48, CULL_BOTTOM = 400, CULL_REFRESH = 15;
+    const CULL_X = 200, CULL_TOP = 192, CULL_BOTTOM = 400, CULL_REFRESH = 15;
     const EMPTY_CHAR_SKIP = String((window.process && process.env && process.env.POCKETMZ_EMPTY_CHAR_SKIP) || "on").toLowerCase() !== "off";
     if (window.Sprite_Character) {
         const _update = Sprite_Character.prototype.update;

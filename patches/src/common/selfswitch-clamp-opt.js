@@ -1,4 +1,6 @@
     // Game_SelfSwitches zero-alloc mirror + Number.prototype.clamp strict ternary (shared MV/MZ)
+    // The mirror lives in a module-level WeakMap (Game_SelfSwitches -> { tree, extra, data }): nothing is attached to
+    // $gameSelfSwitches, so JsonEx never saves it, and a loaded save (fresh object, replaced _data) rebuilds it lazily.
     if (String((window.process && process.env && process.env.POCKETMZ_SELFSWITCH_CACHE) || "on").toLowerCase() !== "off" &&
         window.Game_SelfSwitches && Game_SelfSwitches.prototype.value && !Game_SelfSwitches.prototype.value._pmzSsCache) {
 
@@ -7,6 +9,7 @@
         const _origValue = GSS.value;
         const _origSetValue = GSS.setValue;
         const _origOnChange = GSS.onChange;
+        const ssState = new WeakMap();   // Game_SelfSwitches -> { tree: Map, extra: boolean, data: object|null }
 
         const parseNormPart = s => {
             const n = Number(s);
@@ -36,10 +39,10 @@
             }
         };
 
-        GSS._pmzRebuildTree = function() {
+        const rebuild = self => {
             const tree = new Map();
             let extra = false;
-            const data = this._data;
+            const data = self._data;
             if (data) {
                 const keys = Object.keys(data);
                 for (let i = 0, n = keys.length; i < n; i++) {
@@ -53,32 +56,38 @@
                     }
                 }
             }
-            this._pmzSsTree = tree;
-            this._pmzSsExtra = extra;
-            this._pmzSsData = data;
+            const st = { tree, extra, data };
+            ssState.set(self, st);
+            return st;
         };
+
+        // current mirror, rebuilt when it is missing or _data was replaced / mutated behind our back
+        const stateOf = self => {
+            const st = ssState.get(self);
+            return (st && st.data === self._data) ? st : rebuild(self);
+        };
+
+        GSS._pmzRebuildTree = function() { rebuild(this); };
 
         GSS.clear = function() {
             const r = _origClear.apply(this, arguments);
-            this._pmzSsTree = new Map();
-            this._pmzSsExtra = false;
-            this._pmzSsData = this._data;
+            ssState.set(this, { tree: new Map(), extra: false, data: this._data });
             return r;
         };
 
         let _inSetValue = false;
         GSS.onChange = function() {
-            if (!_inSetValue) this._pmzSsData = null;
+            if (!_inSetValue) ssState.delete(this);   // somebody changed _data directly and notified: rebuild on next read
             return _origOnChange.apply(this, arguments);
         };
 
         const wrappedValue = function(key) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
             if (Array.isArray(key) && key.length === 3) {
-                const m = this._pmzSsTree.get(key[0]);
+                const st = stateOf(this);
+                const m = st.tree.get(key[0]);
                 const ch = m && m.get(key[1]);
                 if (ch && ch[key[2]]) return true;
-                return this._pmzSsExtra ? _origValue.call(this, key) : false;
+                return st.extra ? _origValue.call(this, key) : false;
             }
             return _origValue.call(this, key);
         };
@@ -86,25 +95,24 @@
         GSS.value = wrappedValue;
 
         GSS.value3 = function(mapId, eventId, ch) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
-            const m = this._pmzSsTree.get(mapId);
+            const m = stateOf(this).tree.get(mapId);
             const ev = m && m.get(eventId);
             return !!(ev && ev[ch]);
         };
 
         GSS.setValue = function(key, value) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
+            const st = stateOf(this);
             const prevIn = _inSetValue;
             _inSetValue = true;
             try {
                 if (Array.isArray(key) && key.length === 3) {
-                    setTreeEntry(this._pmzSsTree, key[0], key[1], key[2], !!value);
+                    setTreeEntry(st.tree, key[0], key[1], key[2], !!value);
                 } else if (typeof key === "string") {
                     const parsed = parseStringKey(key);
-                    if (parsed) setTreeEntry(this._pmzSsTree, parsed[0], parsed[1], parsed[2], !!value);
-                    else if (value) this._pmzSsExtra = true;
+                    if (parsed) setTreeEntry(st.tree, parsed[0], parsed[1], parsed[2], !!value);
+                    else if (value) st.extra = true;
                 } else if (value) {
-                    this._pmzSsExtra = true;
+                    st.extra = true;
                 }
                 return _origSetValue.call(this, key, value);
             } finally {

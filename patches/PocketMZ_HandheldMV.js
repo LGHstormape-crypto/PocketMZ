@@ -133,7 +133,7 @@
     }
 
     // 4. Off-screen & empty-graphic character sprites (same as PocketMZ_Handheld.js section 9)
-    const CULL_X = 200, CULL_TOP = 48, CULL_BOTTOM = 400, CULL_REFRESH = 15;
+    const CULL_X = 200, CULL_TOP = 192, CULL_BOTTOM = 400, CULL_REFRESH = 15;
     const EMPTY_CHAR_SKIP = String((window.process && process.env && process.env.POCKETMZ_EMPTY_CHAR_SKIP) || "on").toLowerCase() !== "off";
     if (window.Sprite_Character) {
         const _update = Sprite_Character.prototype.update;
@@ -981,26 +981,27 @@
         };
     }
 // --- module: patches/src/common/map-events-cache.js ---
-    // Game_Map.prototype.events() array cache (shared MV/MZ, POCKETMZ_EVENTS_CACHE=off disables)
+    // Game_Map.prototype.events() array cache (shared MV/MZ, POCKETMZ_EVENTS_CACHE=off disables).
+    // The cache lives in a module-level WeakMap: nothing is attached to $gameMap, so JsonEx never writes it into a save.
     if (String((window.process && process.env && process.env.POCKETMZ_EVENTS_CACHE) || "on").toLowerCase() !== "off" &&
         window.Game_Map && Game_Map.prototype.events && !Game_Map.prototype.events._pmzCached) {
         const GM = Game_Map.prototype;
         const _gmEvents = GM.events;
+        const evCacheState = new WeakMap();   // Game_Map -> { cache, src, len }
         const wrappedEvents = function() {
             const src = this._events;
             if (!src) return _gmEvents.call(this);
             const len = src.length;
-            if (this._pmzEventsCache && this._pmzEventsSrc === src && this._pmzEventsLen === len) {
-                return this._pmzEventsCache;
+            const st = evCacheState.get(this);
+            if (st && st.src === src && st.len === len) {
+                return st.cache;
             }
             const out = [];
             for (let i = 0; i < len; i++) {
                 const ev = src[i];
                 if (ev) out.push(ev);
             }
-            this._pmzEventsCache = out;
-            this._pmzEventsSrc = src;
-            this._pmzEventsLen = len;
+            evCacheState.set(this, { cache: out, src, len });
             return out;
         };
         wrappedEvents._pmzCached = true;
@@ -1010,7 +1011,7 @@
             const fn = GM[k];
             if (typeof fn === "function") {
                 GM[k] = function() {
-                    this._pmzEventsCache = null;
+                    evCacheState.delete(this);
                     return fn.apply(this, arguments);
                 };
             }
@@ -1037,8 +1038,12 @@
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
 
+        // Index state lives in a module-level WeakMap (Game_Map -> { ok, sw, vr, evLen }): nothing is attached to
+        // $gameMap, so JsonEx never saves it and a save written by an older patch version cannot revive a stale {}.
+        const depState = new WeakMap();
+
         const rebuildIndex = map => {
-            map._pmzDepOk = false;
+            depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
             try {
                 if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
                 const sw = new Set();
@@ -1067,13 +1072,10 @@
                         if (c && c.trigger > 0 && c.switchId > 0) sw.add(c.switchId);
                     }
                 }
-                map._pmzDepSw = sw;
-                map._pmzDepVr = vr;
-                map._pmzDepEvLen = evs ? evs.length : 0;
-                map._pmzDepOk = true;
+                depState.set(map, { ok: true, sw, vr, evLen: evs ? evs.length : 0 });
                 return true;
             } catch (e) {
-                map._pmzDepOk = false;
+                depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
                 return false;
             }
         };
@@ -1088,13 +1090,18 @@
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
-            if (_depKind !== 0 && this._pmzDepOk && this._events) {
-                if (this._events.length !== this._pmzDepEvLen) {
-                    rebuildIndex(this);
-                    return _origReqRefresh.call(this);
+            if (_depKind !== 0 && this._events) {
+                // a map restored from a save has no index yet (setupEvents did not run): build it on first use
+                let st = depState.get(this);
+                if (!st) { rebuildIndex(this); st = depState.get(this); }
+                if (st && st.ok) {
+                    if (this._events.length !== st.evLen) {
+                        rebuildIndex(this);
+                        return _origReqRefresh.call(this);
+                    }
+                    if (_depKind === 1 && !st.sw.has(_depId)) return;
+                    if (_depKind === 2 && !st.vr.has(_depId)) return;
                 }
-                if (_depKind === 1 && !this._pmzDepSw.has(_depId)) return;
-                if (_depKind === 2 && !this._pmzDepVr.has(_depId)) return;
             }
             return _origReqRefresh.call(this);
         };
@@ -1127,9 +1134,39 @@
                 _depKind = pk; _depId = pid;
             }
         };
+
+        // Strip legacy enumerable _pmz* / _gkd* cache keys deserialized from older saves (e.g. file0.rmmzsave)
+        if (window.DataManager && DataManager.extractSaveContents && !DataManager.extractSaveContents._pmzClean) {
+            const _origExtract = DataManager.extractSaveContents;
+            const stripPmz = obj => {
+                if (!obj || typeof obj !== "object") return;
+                const keys = Object.keys(obj);
+                for (let i = 0; i < keys.length; i++) {
+                    const k = keys[i];
+                    if (k.startsWith("_pmz") || k === "_gkdFan") delete obj[k];
+                }
+            };
+            const wrappedExtract = function(contents) {
+                const r = _origExtract.apply(this, arguments);
+                stripPmz(window.$gameMap);
+                stripPmz(window.$gameSelfSwitches);
+                stripPmz(window.$gameParty);
+                if (window.$gameMap && $gameMap._events) {
+                    for (let i = 0; i < $gameMap._events.length; i++) stripPmz($gameMap._events[i]);
+                }
+                if (window.$gameActors && $gameActors._data) {
+                    for (let i = 0; i < $gameActors._data.length; i++) stripPmz($gameActors._data[i]);
+                }
+                return r;
+            };
+            wrappedExtract._pmzClean = true;
+            DataManager.extractSaveContents = wrappedExtract;
+        }
     }
 // --- module: patches/src/common/selfswitch-clamp-opt.js ---
     // Game_SelfSwitches zero-alloc mirror + Number.prototype.clamp strict ternary (shared MV/MZ)
+    // The mirror lives in a module-level WeakMap (Game_SelfSwitches -> { tree, extra, data }): nothing is attached to
+    // $gameSelfSwitches, so JsonEx never saves it, and a loaded save (fresh object, replaced _data) rebuilds it lazily.
     if (String((window.process && process.env && process.env.POCKETMZ_SELFSWITCH_CACHE) || "on").toLowerCase() !== "off" &&
         window.Game_SelfSwitches && Game_SelfSwitches.prototype.value && !Game_SelfSwitches.prototype.value._pmzSsCache) {
 
@@ -1138,6 +1175,7 @@
         const _origValue = GSS.value;
         const _origSetValue = GSS.setValue;
         const _origOnChange = GSS.onChange;
+        const ssState = new WeakMap();   // Game_SelfSwitches -> { tree: Map, extra: boolean, data: object|null }
 
         const parseNormPart = s => {
             const n = Number(s);
@@ -1167,10 +1205,10 @@
             }
         };
 
-        GSS._pmzRebuildTree = function() {
+        const rebuild = self => {
             const tree = new Map();
             let extra = false;
-            const data = this._data;
+            const data = self._data;
             if (data) {
                 const keys = Object.keys(data);
                 for (let i = 0, n = keys.length; i < n; i++) {
@@ -1184,32 +1222,38 @@
                     }
                 }
             }
-            this._pmzSsTree = tree;
-            this._pmzSsExtra = extra;
-            this._pmzSsData = data;
+            const st = { tree, extra, data };
+            ssState.set(self, st);
+            return st;
         };
+
+        // current mirror, rebuilt when it is missing or _data was replaced / mutated behind our back
+        const stateOf = self => {
+            const st = ssState.get(self);
+            return (st && st.data === self._data) ? st : rebuild(self);
+        };
+
+        GSS._pmzRebuildTree = function() { rebuild(this); };
 
         GSS.clear = function() {
             const r = _origClear.apply(this, arguments);
-            this._pmzSsTree = new Map();
-            this._pmzSsExtra = false;
-            this._pmzSsData = this._data;
+            ssState.set(this, { tree: new Map(), extra: false, data: this._data });
             return r;
         };
 
         let _inSetValue = false;
         GSS.onChange = function() {
-            if (!_inSetValue) this._pmzSsData = null;
+            if (!_inSetValue) ssState.delete(this);   // somebody changed _data directly and notified: rebuild on next read
             return _origOnChange.apply(this, arguments);
         };
 
         const wrappedValue = function(key) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
             if (Array.isArray(key) && key.length === 3) {
-                const m = this._pmzSsTree.get(key[0]);
+                const st = stateOf(this);
+                const m = st.tree.get(key[0]);
                 const ch = m && m.get(key[1]);
                 if (ch && ch[key[2]]) return true;
-                return this._pmzSsExtra ? _origValue.call(this, key) : false;
+                return st.extra ? _origValue.call(this, key) : false;
             }
             return _origValue.call(this, key);
         };
@@ -1217,25 +1261,24 @@
         GSS.value = wrappedValue;
 
         GSS.value3 = function(mapId, eventId, ch) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
-            const m = this._pmzSsTree.get(mapId);
+            const m = stateOf(this).tree.get(mapId);
             const ev = m && m.get(eventId);
             return !!(ev && ev[ch]);
         };
 
         GSS.setValue = function(key, value) {
-            if (this._pmzSsData !== this._data) this._pmzRebuildTree();
+            const st = stateOf(this);
             const prevIn = _inSetValue;
             _inSetValue = true;
             try {
                 if (Array.isArray(key) && key.length === 3) {
-                    setTreeEntry(this._pmzSsTree, key[0], key[1], key[2], !!value);
+                    setTreeEntry(st.tree, key[0], key[1], key[2], !!value);
                 } else if (typeof key === "string") {
                     const parsed = parseStringKey(key);
-                    if (parsed) setTreeEntry(this._pmzSsTree, parsed[0], parsed[1], parsed[2], !!value);
-                    else if (value) this._pmzSsExtra = true;
+                    if (parsed) setTreeEntry(st.tree, parsed[0], parsed[1], parsed[2], !!value);
+                    else if (value) st.extra = true;
                 } else if (value) {
-                    this._pmzSsExtra = true;
+                    st.extra = true;
                 }
                 return _origSetValue.call(this, key, value);
             } finally {

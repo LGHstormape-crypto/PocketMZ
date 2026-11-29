@@ -56,12 +56,25 @@
         this.redrawItem(this.findSymbol(FPS_KEY));
         this.playCursorSound();
     };
+    // 30 fps draw gating: ONE decision per Graphics._onTick. The tick entry samples performance.now() once
+    // (tickNow) and locks "does this tick render?" into _pendingRender. Graphics._canRender() reuses that
+    // decision inside the same tick and records lastRenderAt = tickNow (never a second performance.now():
+    // SceneManager.update() runs between the two reads, and a re-read after it would (a) let Sprite_Character
+    // skip its position update for a tick that is then rendered anyway -> sprites drawn one scroll step behind,
+    // and (b) shift the phase by the update time, turning 30 fps into ~20 fps).
     let lastRenderAt = 0;
+    let _tickNow = 0, _pendingRender = true, _inTick = false;
+    let _tickWillRender = true;   // mirrors _pendingRender for the visual-throttle hook below
     const _canRender = Graphics._canRender;
     Graphics._canRender = function() {
         if (!_canRender.call(this)) return false;
         if (ConfigManager[FPS_KEY] !== 60) {
-            const now = performance.now();
+            if (_inTick) {
+                if (!_pendingRender) return false;
+                lastRenderAt = _tickNow;
+                return true;
+            }
+            const now = performance.now();   // called outside _onTick (not expected): stock behaviour
             if (lastRenderAt && now - lastRenderAt < 1000 / 30 - 4) return false;
             lastRenderAt = now;
         } else {
@@ -69,6 +82,22 @@
         }
         return true;
     };
+    if (Graphics._onTick) {
+        const _origOnTick = Graphics._onTick;
+        Graphics._onTick = function(deltaTime) {
+            const tickNow = performance.now();   // the only clock read of this tick
+            _tickNow = tickNow;
+            _pendingRender = !(ConfigManager[FPS_KEY] !== 60 && lastRenderAt && tickNow - lastRenderAt < 1000 / 30 - 4);
+            _tickWillRender = _pendingRender;
+            _inTick = true;
+            try {
+                return _origOnTick.call(this, deltaTime);
+            } finally {
+                _inTick = false;
+                window.__pmzRenderTick = true;
+            }
+        };
+    }
     // Window_Options may be taller now; let it scroll if the screen is full.
     const _maxCommands = Scene_Options.prototype.maxCommands;
     Scene_Options.prototype.maxCommands = function() {
@@ -76,24 +105,13 @@
     };
 
     // 9. Off-screen character sprites + MZ non-render tick projection throttle
-    const CULL_X = 200, CULL_TOP = 48, CULL_BOTTOM = 400, CULL_REFRESH = 15;
+    //    (CULL_TOP / CULL_BOTTOM are measured from the feet: sprites are anchored at y = 1, so a tall tree whose
+    //    feet are below the bottom edge still shows its crown; both margins cover >= 192 px sprites)
+    const CULL_X = 200, CULL_TOP = 192, CULL_BOTTOM = 400, CULL_REFRESH = 15;
     const MZ_VISUAL_THROTTLE = String((window.process && process.env && process.env.POCKETMZ_MZ_VISUAL_THROTTLE) || "on").toLowerCase() !== "off";
     window.__pmzRenderTick = true;
     if (MZ_VISUAL_THROTTLE && window.Graphics && Graphics._onTick && window.SceneManager && SceneManager.update) {
-        let _tickWillRender = true;
         let _graceTicks = 2;
-        const _origOnTick = Graphics._onTick;
-        Graphics._onTick = function(deltaTime) {
-            _tickWillRender = true;
-            if (ConfigManager[FPS_KEY] !== 60 && lastRenderAt && performance.now() - lastRenderAt < 1000 / 30 - 4) {
-                _tickWillRender = false;
-            }
-            try {
-                return _origOnTick.call(this, deltaTime);
-            } finally {
-                window.__pmzRenderTick = true;
-            }
-        };
         const _origSmUpdate = SceneManager.update;
         SceneManager.update = function(deltaTime) {
             if (this.isSceneChanging && this.isSceneChanging()) _graceTicks = 2;

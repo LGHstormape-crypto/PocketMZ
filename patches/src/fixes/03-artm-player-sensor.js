@@ -69,13 +69,14 @@
                     return [ev.x, ev.y, df === -1 ? ev.direction() : df, ev.getSensorRange(), ev.getTerrainDecision(), rd,
                             $gameMap.mapId(), $gameMap.tilesetId(), $gameMap.width(), $gameMap.height()].join(",");
                 };
+                const fanCache = new WeakMap();   // Game_Event -> { key, coords }: kept off the event so JsonEx never saves it
                 const fastFan = function() {
                     const key = fanKey(this);
                     if (key === null) return fan.apply(this, arguments);
-                    const c = this._gkdFan;
+                    const c = fanCache.get(this);
                     if (!c || c.key !== key) {
                         const r = fan.apply(this, arguments);
-                        this._gkdFan = { key, coords: this._coordinate };
+                        fanCache.set(this, { key, coords: this._coordinate });
                         return r;
                     }
                     const sensorRange = this.getSensorRange();

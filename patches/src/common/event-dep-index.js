@@ -18,8 +18,12 @@
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
 
+        // Index state lives in a module-level WeakMap (Game_Map -> { ok, sw, vr, evLen }): nothing is attached to
+        // $gameMap, so JsonEx never saves it and a save written by an older patch version cannot revive a stale {}.
+        const depState = new WeakMap();
+
         const rebuildIndex = map => {
-            map._pmzDepOk = false;
+            depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
             try {
                 if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
                 const sw = new Set();
@@ -48,13 +52,10 @@
                         if (c && c.trigger > 0 && c.switchId > 0) sw.add(c.switchId);
                     }
                 }
-                map._pmzDepSw = sw;
-                map._pmzDepVr = vr;
-                map._pmzDepEvLen = evs ? evs.length : 0;
-                map._pmzDepOk = true;
+                depState.set(map, { ok: true, sw, vr, evLen: evs ? evs.length : 0 });
                 return true;
             } catch (e) {
-                map._pmzDepOk = false;
+                depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
                 return false;
             }
         };
@@ -69,13 +70,18 @@
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
-            if (_depKind !== 0 && this._pmzDepOk && this._events) {
-                if (this._events.length !== this._pmzDepEvLen) {
-                    rebuildIndex(this);
-                    return _origReqRefresh.call(this);
+            if (_depKind !== 0 && this._events) {
+                // a map restored from a save has no index yet (setupEvents did not run): build it on first use
+                let st = depState.get(this);
+                if (!st) { rebuildIndex(this); st = depState.get(this); }
+                if (st && st.ok) {
+                    if (this._events.length !== st.evLen) {
+                        rebuildIndex(this);
+                        return _origReqRefresh.call(this);
+                    }
+                    if (_depKind === 1 && !st.sw.has(_depId)) return;
+                    if (_depKind === 2 && !st.vr.has(_depId)) return;
                 }
-                if (_depKind === 1 && !this._pmzDepSw.has(_depId)) return;
-                if (_depKind === 2 && !this._pmzDepVr.has(_depId)) return;
             }
             return _origReqRefresh.call(this);
         };
@@ -108,4 +114,32 @@
                 _depKind = pk; _depId = pid;
             }
         };
+
+        // Strip legacy enumerable _pmz* / _gkd* cache keys deserialized from older saves (e.g. file0.rmmzsave)
+        if (window.DataManager && DataManager.extractSaveContents && !DataManager.extractSaveContents._pmzClean) {
+            const _origExtract = DataManager.extractSaveContents;
+            const stripPmz = obj => {
+                if (!obj || typeof obj !== "object") return;
+                const keys = Object.keys(obj);
+                for (let i = 0; i < keys.length; i++) {
+                    const k = keys[i];
+                    if (k.startsWith("_pmz") || k === "_gkdFan") delete obj[k];
+                }
+            };
+            const wrappedExtract = function(contents) {
+                const r = _origExtract.apply(this, arguments);
+                stripPmz(window.$gameMap);
+                stripPmz(window.$gameSelfSwitches);
+                stripPmz(window.$gameParty);
+                if (window.$gameMap && $gameMap._events) {
+                    for (let i = 0; i < $gameMap._events.length; i++) stripPmz($gameMap._events[i]);
+                }
+                if (window.$gameActors && $gameActors._data) {
+                    for (let i = 0; i < $gameActors._data.length; i++) stripPmz($gameActors._data[i]);
+                }
+                return r;
+            };
+            wrappedExtract._pmzClean = true;
+            DataManager.extractSaveContents = wrappedExtract;
+        }
     }

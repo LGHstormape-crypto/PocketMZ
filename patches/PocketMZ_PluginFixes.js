@@ -182,13 +182,14 @@
                     return [ev.x, ev.y, df === -1 ? ev.direction() : df, ev.getSensorRange(), ev.getTerrainDecision(), rd,
                             $gameMap.mapId(), $gameMap.tilesetId(), $gameMap.width(), $gameMap.height()].join(",");
                 };
+                const fanCache = new WeakMap();   // Game_Event -> { key, coords }: kept off the event so JsonEx never saves it
                 const fastFan = function() {
                     const key = fanKey(this);
                     if (key === null) return fan.apply(this, arguments);
-                    const c = this._gkdFan;
+                    const c = fanCache.get(this);
                     if (!c || c.key !== key) {
                         const r = fan.apply(this, arguments);
-                        this._gkdFan = { key, coords: this._coordinate };
+                        fanCache.set(this, { key, coords: this._coordinate });
                         return r;
                     }
                     const sensorRange = this.getSensorRange();
@@ -1046,30 +1047,34 @@
     // ---- PassiveSkill (Game_Actor.enableSkills O(N^2) concat churn) ----------
     //   PassiveSkill.js:624 runs `this._enableSkills.reduce((r, id) => r.concat([$dataSkills[id]]), [])`
     //   on every Game_Actor.traitObjects() call. Cache the resolved array between refreshes.
+    //   The cache lives in a WeakMap (Game_Actor -> { ids, objs }), not on the actor: JsonEx would save it.
     if (hasPlugin("PassiveSkill") && window.Game_Actor && Game_Actor.prototype.enableSkills) {
         const origEnableSkills = Game_Actor.prototype.enableSkills;
+        const passiveCache = new WeakMap();
         Game_Actor.prototype.enableSkills = function() {
-            if (!this._enableSkills || this._passiveRefresh || this._pmzSkillIds !== this._enableSkills) {
+            const st = passiveCache.get(this);
+            if (!this._enableSkills || this._passiveRefresh || !st || st.ids !== this._enableSkills) {
                 const rebuilt = origEnableSkills.call(this);
-                this._pmzSkillIds = this._enableSkills;
-                this._pmzSkillObjs = rebuilt;
+                passiveCache.set(this, { ids: this._enableSkills, objs: rebuilt });
                 return rebuilt;
             }
-            return this._pmzSkillObjs.slice();
+            return st.objs.slice();
         };
     }
 // --- module: patches/src/fixes/10-phantom-event.js ---
     // ---- PhantomEvent (per-frame party trait scan for every phantom event) ---
     //   Map events with <VisibleDistance> call $gameParty.findVisibleDistanceRate()
     //   for every event on every frame, re-scanning actor.traitObjects() + meta tags.
+    //   Per-frame result kept in a WeakMap (Game_Party -> { fc, val }), not on $gameParty (JsonEx would save it).
     if (hasPlugin("PhantomEvent") && window.Game_Party && Game_Party.prototype.findVisibleDistanceRate) {
         const origFindVdr = Game_Party.prototype.findVisibleDistanceRate;
+        const vdrCache = new WeakMap();
         Game_Party.prototype.findVisibleDistanceRate = function() {
             const fc = window.Graphics ? Graphics.frameCount : -1;
-            if (fc >= 0 && this._pmzVdrFrame === fc) return this._pmzVdrVal;
+            const st = vdrCache.get(this);
+            if (fc >= 0 && st && st.fc === fc) return st.val;
             const v = origFindVdr.call(this);
-            this._pmzVdrFrame = fc;
-            this._pmzVdrVal = v;
+            vdrCache.set(this, { fc, val: v });
             return v;
         };
     }
@@ -1653,10 +1658,12 @@
     }
 // --- module: patches/src/fixes/19-sor-minimap-opt.js ---
     // ---- SoR_MiniMap O(1) event lookup index by _eventId (POCKETMZ_SOR_MINIMAP_FIX=off disables) ----
+    // The index lives in a module-level WeakMap (Game_Map -> { m, src, len }), never on $gameMap itself (JsonEx would save it).
     if (String((window.process && process.env && process.env.POCKETMZ_SOR_MINIMAP_FIX) || "on").toLowerCase() !== "off" &&
         window.Game_Map && !Game_Map.prototype._pmzFindEv) {
 
         const GM = Game_Map.prototype;
+        const evByIdState = new WeakMap();
         const rebuildEvById = map => {
             const src = map._events;
             const m = new Map();
@@ -1666,9 +1673,7 @@
                     if (ev && ev._eventId !== undefined) m.set(ev._eventId, ev);
                 }
             }
-            map._pmzEvById = m;
-            map._pmzEvByIdSrc = src;
-            map._pmzEvByIdLen = src ? src.length : 0;
+            evByIdState.set(map, { m, src, len: src ? src.length : 0 });
             return m;
         };
 
@@ -1676,11 +1681,9 @@
             const src = this._events;
             if (!src) return undefined;
             const len = src.length;
-            let m = this._pmzEvById;
-            if (!m || this._pmzEvByIdSrc !== src || this._pmzEvByIdLen !== len) {
-                m = rebuildEvById(this);
-            }
-            let ev = m.get(eid);
+            const st = evByIdState.get(this);
+            const m = (st && st.src === src && st.len === len) ? st.m : rebuildEvById(this);
+            const ev = m.get(eid);
             if (ev !== undefined) return ev;
             if (typeof eid === "string") {
                 const n = Number(eid);
@@ -1693,7 +1696,7 @@
             const orig = GM[k];
             if (typeof orig === "function") {
                 GM[k] = function() {
-                    this._pmzEvById = null;
+                    evByIdState.delete(this);
                     return orig.apply(this, arguments);
                 };
             }
