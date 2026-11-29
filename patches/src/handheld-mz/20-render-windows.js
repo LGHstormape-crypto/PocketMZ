@@ -75,31 +75,86 @@
         return _maxCommands.call(this) + 1;
     };
 
-    // 9. Off-screen character sprites: not drawn, animation updated every 15th frame.
-    //    MZ draws and updates every event's sprite each frame; on big maps most are off
-    //    screen (a large town map: 281 of 295), costing ~10 ms per frame. Game logic (movement,
-    //    events, sensors) is not affected; the screen test runs every frame, so a sprite
-    //    is back to normal the moment it can be seen. Margins cover tall sprites (bosses).
+    // 9. Off-screen character sprites + MZ non-render tick projection throttle
     const CULL_X = 200, CULL_TOP = 48, CULL_BOTTOM = 400, CULL_REFRESH = 15;
+    const MZ_VISUAL_THROTTLE = String((window.process && process.env && process.env.POCKETMZ_MZ_VISUAL_THROTTLE) || "on").toLowerCase() !== "off";
+    window.__pmzRenderTick = true;
+    if (MZ_VISUAL_THROTTLE && window.Graphics && Graphics._onTick && window.SceneManager && SceneManager.update) {
+        let _tickWillRender = true;
+        let _graceTicks = 2;
+        const _origOnTick = Graphics._onTick;
+        Graphics._onTick = function(deltaTime) {
+            _tickWillRender = true;
+            if (ConfigManager[FPS_KEY] !== 60 && lastRenderAt && performance.now() - lastRenderAt < 1000 / 30 - 4) {
+                _tickWillRender = false;
+            }
+            try {
+                return _origOnTick.call(this, deltaTime);
+            } finally {
+                window.__pmzRenderTick = true;
+            }
+        };
+        const _origSmUpdate = SceneManager.update;
+        SceneManager.update = function(deltaTime) {
+            if (this.isSceneChanging && this.isSceneChanging()) _graceTicks = 2;
+            if (!this._pmzHookedTick && this.updateMain && this.updateScene) {
+                this._pmzHookedTick = true;
+                const origDetermine = this.determineRepeatNumber;
+                const origUpdateMain = this.updateMain;
+                const origUpdateScene = this.updateScene;
+                let _repeatN = 1, _repeatIdx = 0;
+                this.updateMain = function() {
+                    _repeatN = origDetermine ? origDetermine.call(this, this._deltaTime || 0) : 1;
+                    _repeatIdx = 0;
+                    return origUpdateMain.call(this);
+                };
+                this.updateScene = function() {
+                    if (_graceTicks > 0) {
+                        _graceTicks--;
+                        window.__pmzRenderTick = true;
+                    } else if (_repeatN > 1) {
+                        window.__pmzRenderTick = (++_repeatIdx >= _repeatN) ? _tickWillRender : false;
+                    } else {
+                        window.__pmzRenderTick = _tickWillRender;
+                    }
+                    return origUpdateScene.call(this);
+                };
+            }
+            return _origSmUpdate.call(this, deltaTime);
+        };
+    }
+
     const _Sprite_Character_update = Sprite_Character.prototype.update;
     Sprite_Character.prototype.update = function() {
         const c = this._character;
-        if (c && c.screenX) {
-            const x = c.screenX(), y = c.screenY();
-            const off = x < -CULL_X || x > Graphics.width + CULL_X ||
-                        y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
-            if (off) {
-                if (!this._gkdOff) {
-                    this._gkdOff = true;
-                    this._gkdSkip = this.spriteId % CULL_REFRESH; // spread the refreshes
-                }
-                // visible=false also skips PIXI's per-frame transform update of the
-                // sprite and its children (renderable=false would only skip drawing)
-                if (++this._gkdSkip % CULL_REFRESH === 0) _Sprite_Character_update.call(this);
-                this.visible = false;
+        if (c) {
+            if (MZ_VISUAL_THROTTLE && !window.__pmzRenderTick && this._pmzCharInited &&
+                !c._animationPlaying && !c._balloonPlaying && !c._animationId && !c._balloonId &&
+                (!this.children || this.children.length === 0)) {
                 return;
             }
-            this._gkdOff = false; // the normal update below sets visible again
+            this._pmzCharInited = true;
+            if (c.screenX) {
+                const x = c.screenX();
+                let off = x < -CULL_X || x > Graphics.width + CULL_X;
+                if (!off) {
+                    const y = c.screenY();
+                    off = y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
+                }
+                if (off) {
+                    if (!this._gkdOff) {
+                        this._gkdOff = true;
+                        this._gkdSkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH);
+                    }
+                    if (--this._gkdSkip <= 0) {
+                        this._gkdSkip = CULL_REFRESH;
+                        _Sprite_Character_update.call(this);
+                    }
+                    this.visible = false;
+                    return;
+                }
+                this._gkdOff = false;
+            }
         }
         _Sprite_Character_update.call(this);
     };

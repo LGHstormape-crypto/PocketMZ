@@ -135,29 +135,40 @@
         const _update = Sprite_Character.prototype.update;
         Sprite_Character.prototype.update = function() {
             const c = this._character;
-            if (EMPTY_CHAR_SKIP && c && typeof c.characterName === "function" &&
-                !c.characterName() && !c.tileId() && !c._animationId && !c._balloonId &&
-                (!this._animationSprites || this._animationSprites.length === 0) &&
-                !this._balloonSprite && (!this.children || this.children.length === 0) &&
-                this._characterName === "" && !this._tileId) {
-                if (!this._gkdEmpty) { this._gkdEmpty = true; this._gkdEmptySkip = (this.spriteId || 0) % CULL_REFRESH; }
-                this.visible = false;
-                if (++this._gkdEmptySkip % CULL_REFRESH === 0) {
-                    _update.call(this);
-                    if (!c.characterName() && !c.tileId()) this.visible = false;
-                }
-                return;
-            }
-            this._gkdEmpty = false;
-            if (c && c.screenX) {
-                const x = c.screenX(), y = c.screenY();
-                if (x < -CULL_X || x > Graphics.width + CULL_X || y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM) {
-                    if (!this._gkdOff) { this._gkdOff = true; this._gkdSkip = (this.spriteId || 0) % CULL_REFRESH; }
-                    if (++this._gkdSkip % CULL_REFRESH === 0) _update.call(this);
+            if (c) {
+                if (EMPTY_CHAR_SKIP && this._characterName === "" && !this._tileId &&
+                    !c._animationId && !c._balloonId &&
+                    (!this._animationSprites || this._animationSprites.length === 0) &&
+                    !this._balloonSprite && (!this.children || this.children.length === 0) &&
+                    c.characterName && !c.characterName() && !c.tileId()) {
+                    if (!this._gkdEmpty) { this._gkdEmpty = true; this._gkdEmptySkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH); }
                     this.visible = false;
+                    if (--this._gkdEmptySkip <= 0) {
+                        this._gkdEmptySkip = CULL_REFRESH;
+                        _update.call(this);
+                        if (!c.characterName() && !c.tileId()) this.visible = false;
+                    }
                     return;
                 }
-                this._gkdOff = false;
+                this._gkdEmpty = false;
+                if (c.screenX) {
+                    const x = c.screenX();
+                    let off = x < -CULL_X || x > Graphics.width + CULL_X;
+                    if (!off) {
+                        const y = c.screenY();
+                        off = y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
+                    }
+                    if (off) {
+                        if (!this._gkdOff) { this._gkdOff = true; this._gkdSkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH); }
+                        if (--this._gkdSkip <= 0) {
+                            this._gkdSkip = CULL_REFRESH;
+                            _update.call(this);
+                        }
+                        this.visible = false;
+                        return;
+                    }
+                    this._gkdOff = false;
+                }
             }
             _update.call(this);
         };
@@ -965,6 +976,144 @@
             try { return _loadDataFile.apply(this, arguments); } finally { XMLHttpRequest.prototype.send = _send; }
         };
     }
+// --- module: patches/src/common/map-events-cache.js ---
+    // Game_Map.prototype.events() array cache (shared MV/MZ, POCKETMZ_EVENTS_CACHE=off disables)
+    if (String((window.process && process.env && process.env.POCKETMZ_EVENTS_CACHE) || "on").toLowerCase() !== "off" &&
+        window.Game_Map && Game_Map.prototype.events && !Game_Map.prototype.events._pmzCached) {
+        const GM = Game_Map.prototype;
+        const _gmEvents = GM.events;
+        const wrappedEvents = function() {
+            const src = this._events;
+            if (!src) return _gmEvents.call(this);
+            const len = src.length;
+            if (this._pmzEventsCache && this._pmzEventsSrc === src && this._pmzEventsLen === len) {
+                return this._pmzEventsCache;
+            }
+            const out = [];
+            for (let i = 0; i < len; i++) {
+                const ev = src[i];
+                if (ev) out.push(ev);
+            }
+            this._pmzEventsCache = out;
+            this._pmzEventsSrc = src;
+            this._pmzEventsLen = len;
+            return out;
+        };
+        wrappedEvents._pmzCached = true;
+        GM.events = wrappedEvents;
+
+        for (const k of ["setup", "setupEvents", "refresh"]) {
+            const fn = GM[k];
+            if (typeof fn === "function") {
+                GM[k] = function() {
+                    this._pmzEventsCache = null;
+                    return fn.apply(this, arguments);
+                };
+            }
+        }
+    }
+// --- module: patches/src/common/event-dep-index.js ---
+    // Event page dependency index (shared MV/MZ, POCKETMZ_EVENT_DEP_INDEX=off disables)
+    // Skips $gameMap.requestRefresh() when a switch/variable change cannot affect any map event page or common event trigger.
+    if (String((window.process && process.env && process.env.POCKETMZ_EVENT_DEP_INDEX) || "on").toLowerCase() !== "off" &&
+        window.Game_Map && window.Game_Event && Game_Event.prototype.meetsConditions &&
+        window.Game_Switches && Game_Switches.prototype.setValue &&
+        window.Game_Variables && Game_Variables.prototype.setValue &&
+        !Game_Map.prototype.requestRefresh._pmzDepIndex) {
+
+        const _origMeets = Game_Event.prototype.meetsConditions;
+        const isStandardMeets = fn => {
+            if (fn === _origMeets) return true;
+            const s = String(fn);
+            return s.includes("switch1Valid") && s.includes("switch2Valid") &&
+                s.includes("variableValid") && s.includes("selfSwitchValid") &&
+                s.includes("itemValid") && s.includes("actorValid") && s.length <= 1600;
+        };
+
+        let _depKind = 0; // 0: none, 1: switch, 2: variable
+        let _depId = 0;
+
+        const GM = Game_Map.prototype;
+        const _origSetupEvents = GM.setupEvents;
+        GM.setupEvents = function() {
+            this._pmzDepOk = false;
+            const r = _origSetupEvents.call(this);
+            try {
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return r;
+                const sw = new Set();
+                const vr = new Set();
+                const evs = this._events;
+                if (evs) {
+                    for (let i = 0, n = evs.length; i < n; i++) {
+                        const ev = evs[i];
+                        if (!ev || typeof ev.event !== "function") continue;
+                        const data = ev.event();
+                        const pages = data && data.pages;
+                        if (!pages) continue;
+                        for (let p = 0, pn = pages.length; p < pn; p++) {
+                            const c = pages[p] && pages[p].conditions;
+                            if (!c) continue;
+                            if (c.switch1Valid && c.switch1Id > 0) sw.add(c.switch1Id);
+                            if (c.switch2Valid && c.switch2Id > 0) sw.add(c.switch2Id);
+                            if (c.variableValid && c.variableId > 0) vr.add(c.variableId);
+                        }
+                    }
+                }
+                const ce = window.$dataCommonEvents;
+                if (ce) {
+                    for (let i = 1, n = ce.length; i < n; i++) {
+                        const c = ce[i];
+                        if (c && c.trigger > 0 && c.switchId > 0) sw.add(c.switchId);
+                    }
+                }
+                this._pmzDepSw = sw;
+                this._pmzDepVr = vr;
+                this._pmzDepEvLen = evs ? evs.length : 0;
+                this._pmzDepOk = true;
+            } catch (e) {
+                this._pmzDepOk = false;
+            }
+            return r;
+        };
+
+        const _origReqRefresh = GM.requestRefresh;
+        const wrappedReqRefresh = function() {
+            if (_depKind !== 0 && this._pmzDepOk && this._events && this._events.length === this._pmzDepEvLen) {
+                if (_depKind === 1 && !this._pmzDepSw.has(_depId)) return;
+                if (_depKind === 2 && !this._pmzDepVr.has(_depId)) return;
+            }
+            return _origReqRefresh.call(this);
+        };
+        wrappedReqRefresh._pmzDepIndex = true;
+        GM.requestRefresh = wrappedReqRefresh;
+
+        const _origSwSet = Game_Switches.prototype.setValue;
+        Game_Switches.prototype.setValue = function(switchId, value) {
+            const pk = _depKind, pid = _depId;
+            _depKind = 1; _depId = switchId;
+            try {
+                return _origSwSet.call(this, switchId, value);
+            } finally {
+                _depKind = pk; _depId = pid;
+            }
+        };
+
+        const _origVarSet = Game_Variables.prototype.setValue;
+        Game_Variables.prototype.setValue = function(variableId, value) {
+            if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
+                let nv = value;
+                if (typeof nv === "number") nv = Math.floor(nv);
+                if (this._data && this._data[variableId] === nv) return;
+            }
+            const pk = _depKind, pid = _depId;
+            _depKind = 2; _depId = variableId;
+            try {
+                return _origVarSet.call(this, variableId, value);
+            } finally {
+                _depKind = pk; _depId = pid;
+            }
+        };
+    }
 // --- module: patches/src/handheld-mv/40-window-scale-tilemap.js ---
     // 9. Window bitmaps drawn at the display scale (as PocketMZ_Handheld.js section 17, MV 1.6's
     //    lazy Bitmap: __canvas / __context / __baseTexture). A 1600x1000 game makes window-size
@@ -1295,30 +1444,34 @@
         window.WindowLayer && WindowLayer.prototype.renderWebGL &&
         !WindowLayer.prototype.renderWebGL._pmzSkip) {
         const _wlRender = WindowLayer.prototype.renderWebGL;
+        const _wlOpenWins = [];
+        const _wlNonWins = [];
         const wrappedWl = function(renderer) {
             if (!this.visible || !this.renderable || this.worldAlpha <= 0 || !this.children || this.children.length === 0) return;
             const ch = this.children;
-            const openWins = [];
-            const nonWins = [];
-            for (let i = 0; i < ch.length; i++) {
+            _wlOpenWins.length = 0;
+            _wlNonWins.length = 0;
+            for (let i = 0, n = ch.length; i < n; i++) {
                 const c = ch[i];
                 if (!c || !c.visible || !c.renderable || c.alpha <= 0) continue;
                 if (c._isWindow) {
-                    if (c.openness > 0 && c.width > 0 && c.height > 0) openWins.push(c);
+                    if (c.openness > 0 && c.width > 0 && c.height > 0) _wlOpenWins.push(c);
                 } else {
-                    nonWins.push(c);
+                    _wlNonWins.push(c);
                 }
             }
-            if (openWins.length === 0 && nonWins.length === 0) return;
-            const defaultVoidOnly = !this.filters || this.filters.length === 0 ||
-                (this.filters.length === 1 && (this.filters[0] === this._voidFilter ||
-                    (window.PIXI && PIXI.filters && PIXI.filters.VoidFilter && this.filters[0] instanceof PIXI.filters.VoidFilter)));
+            const nOpen = _wlOpenWins.length, nNon = _wlNonWins.length;
+            if (nOpen === 0 && nNon === 0) return;
+            const flt = this.filters;
+            const defaultVoidOnly = !flt || flt.length === 0 ||
+                (flt.length === 1 && (flt[0] === this._voidFilter ||
+                    (window.PIXI && PIXI.filters && PIXI.filters.VoidFilter && flt[0] instanceof PIXI.filters.VoidFilter)));
             if (defaultVoidOnly) {
                 let overlaps = false;
-                for (let i = 0; i < openWins.length && !overlaps; i++) {
-                    const a = openWins[i];
-                    for (let j = i + 1; j < openWins.length; j++) {
-                        const b = openWins[j];
+                for (let i = 0; i < nOpen && !overlaps; i++) {
+                    const a = _wlOpenWins[i];
+                    for (let j = i + 1; j < nOpen; j++) {
+                        const b = _wlOpenWins[j];
                         if (a.x < b.x + b.width && a.x + a.width > b.x &&
                             a.y < b.y + b.height && a.y + a.height > b.y) {
                             overlaps = true;
@@ -1327,12 +1480,16 @@
                     }
                 }
                 if (!overlaps) {
-                    for (let i = 0; i < openWins.length; i++) openWins[i].renderWebGL(renderer);
-                    for (let j = 0; j < nonWins.length; j++) nonWins[j].renderWebGL(renderer);
+                    for (let i = 0; i < nOpen; i++) _wlOpenWins[i].renderWebGL(renderer);
+                    for (let j = 0; j < nNon; j++) _wlNonWins[j].renderWebGL(renderer);
+                    _wlOpenWins.length = 0;
+                    _wlNonWins.length = 0;
                     return;
                 }
             }
-            return _wlRender.apply(this, arguments);
+            _wlOpenWins.length = 0;
+            _wlNonWins.length = 0;
+            return _wlRender.call(this, renderer);
         };
         wrappedWl._pmzSkip = true;
         wrappedWl._pmzDirect = true;
@@ -1509,7 +1666,7 @@
         }
         const _sbUpdateTc = Spriteset_Base.prototype.updateWebGLToneChanger;
         const wrappedUpdateTc = function() {
-            const r = _sbUpdateTc.apply(this, arguments);
+            const r = _sbUpdateTc.call(this);
             if (this._toneFilter) {
                 const t = this._tone;
                 this._toneFilter.enabled = !!(t && (t[0] || t[1] || t[2] || t[3]));
@@ -1526,11 +1683,11 @@
         !Sprite_Picture.prototype.update._pmzEmptyPicSkip) {
         const _spUpdate = Sprite_Picture.prototype.update;
         const wrappedSpUpdate = function() {
-            if (!this.picture() && !this._pictureName && !this.bitmap && !this.visible &&
+            if (!this.visible && !this._pictureName && !this.bitmap && !this.picture() &&
                 !this._frameWindow && (!this.children || this.children.length === 0)) {
                 return;
             }
-            return _spUpdate.apply(this, arguments);
+            return _spUpdate.call(this);
         };
         wrappedSpUpdate._pmzEmptyPicSkip = true;
         Sprite_Picture.prototype.update = wrappedSpUpdate;
@@ -1547,7 +1704,7 @@
                 Boolean(this._data[switchId]) === Boolean(value)) {
                 return;
             }
-            return _gsSet.apply(this, arguments);
+            return _gsSet.call(this, switchId, value);
         };
         wrappedGsSet._pmzNoopGuard = true;
         Game_Switches.prototype.setValue = wrappedGsSet;
@@ -1563,7 +1720,7 @@
                     if (next === last && !(includeEquip && raw < 0)) return;
                 }
             }
-            return _gpGain.apply(this, arguments);
+            return _gpGain.call(this, item, amount, includeEquip);
         };
         wrappedGpGain._pmzNoopGuard = true;
         Game_Party.prototype.gainItem = wrappedGpGain;
@@ -1576,17 +1733,17 @@
         const contUp = window.PIXI && PIXI.Container && PIXI.Container.prototype.update;
         const _wUpdate = Window.prototype.update;
         const wrappedWUpdate = function() {
-            if (this.openness === 0 && !this._opening && !this._closing && !this.active) {
-                const ch = this.children;
-                if (ch) {
-                    for (let i = 0; i < ch.length; i++) {
-                        const c = ch[i];
-                        if (c && c.update && c.update !== spriteUp && c.update !== contUp) c.update();
-                    }
-                }
-                return;
+            if (this.openness !== 0 || this._opening || this._closing || this.active) {
+                return _wUpdate.call(this);
             }
-            return _wUpdate.apply(this, arguments);
+            const ch = this.children;
+            if (ch) {
+                for (let i = 0, n = ch.length; i < n; i++) {
+                    const c = ch[i];
+                    const u = c && c.update;
+                    if (u && u !== spriteUp && u !== contUp) c.update();
+                }
+            }
         };
         wrappedWUpdate._pmzClosedSkip = true;
         Window.prototype.update = wrappedWUpdate;
@@ -1598,7 +1755,7 @@
                 if (this.openness === 0 && !this._opening && !this._closing && !this.active) {
                     return Window_Base.prototype.update.call(this);
                 }
-                return _wsUpdate.apply(this, arguments);
+                return _wsUpdate.call(this);
             };
             wrappedWsUpdate._pmzClosedSkip = true;
             Window_Selectable.prototype.update = wrappedWsUpdate;

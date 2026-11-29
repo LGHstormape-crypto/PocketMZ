@@ -334,9 +334,144 @@ function testMz30FpsTimeThrottle() {
   assert.strictEqual(ctx.Graphics._canRender(), true);
 }
 
+function testMapEventsCache() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/common/map-events-cache.js'), 'utf8');
+  let filterCalls = 0;
+  function Game_Map() { this._events = [null, { id: 1 }, null, { id: 2 }]; }
+  Game_Map.prototype.events = function () { filterCalls++; return this._events.filter(Boolean); };
+  Game_Map.prototype.setup = function () {};
+  Game_Map.prototype.setupEvents = function () {};
+  Game_Map.prototype.refresh = function () {};
+  const ctx = { window: null, process: { env: {} }, Game_Map };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  const m = new Game_Map();
+  const a1 = m.events();
+  const a2 = m.events();
+  assert.strictEqual(a1, a2);
+  assert.strictEqual(a1.length, 2);
+  assert.strictEqual(a1[0].id, 1);
+  assert.strictEqual(a1[1].id, 2);
+  assert.strictEqual(filterCalls, 0);
+
+  m._events.push({ id: 3 });
+  const a3 = m.events();
+  assert.notStrictEqual(a3, a1);
+  assert.strictEqual(a3.length, 3);
+
+  m.refresh();
+  const a4 = m.events();
+  assert.notStrictEqual(a4, a3);
+}
+
+function testEventDepIndex() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/common/event-dep-index.js'), 'utf8');
+  let refreshes = 0;
+  function Game_Map() {
+    this._events = [
+      null,
+      { event: () => ({ pages: [{ conditions: { switch1Valid: true, switch1Id: 5, switch2Valid: false, variableValid: true, variableId: 10 } }] }) },
+    ];
+  }
+  Game_Map.prototype.setupEvents = function () {};
+  Game_Map.prototype.requestRefresh = function () { refreshes++; };
+  function Game_Event() {}
+  Game_Event.prototype.meetsConditions = function (page) {
+    const c = page.conditions;
+    return (!c.switch1Valid || c.switch1Id) && (!c.switch2Valid || c.switch2Id) &&
+      (!c.variableValid || c.variableId) && (!c.selfSwitchValid) && (!c.itemValid) && (!c.actorValid);
+  };
+  function Game_Switches() { this._data = []; }
+  Game_Switches.prototype.setValue = function (id, v) { this._data[id] = !!v; ctx.$gameMap.requestRefresh(); };
+  function Game_Variables() { this._data = []; }
+  Game_Variables.prototype.setValue = function (id, v) { this._data[id] = v; ctx.$gameMap.requestRefresh(); };
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    $dataSystem: { switches: new Array(20), variables: new Array(20) },
+    $dataCommonEvents: [null, { trigger: 1, switchId: 8 }],
+    Game_Map, Game_Event, Game_Switches, Game_Variables,
+    $gameMap: null,
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+  ctx.$gameMap = new Game_Map();
+  ctx.$gameMap.setupEvents();
+  const sw = new Game_Switches();
+  const vr = new Game_Variables();
+
+  sw.setValue(3, true); // unrelated switch -> skipped
+  vr.setValue(2, 42);   // unrelated variable -> skipped
+  assert.strictEqual(refreshes, 0);
+
+  sw.setValue(5, true); // event page switch -> refreshes
+  sw.setValue(8, true); // common event switch -> refreshes
+  vr.setValue(10, 7);   // event page variable -> refreshes
+  assert.strictEqual(refreshes, 3);
+
+  vr.setValue(10, 7.9); // floors to 7 -> no change -> no refresh
+  assert.strictEqual(refreshes, 3);
+
+  ctx.$gameMap.requestRefresh(); // direct call -> refreshes
+  assert.strictEqual(refreshes, 4);
+
+  // Plugin override fallback
+  Game_Event.prototype.meetsConditions = function () { return true; };
+  ctx.$gameMap.setupEvents();
+  sw.setValue(3, false);
+  assert.strictEqual(refreshes, 5);
+}
+
+function testMzVisualThrottle() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/fixes/17-mz-visual-throttle.js'), 'utf8');
+  let mmCalls = 0, origSkipCalls = 0, fakeNow = 1000;
+  function SoR_MiniMap() {}
+  SoR_MiniMap.prototype.updateMinimap = function () { mmCalls++; };
+  function Game_Interpreter(depth) { this._depth = depth; }
+  Game_Interpreter.prototype.isNeedClearSkip = function () { origSkipCalls++; return true; };
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    performance: { now: () => fakeNow },
+    hasPlugin: (n) => n === 'MessageSkip',
+    $gameMap: { mapId: () => 1, _interpreter: null, isEventRunning: () => true },
+    $gameTemp: { ForceAutoMapReset: false },
+    $gameMessage: { _skipFlg: false, _autoFlg: false },
+    __pmzRenderTick: true,
+    SoR_MiniMap, Game_Interpreter,
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  const mm = new SoR_MiniMap();
+  mm.updateMinimap();
+  fakeNow = 1020;
+  mm.updateMinimap(); // throttled (<66ms)
+  fakeNow = 1070;
+  ctx.__pmzRenderTick = false;
+  mm.updateMinimap(); // skipped on non-render tick
+  ctx.__pmzRenderTick = true;
+  mm.updateMinimap(); // runs
+  assert.strictEqual(mmCalls, 2);
+
+  const gi = new Game_Interpreter(0);
+  ctx.$gameMap._interpreter = gi;
+  assert.strictEqual(gi.isNeedClearSkip(), false); // not skipping -> early exit
+  ctx.$gameMessage._skipFlg = true;
+  assert.strictEqual(gi.isNeedClearSkip(), true);
+  assert.strictEqual(origSkipCalls, 1);
+  const parallel = new Game_Interpreter(0);
+  assert.strictEqual(parallel.isNeedClearSkip(), false); // parallel while map event running -> early exit
+  assert.strictEqual(origSkipCalls, 1);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
 testPostProcAndCompat();
 testMz30FpsTimeThrottle();
+testMapEventsCache();
+testEventDepIndex();
+testMzVisualThrottle();
 console.log('[test-p2-p22-p23] OK');

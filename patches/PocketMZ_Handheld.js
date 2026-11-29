@@ -292,31 +292,86 @@
         return _maxCommands.call(this) + 1;
     };
 
-    // 9. Off-screen character sprites: not drawn, animation updated every 15th frame.
-    //    MZ draws and updates every event's sprite each frame; on big maps most are off
-    //    screen (a large town map: 281 of 295), costing ~10 ms per frame. Game logic (movement,
-    //    events, sensors) is not affected; the screen test runs every frame, so a sprite
-    //    is back to normal the moment it can be seen. Margins cover tall sprites (bosses).
+    // 9. Off-screen character sprites + MZ non-render tick projection throttle
     const CULL_X = 200, CULL_TOP = 48, CULL_BOTTOM = 400, CULL_REFRESH = 15;
+    const MZ_VISUAL_THROTTLE = String((window.process && process.env && process.env.POCKETMZ_MZ_VISUAL_THROTTLE) || "on").toLowerCase() !== "off";
+    window.__pmzRenderTick = true;
+    if (MZ_VISUAL_THROTTLE && window.Graphics && Graphics._onTick && window.SceneManager && SceneManager.update) {
+        let _tickWillRender = true;
+        let _graceTicks = 2;
+        const _origOnTick = Graphics._onTick;
+        Graphics._onTick = function(deltaTime) {
+            _tickWillRender = true;
+            if (ConfigManager[FPS_KEY] !== 60 && lastRenderAt && performance.now() - lastRenderAt < 1000 / 30 - 4) {
+                _tickWillRender = false;
+            }
+            try {
+                return _origOnTick.call(this, deltaTime);
+            } finally {
+                window.__pmzRenderTick = true;
+            }
+        };
+        const _origSmUpdate = SceneManager.update;
+        SceneManager.update = function(deltaTime) {
+            if (this.isSceneChanging && this.isSceneChanging()) _graceTicks = 2;
+            if (!this._pmzHookedTick && this.updateMain && this.updateScene) {
+                this._pmzHookedTick = true;
+                const origDetermine = this.determineRepeatNumber;
+                const origUpdateMain = this.updateMain;
+                const origUpdateScene = this.updateScene;
+                let _repeatN = 1, _repeatIdx = 0;
+                this.updateMain = function() {
+                    _repeatN = origDetermine ? origDetermine.call(this, this._deltaTime || 0) : 1;
+                    _repeatIdx = 0;
+                    return origUpdateMain.call(this);
+                };
+                this.updateScene = function() {
+                    if (_graceTicks > 0) {
+                        _graceTicks--;
+                        window.__pmzRenderTick = true;
+                    } else if (_repeatN > 1) {
+                        window.__pmzRenderTick = (++_repeatIdx >= _repeatN) ? _tickWillRender : false;
+                    } else {
+                        window.__pmzRenderTick = _tickWillRender;
+                    }
+                    return origUpdateScene.call(this);
+                };
+            }
+            return _origSmUpdate.call(this, deltaTime);
+        };
+    }
+
     const _Sprite_Character_update = Sprite_Character.prototype.update;
     Sprite_Character.prototype.update = function() {
         const c = this._character;
-        if (c && c.screenX) {
-            const x = c.screenX(), y = c.screenY();
-            const off = x < -CULL_X || x > Graphics.width + CULL_X ||
-                        y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
-            if (off) {
-                if (!this._gkdOff) {
-                    this._gkdOff = true;
-                    this._gkdSkip = this.spriteId % CULL_REFRESH; // spread the refreshes
-                }
-                // visible=false also skips PIXI's per-frame transform update of the
-                // sprite and its children (renderable=false would only skip drawing)
-                if (++this._gkdSkip % CULL_REFRESH === 0) _Sprite_Character_update.call(this);
-                this.visible = false;
+        if (c) {
+            if (MZ_VISUAL_THROTTLE && !window.__pmzRenderTick && this._pmzCharInited &&
+                !c._animationPlaying && !c._balloonPlaying && !c._animationId && !c._balloonId &&
+                (!this.children || this.children.length === 0)) {
                 return;
             }
-            this._gkdOff = false; // the normal update below sets visible again
+            this._pmzCharInited = true;
+            if (c.screenX) {
+                const x = c.screenX();
+                let off = x < -CULL_X || x > Graphics.width + CULL_X;
+                if (!off) {
+                    const y = c.screenY();
+                    off = y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
+                }
+                if (off) {
+                    if (!this._gkdOff) {
+                        this._gkdOff = true;
+                        this._gkdSkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH);
+                    }
+                    if (--this._gkdSkip <= 0) {
+                        this._gkdSkip = CULL_REFRESH;
+                        _Sprite_Character_update.call(this);
+                    }
+                    this.visible = false;
+                    return;
+                }
+                this._gkdOff = false;
+            }
         }
         _Sprite_Character_update.call(this);
     };
@@ -1493,6 +1548,144 @@
                 return _send.apply(this, arguments);
             };
             try { return _loadDataFile.apply(this, arguments); } finally { XMLHttpRequest.prototype.send = _send; }
+        };
+    }
+// --- module: patches/src/common/map-events-cache.js ---
+    // Game_Map.prototype.events() array cache (shared MV/MZ, POCKETMZ_EVENTS_CACHE=off disables)
+    if (String((window.process && process.env && process.env.POCKETMZ_EVENTS_CACHE) || "on").toLowerCase() !== "off" &&
+        window.Game_Map && Game_Map.prototype.events && !Game_Map.prototype.events._pmzCached) {
+        const GM = Game_Map.prototype;
+        const _gmEvents = GM.events;
+        const wrappedEvents = function() {
+            const src = this._events;
+            if (!src) return _gmEvents.call(this);
+            const len = src.length;
+            if (this._pmzEventsCache && this._pmzEventsSrc === src && this._pmzEventsLen === len) {
+                return this._pmzEventsCache;
+            }
+            const out = [];
+            for (let i = 0; i < len; i++) {
+                const ev = src[i];
+                if (ev) out.push(ev);
+            }
+            this._pmzEventsCache = out;
+            this._pmzEventsSrc = src;
+            this._pmzEventsLen = len;
+            return out;
+        };
+        wrappedEvents._pmzCached = true;
+        GM.events = wrappedEvents;
+
+        for (const k of ["setup", "setupEvents", "refresh"]) {
+            const fn = GM[k];
+            if (typeof fn === "function") {
+                GM[k] = function() {
+                    this._pmzEventsCache = null;
+                    return fn.apply(this, arguments);
+                };
+            }
+        }
+    }
+// --- module: patches/src/common/event-dep-index.js ---
+    // Event page dependency index (shared MV/MZ, POCKETMZ_EVENT_DEP_INDEX=off disables)
+    // Skips $gameMap.requestRefresh() when a switch/variable change cannot affect any map event page or common event trigger.
+    if (String((window.process && process.env && process.env.POCKETMZ_EVENT_DEP_INDEX) || "on").toLowerCase() !== "off" &&
+        window.Game_Map && window.Game_Event && Game_Event.prototype.meetsConditions &&
+        window.Game_Switches && Game_Switches.prototype.setValue &&
+        window.Game_Variables && Game_Variables.prototype.setValue &&
+        !Game_Map.prototype.requestRefresh._pmzDepIndex) {
+
+        const _origMeets = Game_Event.prototype.meetsConditions;
+        const isStandardMeets = fn => {
+            if (fn === _origMeets) return true;
+            const s = String(fn);
+            return s.includes("switch1Valid") && s.includes("switch2Valid") &&
+                s.includes("variableValid") && s.includes("selfSwitchValid") &&
+                s.includes("itemValid") && s.includes("actorValid") && s.length <= 1600;
+        };
+
+        let _depKind = 0; // 0: none, 1: switch, 2: variable
+        let _depId = 0;
+
+        const GM = Game_Map.prototype;
+        const _origSetupEvents = GM.setupEvents;
+        GM.setupEvents = function() {
+            this._pmzDepOk = false;
+            const r = _origSetupEvents.call(this);
+            try {
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return r;
+                const sw = new Set();
+                const vr = new Set();
+                const evs = this._events;
+                if (evs) {
+                    for (let i = 0, n = evs.length; i < n; i++) {
+                        const ev = evs[i];
+                        if (!ev || typeof ev.event !== "function") continue;
+                        const data = ev.event();
+                        const pages = data && data.pages;
+                        if (!pages) continue;
+                        for (let p = 0, pn = pages.length; p < pn; p++) {
+                            const c = pages[p] && pages[p].conditions;
+                            if (!c) continue;
+                            if (c.switch1Valid && c.switch1Id > 0) sw.add(c.switch1Id);
+                            if (c.switch2Valid && c.switch2Id > 0) sw.add(c.switch2Id);
+                            if (c.variableValid && c.variableId > 0) vr.add(c.variableId);
+                        }
+                    }
+                }
+                const ce = window.$dataCommonEvents;
+                if (ce) {
+                    for (let i = 1, n = ce.length; i < n; i++) {
+                        const c = ce[i];
+                        if (c && c.trigger > 0 && c.switchId > 0) sw.add(c.switchId);
+                    }
+                }
+                this._pmzDepSw = sw;
+                this._pmzDepVr = vr;
+                this._pmzDepEvLen = evs ? evs.length : 0;
+                this._pmzDepOk = true;
+            } catch (e) {
+                this._pmzDepOk = false;
+            }
+            return r;
+        };
+
+        const _origReqRefresh = GM.requestRefresh;
+        const wrappedReqRefresh = function() {
+            if (_depKind !== 0 && this._pmzDepOk && this._events && this._events.length === this._pmzDepEvLen) {
+                if (_depKind === 1 && !this._pmzDepSw.has(_depId)) return;
+                if (_depKind === 2 && !this._pmzDepVr.has(_depId)) return;
+            }
+            return _origReqRefresh.call(this);
+        };
+        wrappedReqRefresh._pmzDepIndex = true;
+        GM.requestRefresh = wrappedReqRefresh;
+
+        const _origSwSet = Game_Switches.prototype.setValue;
+        Game_Switches.prototype.setValue = function(switchId, value) {
+            const pk = _depKind, pid = _depId;
+            _depKind = 1; _depId = switchId;
+            try {
+                return _origSwSet.call(this, switchId, value);
+            } finally {
+                _depKind = pk; _depId = pid;
+            }
+        };
+
+        const _origVarSet = Game_Variables.prototype.setValue;
+        Game_Variables.prototype.setValue = function(variableId, value) {
+            if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
+                let nv = value;
+                if (typeof nv === "number") nv = Math.floor(nv);
+                if (this._data && this._data[variableId] === nv) return;
+            }
+            const pk = _depKind, pid = _depId;
+            _depKind = 2; _depId = variableId;
+            try {
+                return _origVarSet.call(this, variableId, value);
+            } finally {
+                _depKind = pk; _depId = pid;
+            }
         };
     }
 // --- module: patches/src/handheld-mz/40-map-tilemap-audio.js ---

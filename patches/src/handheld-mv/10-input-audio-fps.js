@@ -78,29 +78,40 @@
         const _update = Sprite_Character.prototype.update;
         Sprite_Character.prototype.update = function() {
             const c = this._character;
-            if (EMPTY_CHAR_SKIP && c && typeof c.characterName === "function" &&
-                !c.characterName() && !c.tileId() && !c._animationId && !c._balloonId &&
-                (!this._animationSprites || this._animationSprites.length === 0) &&
-                !this._balloonSprite && (!this.children || this.children.length === 0) &&
-                this._characterName === "" && !this._tileId) {
-                if (!this._gkdEmpty) { this._gkdEmpty = true; this._gkdEmptySkip = (this.spriteId || 0) % CULL_REFRESH; }
-                this.visible = false;
-                if (++this._gkdEmptySkip % CULL_REFRESH === 0) {
-                    _update.call(this);
-                    if (!c.characterName() && !c.tileId()) this.visible = false;
-                }
-                return;
-            }
-            this._gkdEmpty = false;
-            if (c && c.screenX) {
-                const x = c.screenX(), y = c.screenY();
-                if (x < -CULL_X || x > Graphics.width + CULL_X || y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM) {
-                    if (!this._gkdOff) { this._gkdOff = true; this._gkdSkip = (this.spriteId || 0) % CULL_REFRESH; }
-                    if (++this._gkdSkip % CULL_REFRESH === 0) _update.call(this);
+            if (c) {
+                if (EMPTY_CHAR_SKIP && this._characterName === "" && !this._tileId &&
+                    !c._animationId && !c._balloonId &&
+                    (!this._animationSprites || this._animationSprites.length === 0) &&
+                    !this._balloonSprite && (!this.children || this.children.length === 0) &&
+                    c.characterName && !c.characterName() && !c.tileId()) {
+                    if (!this._gkdEmpty) { this._gkdEmpty = true; this._gkdEmptySkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH); }
                     this.visible = false;
+                    if (--this._gkdEmptySkip <= 0) {
+                        this._gkdEmptySkip = CULL_REFRESH;
+                        _update.call(this);
+                        if (!c.characterName() && !c.tileId()) this.visible = false;
+                    }
                     return;
                 }
-                this._gkdOff = false;
+                this._gkdEmpty = false;
+                if (c.screenX) {
+                    const x = c.screenX();
+                    let off = x < -CULL_X || x > Graphics.width + CULL_X;
+                    if (!off) {
+                        const y = c.screenY();
+                        off = y < -CULL_TOP || y > Graphics.height + CULL_BOTTOM;
+                    }
+                    if (off) {
+                        if (!this._gkdOff) { this._gkdOff = true; this._gkdSkip = CULL_REFRESH - ((this.spriteId || 0) % CULL_REFRESH); }
+                        if (--this._gkdSkip <= 0) {
+                            this._gkdSkip = CULL_REFRESH;
+                            _update.call(this);
+                        }
+                        this.visible = false;
+                        return;
+                    }
+                    this._gkdOff = false;
+                }
             }
             _update.call(this);
         };

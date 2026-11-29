@@ -35,30 +35,34 @@
         window.WindowLayer && WindowLayer.prototype.renderWebGL &&
         !WindowLayer.prototype.renderWebGL._pmzSkip) {
         const _wlRender = WindowLayer.prototype.renderWebGL;
+        const _wlOpenWins = [];
+        const _wlNonWins = [];
         const wrappedWl = function(renderer) {
             if (!this.visible || !this.renderable || this.worldAlpha <= 0 || !this.children || this.children.length === 0) return;
             const ch = this.children;
-            const openWins = [];
-            const nonWins = [];
-            for (let i = 0; i < ch.length; i++) {
+            _wlOpenWins.length = 0;
+            _wlNonWins.length = 0;
+            for (let i = 0, n = ch.length; i < n; i++) {
                 const c = ch[i];
                 if (!c || !c.visible || !c.renderable || c.alpha <= 0) continue;
                 if (c._isWindow) {
-                    if (c.openness > 0 && c.width > 0 && c.height > 0) openWins.push(c);
+                    if (c.openness > 0 && c.width > 0 && c.height > 0) _wlOpenWins.push(c);
                 } else {
-                    nonWins.push(c);
+                    _wlNonWins.push(c);
                 }
             }
-            if (openWins.length === 0 && nonWins.length === 0) return;
-            const defaultVoidOnly = !this.filters || this.filters.length === 0 ||
-                (this.filters.length === 1 && (this.filters[0] === this._voidFilter ||
-                    (window.PIXI && PIXI.filters && PIXI.filters.VoidFilter && this.filters[0] instanceof PIXI.filters.VoidFilter)));
+            const nOpen = _wlOpenWins.length, nNon = _wlNonWins.length;
+            if (nOpen === 0 && nNon === 0) return;
+            const flt = this.filters;
+            const defaultVoidOnly = !flt || flt.length === 0 ||
+                (flt.length === 1 && (flt[0] === this._voidFilter ||
+                    (window.PIXI && PIXI.filters && PIXI.filters.VoidFilter && flt[0] instanceof PIXI.filters.VoidFilter)));
             if (defaultVoidOnly) {
                 let overlaps = false;
-                for (let i = 0; i < openWins.length && !overlaps; i++) {
-                    const a = openWins[i];
-                    for (let j = i + 1; j < openWins.length; j++) {
-                        const b = openWins[j];
+                for (let i = 0; i < nOpen && !overlaps; i++) {
+                    const a = _wlOpenWins[i];
+                    for (let j = i + 1; j < nOpen; j++) {
+                        const b = _wlOpenWins[j];
                         if (a.x < b.x + b.width && a.x + a.width > b.x &&
                             a.y < b.y + b.height && a.y + a.height > b.y) {
                             overlaps = true;
@@ -67,12 +71,16 @@
                     }
                 }
                 if (!overlaps) {
-                    for (let i = 0; i < openWins.length; i++) openWins[i].renderWebGL(renderer);
-                    for (let j = 0; j < nonWins.length; j++) nonWins[j].renderWebGL(renderer);
+                    for (let i = 0; i < nOpen; i++) _wlOpenWins[i].renderWebGL(renderer);
+                    for (let j = 0; j < nNon; j++) _wlNonWins[j].renderWebGL(renderer);
+                    _wlOpenWins.length = 0;
+                    _wlNonWins.length = 0;
                     return;
                 }
             }
-            return _wlRender.apply(this, arguments);
+            _wlOpenWins.length = 0;
+            _wlNonWins.length = 0;
+            return _wlRender.call(this, renderer);
         };
         wrappedWl._pmzSkip = true;
         wrappedWl._pmzDirect = true;
@@ -249,7 +257,7 @@
         }
         const _sbUpdateTc = Spriteset_Base.prototype.updateWebGLToneChanger;
         const wrappedUpdateTc = function() {
-            const r = _sbUpdateTc.apply(this, arguments);
+            const r = _sbUpdateTc.call(this);
             if (this._toneFilter) {
                 const t = this._tone;
                 this._toneFilter.enabled = !!(t && (t[0] || t[1] || t[2] || t[3]));
@@ -266,11 +274,11 @@
         !Sprite_Picture.prototype.update._pmzEmptyPicSkip) {
         const _spUpdate = Sprite_Picture.prototype.update;
         const wrappedSpUpdate = function() {
-            if (!this.picture() && !this._pictureName && !this.bitmap && !this.visible &&
+            if (!this.visible && !this._pictureName && !this.bitmap && !this.picture() &&
                 !this._frameWindow && (!this.children || this.children.length === 0)) {
                 return;
             }
-            return _spUpdate.apply(this, arguments);
+            return _spUpdate.call(this);
         };
         wrappedSpUpdate._pmzEmptyPicSkip = true;
         Sprite_Picture.prototype.update = wrappedSpUpdate;
@@ -287,7 +295,7 @@
                 Boolean(this._data[switchId]) === Boolean(value)) {
                 return;
             }
-            return _gsSet.apply(this, arguments);
+            return _gsSet.call(this, switchId, value);
         };
         wrappedGsSet._pmzNoopGuard = true;
         Game_Switches.prototype.setValue = wrappedGsSet;
@@ -303,7 +311,7 @@
                     if (next === last && !(includeEquip && raw < 0)) return;
                 }
             }
-            return _gpGain.apply(this, arguments);
+            return _gpGain.call(this, item, amount, includeEquip);
         };
         wrappedGpGain._pmzNoopGuard = true;
         Game_Party.prototype.gainItem = wrappedGpGain;
@@ -316,17 +324,17 @@
         const contUp = window.PIXI && PIXI.Container && PIXI.Container.prototype.update;
         const _wUpdate = Window.prototype.update;
         const wrappedWUpdate = function() {
-            if (this.openness === 0 && !this._opening && !this._closing && !this.active) {
-                const ch = this.children;
-                if (ch) {
-                    for (let i = 0; i < ch.length; i++) {
-                        const c = ch[i];
-                        if (c && c.update && c.update !== spriteUp && c.update !== contUp) c.update();
-                    }
-                }
-                return;
+            if (this.openness !== 0 || this._opening || this._closing || this.active) {
+                return _wUpdate.call(this);
             }
-            return _wUpdate.apply(this, arguments);
+            const ch = this.children;
+            if (ch) {
+                for (let i = 0, n = ch.length; i < n; i++) {
+                    const c = ch[i];
+                    const u = c && c.update;
+                    if (u && u !== spriteUp && u !== contUp) c.update();
+                }
+            }
         };
         wrappedWUpdate._pmzClosedSkip = true;
         Window.prototype.update = wrappedWUpdate;
@@ -338,7 +346,7 @@
                 if (this.openness === 0 && !this._opening && !this._closing && !this.active) {
                     return Window_Base.prototype.update.call(this);
                 }
-                return _wsUpdate.apply(this, arguments);
+                return _wsUpdate.call(this);
             };
             wrappedWsUpdate._pmzClosedSkip = true;
             Window_Selectable.prototype.update = wrappedWsUpdate;
