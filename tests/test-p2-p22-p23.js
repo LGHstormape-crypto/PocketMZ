@@ -696,6 +696,121 @@ function testSoRMiniMapAndApngFast() {
   assert.strictEqual(apngCalls, 1);
 }
 
+function testMogPartyHudFix() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/fixes/20-mog-party-hud.js'), 'utf8');
+  let refreshes = 0;
+  function PartyHud(actor) {
+    this._actor = actor;
+    this._actorId = null;
+    this._hp = [actor.hp, actor.mhp];
+    this._mp = [actor.mp, actor.mmp];
+    this._lv = actor.level;
+  }
+  PartyHud.prototype.refreshHud = function () { refreshes++; };
+  PartyHud.prototype.needRefreshHud = function () {
+    if (!this._actor) return false;
+    if (this._hp[0] != this._actor.hp) return true;
+    if (this._hp[1] != this._actor.mhp) return true;
+    if (this._mp[0] != this._actor.mp) return true;
+    if (this._mp[1] != this._actor.mmp) return true;
+    if (this._lv != this._actor.level) return true;
+    if (this._actorId != this._actor._actorId) return true;
+    return false;
+  };
+  const ctx = { window: null, process: { env: {} }, hasPlugin: (n) => n === 'MOG_PartyHud', PartyHud };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  const actor = { _actorId: 1, hp: 100, mhp: 100, mp: 30, mmp: 50, tp: 0, level: 5 };
+  const hud = new PartyHud(actor);
+  assert.strictEqual(hud.needRefreshHud(), true); // initial _actorId=null
+  hud.refreshHud();
+  assert.strictEqual(refreshes, 1);
+  assert.strictEqual(hud.needRefreshHud(), false); // cached on static ticks!
+  actor.tp = 25;
+  assert.strictEqual(hud.needRefreshHud(), true);  // TP change triggers refresh
+  hud.refreshHud();
+  assert.strictEqual(hud.needRefreshHud(), false);
+  actor.hp = 90;
+  assert.strictEqual(hud.needRefreshHud(), true);
+}
+
+function testAdvancedBloomAndAlphaFilterSkip() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/fixes/21-filter-opt.js'), 'utf8');
+  let createdRts = [], filterPush = 0, filterPop = 0, applyFilterCalls = 0;
+  class AlphaFilter { constructor(a = 1) { this.alpha = a; this.enabled = true; this.blendMode = 0; } }
+  class BlurFilter { constructor() { this.enabled = true; } }
+  class AdvancedBloomFilter {
+    constructor() {
+      this._extractFilter = { resolution: 1, apply: (fm, inp, out) => { createdRts.push(['ext', out.resolution, out.width, out.height]); } };
+      this._blurFilter = { resolution: 1, quality: 4, apply: (fm, inp, out) => { const tmp = fm.getFilterTexture(); createdRts.push(['blur', out.resolution, tmp.resolution, this._blurFilter.quality]); fm.returnFilterTexture(tmp); } };
+      this.uniforms = {}; this.bloomScale = 1; this.brightness = 1;
+    }
+    apply() {}
+  }
+  class Container {
+    constructor() { this.children = []; this.filters = null; this.filterArea = null; this.worldAlpha = 1; this.blendMode = 0; this._mask = null; }
+    _render() {}
+    render() { this.renderAdvanced(); }
+    renderAdvanced(renderer) { filterPush++; for (const c of this.children) c.render(renderer); filterPop++; }
+  }
+  const PIXI = {
+    BLEND_MODES: { NORMAL: 0, ADD: 1 },
+    Container,
+    filters: { AlphaFilter, BlurFilter, AdvancedBloomFilter },
+    RenderTexture: {
+      create: ({ width, height, resolution }) => ({ width, height, resolution, baseTexture: { width, height }, filterFrame: null, destroy() {} }),
+    },
+  };
+  const ctx = { window: null, process: { env: {} }, PIXI };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  // Test AlphaFilter skip conditions
+  const sp = new Container();
+  sp.filters = [new AlphaFilter(1)];
+  sp.children.push({ visible: true, blendMode: 0, render() {} });
+  sp.renderAdvanced({});
+  assert.strictEqual(filterPush, 0, 'AlphaFilter(1) NORMAL no filterArea skips FBO');
+
+  sp.filterArea = { x: 0, y: 0, width: 100, height: 100 };
+  sp.renderAdvanced({});
+  assert.strictEqual(filterPush, 1, 'AlphaFilter with filterArea uses FBO');
+
+  sp.filterArea = null;
+  sp.filters[0].alpha = 0.5;
+  sp.renderAdvanced({});
+  assert.strictEqual(filterPush, 2, 'AlphaFilter(0.5) uses FBO');
+
+  sp.filters[0].alpha = 1;
+  sp.children[0].blendMode = 1; // ADD child
+  sp.renderAdvanced({});
+  assert.strictEqual(filterPush, 3, 'AlphaFilter with ADD child uses FBO');
+
+  sp.children[0].blendMode = 0;
+  sp.filters.push(new BlurFilter());
+  sp.renderAdvanced({});
+  assert.strictEqual(filterPush, 4, 'AlphaFilter + BlurFilter uses FBO');
+
+  // Test AdvancedBloomFilter compression
+  const bloom = new AdvancedBloomFilter();
+  const fm = {
+    renderer: { resolution: 0.5 },
+    getFilterTexture: () => ({ width: 1280, height: 720, resolution: 0.5 }),
+    returnFilterTexture: () => {},
+    applyFilter: () => { applyFilterCalls++; },
+    emptyPool: () => {},
+  };
+  const inp = { width: 1280, height: 720, resolution: 0.5, baseTexture: { width: 1280, height: 720 }, filterFrame: { width: 1280, height: 720 } };
+  bloom.apply(fm, inp, null, 0, {});
+  assert.strictEqual(bloom._extractFilter.resolution, 0.25);
+  assert.strictEqual(bloom._blurFilter.resolution, 0.25);
+  assert.strictEqual(bloom._blurFilter.quality, 2);
+  assert.deepStrictEqual(createdRts, [['ext', 0.25, 1280, 720], ['blur', 0.25, 0.25, 2]]);
+  assert.strictEqual(applyFilterCalls, 1);
+  assert.strictEqual(fm._pmzBloomPool.list.length, 3);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -708,4 +823,6 @@ testPluginCommonBaseCache();
 testMapLightAndSortCache();
 testSelfSwitchAndClampOpt();
 testSoRMiniMapAndApngFast();
+testMogPartyHudFix();
+testAdvancedBloomAndAlphaFilterSkip();
 console.log('[test-p2-p22-p23] OK');
