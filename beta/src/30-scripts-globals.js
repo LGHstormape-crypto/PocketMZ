@@ -244,6 +244,7 @@ function ovText(el) {
   return String(t);
 }
 function ovScanSig(doc, getCursor) {
+  const sTrim = v => String(v == null ? '' : v).trim();
   const cur = getCursor ? getCursor() : null;
   let inter = '', fps = '', hasAny = !!cur;
   const kids = (doc && doc.body && doc.body.children) || [];
@@ -251,24 +252,24 @@ function ovScanSig(doc, getCursor) {
     const el = kids[i];
     if (!el || el.hidden) continue;
     const st = el.style || {}, css = String(st.cssText || '');
-    const disp = st.display || (/display\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
-    const vis = st.visibility || (/visibility\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
-    const op = st.opacity !== undefined && st.opacity !== '' ? st.opacity : ((/opacity\s*:\s*([^;]+)/i.exec(css) || [])[1] || '');
-    if (disp.trim() === 'none' || vis.trim() === 'hidden' || op.trim() === '0') continue;
+    const disp = sTrim(st.display !== undefined && st.display !== '' ? st.display : (/display\s*:\s*([^;]+)/i.exec(css) || [])[1]);
+    const vis = sTrim(st.visibility !== undefined && st.visibility !== '' ? st.visibility : (/visibility\s*:\s*([^;]+)/i.exec(css) || [])[1]);
+    const op = sTrim(st.opacity !== undefined && st.opacity !== '' ? st.opacity : (/opacity\s*:\s*([^;]+)/i.exec(css) || [])[1]);
+    if (disp === 'none' || vis === 'hidden' || op === '0') continue;
     if (el.id === 'pmzMenu') {
       hasAny = true;
       inter += '#M' + JSON.stringify((function dump(e) { return [e.className, ovText(e), (e.children || []).map(dump)]; })(el));
       continue;
     }
     if (el.tagName !== 'DIV' && el.tagName !== 'SPAN' && el.tagName !== 'IMG' && el.tagName !== 'BUTTON') continue;
-    const pos = st.position || (/position\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
-    if (!/^(fixed|absolute)$/i.test(pos.trim())) continue;
+    const pos = sTrim(st.position !== undefined && st.position !== '' ? st.position : (/position\s*:\s*([^;]+)/i.exec(css) || [])[1]);
+    if (!/^(fixed|absolute)$/i.test(pos)) continue;
     hasAny = true;
     const txt = ovText(el);
-    const left = st.left || (/left\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
-    const top = st.top || (/top\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const left = sTrim(st.left !== undefined && st.left !== '' ? st.left : (/left\s*:\s*([^;]+)/i.exec(css) || [])[1]);
+    const top = sTrim(st.top !== undefined && st.top !== '' ? st.top : (/top\s*:\s*([^;]+)/i.exec(css) || [])[1]);
     const isFps = el.tagName === 'DIV' &&
-      (el.id === 'pmzFps' || (left.trim() === '4px' && top.trim() === '4px')) &&
+      (el.id === 'pmzFps' || (left === '4px' && top === '4px')) &&
       /^\d+\s+fps(?:\s+[×x][\d.]+)?$/i.test(txt.trim());
     if (isFps) {
       inter += '#FPS:' + css + '|' + left + '|' + top;

@@ -138,15 +138,17 @@ if (SPIKE_MS > 0) {
       inFrame = false;
       if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
       const curCh = !!changing, curLd = !!loading;
-      const effCh = drew ? (prevDrawCh || ndChanging || curCh) : curCh;
-      const effLd = drew ? (prevDrawLd || ndLoading || curLd) : curLd;
+      const ownCh = curCh || ndChanging;
+      const ownLd = curLd || ndLoading;
+      const effCh = drew ? (ownCh || prevDrawCh) : curCh;
+      const effLd = drew ? (ownLd || prevDrawLd) : curLd;
       const effHitGc = drew ? (ndHitGc || this.hitGc) : this.hitGc;
       const effManualGcMs = drew ? (ndManualGcMs + this.manualGcMs) : this.manualGcMs;
       const ndN = drew ? nonDrawN : 0;
       const ndMs = drew ? nonDrawMs : 0;
       if (drew) {
         nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false;
-        prevDrawCh = curCh; prevDrawLd = curLd;
+        prevDrawCh = ownCh; prevDrawLd = ownLd;
         ndHitGc = false; ndManualGcMs = 0;
       } else {
         nonDrawN++; nonDrawMs += frameMs;

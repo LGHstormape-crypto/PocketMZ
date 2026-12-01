@@ -274,8 +274,12 @@ function create(opts) {
       if (!SUPPORTED_TAGS.has(el.tagName)) continue;
       const sc = readStyleCached(el);
       const css = sc.o;
-      if (css.display === 'none' || css.visibility === 'hidden' || css.opacity === '0') continue;
-      if (/^(fixed|absolute)$/i.test(css.position || '')) {
+      const disp = String(css.display == null ? '' : css.display).trim();
+      const vis = String(css.visibility == null ? '' : css.visibility).trim();
+      const op = String(css.opacity == null ? '' : css.opacity).trim();
+      const pos = String(css.position == null ? '' : css.position).trim();
+      if (disp === 'none' || vis === 'hidden' || op === '0') continue;
+      if (/^(fixed|absolute)$/i.test(pos)) {
         nonMenu.push({ el, css, cssSig: sc.sig, z: parseInt(css['z-index'], 10) || 0, ord: ord++ });
       }
     }

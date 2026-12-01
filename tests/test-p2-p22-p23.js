@@ -1247,20 +1247,27 @@ function testFrameLoopVsyncAndSpikeStickyState() {
   hs.runOneTick(() => { hs.advance(8); hs.ctx.__gl._defaultFbDirty = true; });
   hs.popScheduled();
 
-  // Next gameplay draw tick: real spike (>= 40ms) with no changing/loading; sticky flags must have cleared!
+  // Next draw tick: 1-hop carry-over from recovery draw frame (ownCh=1, ownLd=1) -> still marked changing=1, loading=1
+  hs.advance(45);
+  hs.runOneTick(() => { hs.advance(8); hs.ctx.__gl._defaultFbDirty = true; });
+  hs.popScheduled();
+
+  // Subsequent pure gameplay draw tick: prevDrawCh/Ld cleared to ownCh=0, ownLd=0 -> must reset to 0!
   hs.advance(45);
   hs.runOneTick(() => { hs.advance(8); hs.ctx.__gl._defaultFbDirty = true; });
   hs.popScheduled();
 
   hs.ctx.__getState()._spk.flushAll();
   const spikes = hs.logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
-  assert.strictEqual(spikes.length, 2);
+  assert.strictEqual(spikes.length, 3);
   assert.strictEqual(spikes[0].scene, 'Scene_Map');
   assert.strictEqual(spikes[0].changing, 1, 'sticky changing OR across nonDraw must persist to first drawn frame');
   assert.strictEqual(spikes[0].loading, 1, 'sticky loading OR across nonDraw must persist to first drawn frame');
   assert.strictEqual(spikes[0].nonDrawN, 2);
-  assert.strictEqual(spikes[1].changing, 0, 'sticky changing must reset after emitted drawn frame');
-  assert.strictEqual(spikes[1].loading, 0, 'sticky loading must reset after emitted drawn frame');
+  assert.strictEqual(spikes[1].changing, 1, '1-hop prevDrawCh carry-over must mark immediate post-transition frame');
+  assert.strictEqual(spikes[1].loading, 1, '1-hop prevDrawLd carry-over must mark immediate post-transition frame');
+  assert.strictEqual(spikes[2].changing, 0, 'sticky changing must reset to 0 after 1-hop carry-over');
+  assert.strictEqual(spikes[2].loading, 0, 'sticky loading must reset to 0 after 1-hop carry-over');
 }
 
 function testGcSchedulerMemoryThreshold() {
@@ -1427,6 +1434,27 @@ function testOverlayFpsDeferral() {
     simNow = 1400;
     assert.strictEqual(ctx.overlayFrame(false, 1400), true, 'interactive menu on !gameDrew must render immediately');
     assert.deepStrictEqual(protoCalls, ['scene', 'ov']);
+
+    // 5. Numeric style.opacity = 0 / 1 (not String) must NOT throw op.trim TypeError and FPS deferral stays intact!
+    body.children.pop();
+    const numHidden = mkEl('div');
+    numHidden.style.position = 'fixed';
+    numHidden.style.opacity = 0;
+    numHidden.textContent = 'NUM_HIDDEN';
+    const numVisible = mkEl('div');
+    numVisible.style.position = 'fixed';
+    numVisible.style.opacity = 1;
+    numVisible.style.left = 10;
+    numVisible.textContent = 'NUM_VIS';
+    body.children.push(numHidden, numVisible);
+    assert.strictEqual(ctx.overlayFrame(true, 1420), false);
+    protoCalls.length = 0; canvasDraws = 0; texUpdates = 0;
+    ctx.lastGameDrewAt = 1420;
+    simNow = 1600;
+    fpsDiv.textContent = '60 fps';
+    assert.strictEqual(ctx.overlayFrame(false, 1600), false, 'numeric style.opacity must not throw or trigger FPS redraw');
+    assert.deepStrictEqual(protoCalls, []);
+    assert.strictEqual(canvasDraws, 0);
   }
 }
 
@@ -1474,14 +1502,19 @@ function testSpikeProbeFixes() {
   ctx.__spk.ovRenderMs = 14.25;
   ctx.__spk.end(5090, true, 18, 72, 2, 'Scene_Map', 1, false, false);
 
-  // B) Previous drawn frame itself had loading=1 & ran 120ms -> next frame inherits loading=1 via dtMs, then resets!
+  // B) Loading in nonDraw -> frame B (curLd=0, ndLoading=1, 200ms) -> nonDraw (curLd=0) -> frame C (curLd=0, dtMs=250ms) -> frame D (curLd=0, 45ms):
+  //    frame B must output loading=1, frame C must inherit loading=1 (from ownLd on frame B), and frame D must drop back to loading=0!
   ctx.__spk.begin(6000);
-  ctx.__spk.end(6120, true, 120, 16.9, 1, 'Scene_Map', 2, false, true);
-  ctx.__spk.begin(6121);
-  ctx.__spk.end(6140, true, 19, 121, 1, 'Scene_Map', 2, false, false);
-  // Subsequent real gameplay spike must have loading=0, hitGc=0, ovRenderMs=0
-  ctx.__spk.begin(6200);
-  ctx.__spk.end(6245, true, 45, 79, 1, 'Scene_Map', 2, false, false);
+  ctx.__spk.end(6010, false, 10, 0, 0, 'Scene_Map', 2, false, true);  // nonDraw loading=1 -> ndLoading=1
+  ctx.__spk.begin(6011);
+  ctx.__spk.end(6211, true, 200, 16.9, 1, 'Scene_Map', 2, false, false); // ownLd=1, prevDrawLd=1
+  ctx.__spk.begin(6215);
+  ctx.__spk.end(6235, false, 20, 0, 0, 'Scene_Map', 2, false, false);  // nonDraw curLd=0 -> prevDrawLd remains 1
+  ctx.__spk.begin(6260);
+  ctx.__spk.end(6278, true, 18, 250, 1, 'Scene_Map', 2, false, false);  // outLd = (0 || 1) = 1; prevDrawLd resets to ownLd=0!
+  // Subsequent real gameplay spike must have loading=0 (no permanent lock-in), hitGc=0, ovRenderMs=0
+  ctx.__spk.begin(6340);
+  ctx.__spk.end(6385, true, 45, 80, 1, 'Scene_Map', 2, false, false);
 
   ctx.__spk.flushAll();
   const spikes = logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
@@ -1491,9 +1524,9 @@ function testSpikeProbeFixes() {
   assert.strictEqual(spikes[0].gapGcMs, 0, 'between-frame manual gc must not be double-counted into gapGcMs');
   assert.strictEqual(spikes[0].ovRenderMs, 14.25, 'ovRenderMs recorded on SPIKE');
 
-  assert.strictEqual(spikes[1].loading, 1);
-  assert.strictEqual(spikes[2].loading, 1, 'frame inheriting prev loading=1 frame dtMs must carry loading=1');
-  assert.strictEqual(spikes[3].loading, 0, 'subsequent gameplay frame must clear loading=0');
+  assert.strictEqual(spikes[1].loading, 1, 'frame finishing ndLoading=1 must output loading=1');
+  assert.strictEqual(spikes[2].loading, 1, 'frame after nonDraw inheriting prev ownLd=1 dtMs must carry loading=1');
+  assert.strictEqual(spikes[3].loading, 0, 'subsequent gameplay frame must reset loading=0 without lock-in');
   assert.strictEqual(spikes[3].hitGc, 0);
   assert.strictEqual(spikes[3].ovRenderMs, 0);
 }
