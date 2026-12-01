@@ -78,7 +78,9 @@ if (SPIKE_MS > 0) {
     rec._flushed = true;
     matchGc(rec);
     const out = {
-      t: rec.t, scene: rec.scene, mapId: rec.mapId, drew: rec.drew,
+      t: rec.t, scene: rec.scene, mapId: rec.mapId,
+      changing: rec.changing ? 1 : 0, loading: rec.loading ? 1 : 0,
+      drew: rec.drew,
       frameMs: +rec.frameMs.toFixed(2), dtMs: +rec.dtMs.toFixed(2),
       updN: rec.updN, updMs: +rec.updMs.toFixed(2),
       renderMs: +rec.renderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
@@ -95,7 +97,7 @@ if (SPIKE_MS > 0) {
     };
     console.log('SPIKE ' + JSON.stringify(out));
   };
-  let nonDrawN = 0, nonDrawMs = 0;
+  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false;
   _spk = {
     updN: 0, updMs: 0, renderMs: 0,
     decodePngN: 0, decodePngMs: 0, decodeJpegN: 0, decodeJpegMs: 0, decodeWebpN: 0, decodeWebpMs: 0,
@@ -109,17 +111,20 @@ if (SPIKE_MS > 0) {
       this.hitGc = false; this.manualGcMs = 0; this.hitTrim = false;
       this.pStart = pStart;
     },
-    end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId) {
+    end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId, changing, loading) {
       if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
+      const curCh = !!changing, curLd = !!loading;
+      const effCh = drew ? (ndChanging || curCh) : curCh;
+      const effLd = drew ? (ndLoading || curLd) : curLd;
       const ndN = drew ? nonDrawN : 0;
       const ndMs = drew ? nonDrawMs : 0;
-      if (drew) { nonDrawN = 0; nonDrawMs = 0; }
-      else { nonDrawN++; nonDrawMs += frameMs; }
+      if (drew) { nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false; }
+      else { nonDrawN++; nonDrawMs += frameMs; if (curCh) ndChanging = true; if (curLd) ndLoading = true; }
       const isSpike = frameMs >= SPIKE_MS || (drew && dtMs >= SPIKE_MS && dtMs < 5000);
       if (isSpike) {
         const rec = {
           t: +((Date.now() - T0) / 1000).toFixed(2),
-          scene, mapId, drew: drew ? 1 : 0,
+          scene, mapId, changing: effCh, loading: effLd, drew: drew ? 1 : 0,
           pStart: this.pStart, pEnd, prevEnd: prevEndPerf,
           frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, swapMs,
           nonDrawN: ndN, nonDrawMs: ndMs,
@@ -152,6 +157,8 @@ if (SPIKE_MS > 0) {
       gcEvents.length = 0;
       nonDrawN = 0;
       nonDrawMs = 0;
+      ndChanging = false;
+      ndLoading = false;
       prevEndPerf = performance.now();
       return +((Date.now() - T0) / 1000).toFixed(2);
     },
@@ -433,6 +440,7 @@ function frameLoop() {
     try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
     const tJs = nowMs();
     let tEnd = tJs;
+    let vsyncLocked = false;
     if (drew || ovSwapped) {
       if (pp && pp.active) pp.present();
       if (shotPending) takeShot();
@@ -441,10 +449,11 @@ function frameLoop() {
       if (PLAY && frames.length > 4000) frames.splice(0, 2000);   // play mode runs for hours
       const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
       const fjs = tJs - tStart, fsw = tEnd - tJs;
+      vsyncLocked = fsw >= 1.5;
       frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
       if (_spk) {
         const st = probeCurState();
-        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId);
+        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId, st.changing, st.loading);
       }
       if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
       if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
@@ -452,15 +461,20 @@ function frameLoop() {
     } else {
       if (_spk) {
         const st = probeCurState();
-        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId);
+        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId, st.changing, st.loading);
       }
       if (PROBE_FILE && tJs - tStart >= 100) {
         probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
       }
     }
-    const rem = nextTickAt - tEnd;
-    if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
-    else { if (rem < -50) nextTickAt = tEnd; setImmediate(frameLoop); }
+    if (vsyncLocked) {
+      nextTickAt = tEnd;
+      setImmediate(frameLoop);
+    } else {
+      const rem = nextTickAt - tEnd;
+      if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
+      else { if (rem < -50) nextTickAt = tEnd; setImmediate(frameLoop); }
+    }
   } else { lastFrameStart = 0; nextTickAt = 0; setTimeout(frameLoop, 4); }   // nothing asked to render: just keep polling
 }
 // screenshot of the window (before swap, so the back buffer still holds the frame): saved as PNG
@@ -488,10 +502,18 @@ function frameStats(t0, t1) {
 let probeLastT = nowMs(), probeScene = '', probeMap = -1;
 const probePendingEvents = [];
 function probeCurState() {
-  let scene = '', mapId = 0;
-  try { if (typeof SceneManager !== 'undefined' && SceneManager._scene && SceneManager._scene.constructor) scene = SceneManager._scene.constructor.name || ''; } catch (e) {}
+  let scene = '', mapId = 0, changing = false, loading = false;
+  try {
+    if (typeof SceneManager !== 'undefined') {
+      const sc = SceneManager._scene;
+      if (sc && sc.constructor) scene = sc.constructor.name || '';
+      if (typeof SceneManager.isSceneChanging === 'function' && SceneManager.isSceneChanging()) changing = true;
+      if (sc && typeof sc.isReady === 'function' && !sc.isReady()) loading = true;
+    }
+  } catch (e) {}
   try { if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.mapId === 'function') mapId = $gameMap.mapId() || 0; } catch (e) {}
-  return { scene, mapId };
+  try { if (!loading && typeof ImageManager !== 'undefined' && typeof ImageManager.isReady === 'function' && !ImageManager.isReady()) loading = true; } catch (e) {}
+  return { scene, mapId, changing, loading };
 }
 function probeOnFrame(dt, js, swap, noDraw) {
   const st = probeCurState();

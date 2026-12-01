@@ -78,7 +78,9 @@ if (SPIKE_MS > 0) {
     rec._flushed = true;
     matchGc(rec);
     const out = {
-      t: rec.t, scene: rec.scene, mapId: rec.mapId, drew: rec.drew,
+      t: rec.t, scene: rec.scene, mapId: rec.mapId,
+      changing: rec.changing ? 1 : 0, loading: rec.loading ? 1 : 0,
+      drew: rec.drew,
       frameMs: +rec.frameMs.toFixed(2), dtMs: +rec.dtMs.toFixed(2),
       updN: rec.updN, updMs: +rec.updMs.toFixed(2),
       renderMs: +rec.renderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
@@ -95,7 +97,7 @@ if (SPIKE_MS > 0) {
     };
     console.log('SPIKE ' + JSON.stringify(out));
   };
-  let nonDrawN = 0, nonDrawMs = 0;
+  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false;
   _spk = {
     updN: 0, updMs: 0, renderMs: 0,
     decodePngN: 0, decodePngMs: 0, decodeJpegN: 0, decodeJpegMs: 0, decodeWebpN: 0, decodeWebpMs: 0,
@@ -109,17 +111,20 @@ if (SPIKE_MS > 0) {
       this.hitGc = false; this.manualGcMs = 0; this.hitTrim = false;
       this.pStart = pStart;
     },
-    end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId) {
+    end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId, changing, loading) {
       if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
+      const curCh = !!changing, curLd = !!loading;
+      const effCh = drew ? (ndChanging || curCh) : curCh;
+      const effLd = drew ? (ndLoading || curLd) : curLd;
       const ndN = drew ? nonDrawN : 0;
       const ndMs = drew ? nonDrawMs : 0;
-      if (drew) { nonDrawN = 0; nonDrawMs = 0; }
-      else { nonDrawN++; nonDrawMs += frameMs; }
+      if (drew) { nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false; }
+      else { nonDrawN++; nonDrawMs += frameMs; if (curCh) ndChanging = true; if (curLd) ndLoading = true; }
       const isSpike = frameMs >= SPIKE_MS || (drew && dtMs >= SPIKE_MS && dtMs < 5000);
       if (isSpike) {
         const rec = {
           t: +((Date.now() - T0) / 1000).toFixed(2),
-          scene, mapId, drew: drew ? 1 : 0,
+          scene, mapId, changing: effCh, loading: effLd, drew: drew ? 1 : 0,
           pStart: this.pStart, pEnd, prevEnd: prevEndPerf,
           frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, swapMs,
           nonDrawN: ndN, nonDrawMs: ndMs,
@@ -152,6 +157,8 @@ if (SPIKE_MS > 0) {
       gcEvents.length = 0;
       nonDrawN = 0;
       nonDrawMs = 0;
+      ndChanging = false;
+      ndLoading = false;
       prevEndPerf = performance.now();
       return +((Date.now() - T0) / 1000).toFixed(2);
     },

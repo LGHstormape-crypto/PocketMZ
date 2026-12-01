@@ -75,7 +75,7 @@
                 return true;
             }
             const now = performance.now();   // called outside _onTick (not expected): stock behaviour
-            if (lastRenderAt && now - lastRenderAt < 1000 / 30 - 4) return false;
+            if (lastRenderAt && now - lastRenderAt < 1000 / 30 - 6) return false;
             lastRenderAt = now;
         } else {
             lastRenderAt = 0;
@@ -87,7 +87,7 @@
         Graphics._onTick = function(deltaTime) {
             const tickNow = performance.now();   // the only clock read of this tick
             _tickNow = tickNow;
-            _pendingRender = !(ConfigManager[FPS_KEY] !== 60 && lastRenderAt && tickNow - lastRenderAt < 1000 / 30 - 4);
+            _pendingRender = !(ConfigManager[FPS_KEY] !== 60 && lastRenderAt && tickNow - lastRenderAt < 1000 / 30 - 6);
             _tickWillRender = _pendingRender;
             _inTick = true;
             try {

@@ -103,6 +103,7 @@ function frameLoop() {
     try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
     const tJs = nowMs();
     let tEnd = tJs;
+    let vsyncLocked = false;
     if (drew || ovSwapped) {
       if (pp && pp.active) pp.present();
       if (shotPending) takeShot();
@@ -111,10 +112,11 @@ function frameLoop() {
       if (PLAY && frames.length > 4000) frames.splice(0, 2000);   // play mode runs for hours
       const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
       const fjs = tJs - tStart, fsw = tEnd - tJs;
+      vsyncLocked = fsw >= 1.5;
       frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
       if (_spk) {
         const st = probeCurState();
-        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId);
+        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId, st.changing, st.loading);
       }
       if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
       if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
@@ -122,15 +124,20 @@ function frameLoop() {
     } else {
       if (_spk) {
         const st = probeCurState();
-        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId);
+        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId, st.changing, st.loading);
       }
       if (PROBE_FILE && tJs - tStart >= 100) {
         probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
       }
     }
-    const rem = nextTickAt - tEnd;
-    if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
-    else { if (rem < -50) nextTickAt = tEnd; setImmediate(frameLoop); }
+    if (vsyncLocked) {
+      nextTickAt = tEnd;
+      setImmediate(frameLoop);
+    } else {
+      const rem = nextTickAt - tEnd;
+      if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
+      else { if (rem < -50) nextTickAt = tEnd; setImmediate(frameLoop); }
+    }
   } else { lastFrameStart = 0; nextTickAt = 0; setTimeout(frameLoop, 4); }   // nothing asked to render: just keep polling
 }
 // screenshot of the window (before swap, so the back buffer still holds the frame): saved as PNG
@@ -158,10 +165,18 @@ function frameStats(t0, t1) {
 let probeLastT = nowMs(), probeScene = '', probeMap = -1;
 const probePendingEvents = [];
 function probeCurState() {
-  let scene = '', mapId = 0;
-  try { if (typeof SceneManager !== 'undefined' && SceneManager._scene && SceneManager._scene.constructor) scene = SceneManager._scene.constructor.name || ''; } catch (e) {}
+  let scene = '', mapId = 0, changing = false, loading = false;
+  try {
+    if (typeof SceneManager !== 'undefined') {
+      const sc = SceneManager._scene;
+      if (sc && sc.constructor) scene = sc.constructor.name || '';
+      if (typeof SceneManager.isSceneChanging === 'function' && SceneManager.isSceneChanging()) changing = true;
+      if (sc && typeof sc.isReady === 'function' && !sc.isReady()) loading = true;
+    }
+  } catch (e) {}
   try { if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.mapId === 'function') mapId = $gameMap.mapId() || 0; } catch (e) {}
-  return { scene, mapId };
+  try { if (!loading && typeof ImageManager !== 'undefined' && typeof ImageManager.isReady === 'function' && !ImageManager.isReady()) loading = true; } catch (e) {}
+  return { scene, mapId, changing, loading };
 }
 function probeOnFrame(dt, js, swap, noDraw) {
   const st = probeCurState();

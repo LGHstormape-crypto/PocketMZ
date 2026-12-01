@@ -865,27 +865,33 @@ function testSingleTickDecisionNoDrift() {
   assert.strictEqual(rendered, 3);
   assert.strictEqual(tickFlags[2], true);
 
-  // Tick at t=194 (28ms since lastRenderAt=166 < 29.33ms):
-  // _onTick decides NOT to render, even though after 18ms update fakeNow=212 (46ms >= 29.33ms).
-  fakeNow = 194;
+  // Tick at t=192 (26ms since lastRenderAt=166 < 27.33ms):
+  // _onTick decides NOT to render, even though after 18ms update fakeNow=210 (44ms >= 27.33ms).
+  fakeNow = 192;
   ctx.Graphics._onTick(16.67);
   assert.strictEqual(rendered, 3, 'must not render after _onTick decided not to render');
   assert.strictEqual(tickFlags[3], false);
 
-  // Tick at t=199 (33ms since lastRenderAt=166 >= 29.33ms):
-  // _onTick decides TO render; update takes 18ms -> fakeNow=217.
-  // lastRenderAt must be recorded as tickNow (199), not post-update 217!
-  fakeNow = 199;
+  // Tick at t=194 (28ms since lastRenderAt=166 >= 27.33ms): relaxed 1000/30-6 threshold renders cleanly
+  fakeNow = 194;
   ctx.Graphics._onTick(16.67);
-  assert.strictEqual(rendered, 4);
+  assert.strictEqual(rendered, 4, 'relaxed 27.33ms threshold prevents spurious 30fps skip on jitter');
   assert.strictEqual(tickFlags[4], true);
 
-  // Tick at t=232 (33ms since 199 >= 29.33ms, but only 15ms since 217):
-  // Must still render at 30fps without phase drift to 20fps.
-  fakeNow = 232;
+  // Tick at t=227 (33ms since 194 >= 27.33ms, but only 15ms since post-update 212):
+  // _onTick decides TO render; update takes 18ms -> fakeNow=245.
+  // lastRenderAt must be recorded as tickNow (227), not post-update 245!
+  fakeNow = 227;
   ctx.Graphics._onTick(16.67);
-  assert.strictEqual(rendered, 5, 'lastRenderAt must use tickNow so 30fps does not drift to 20fps');
+  assert.strictEqual(rendered, 5);
   assert.strictEqual(tickFlags[5], true);
+
+  // Tick at t=260 (33ms since 227 >= 27.33ms, but only 15ms since 245):
+  // Must still render at 30fps without phase drift to 20fps.
+  fakeNow = 260;
+  ctx.Graphics._onTick(16.67);
+  assert.strictEqual(rendered, 6, 'lastRenderAt must use tickNow so 30fps does not drift to 20fps');
+  assert.strictEqual(tickFlags[6], true);
 }
 
 function testNoJsonExSavePollutionAndLegacyCleanup() {
@@ -1093,8 +1099,168 @@ function testSpikeCapturer() {
   assert.strictEqual(rec.texSubImageCvN, 2);
   assert.strictEqual(rec.decodePngN, 1);
   assert.ok('scavengeMs' in rec && 'markSweepMs' in rec && 'swapMs' in rec && 'renderMs' in rec);
+  assert.strictEqual(rec.changing, 0);
+  assert.strictEqual(rec.loading, 0);
   assert.strictEqual(sum.frames, 2);
   assert.strictEqual(sum.thresholdMs, 20);
+}
+
+function testFrameLoopVsyncAndSpikeStickyState() {
+  const loopSrc = fs.readFileSync(path.join(REPO, 'beta/src/10-window-loop-probe.js'), 'utf8');
+  const headEnd = loopSrc.indexOf('// screenshot of the window');
+  assert.ok(headEnd > 0);
+  const loopPart = loopSrc.slice(0, headEnd);
+  const stStart = loopSrc.indexOf('function probeCurState()');
+  const stEnd = loopSrc.indexOf('function probeOnFrame(');
+  assert.ok(stStart > 0 && stEnd > stStart);
+  const probeStateFn = loopSrc.slice(stStart, stEnd);
+
+  const cfgCode = fs.readFileSync(path.join(REPO, 'beta/src/00-config-mem.js'), 'utf8');
+  const cfgHead = cfgCode.slice(0, cfgCode.indexOf('const vfs = require('));
+
+  // Helper to instantiate isolated frameLoop harness
+  function makeHarness({ swapDelayMs = 0, spikeMs = 0 } = {}) {
+    let simNow = 1000;
+    let scheduled = null;
+    let sceneName = 'Scene_Map';
+    let sceneChanging = false;
+    let sceneReady = true;
+    let imgReady = true;
+    const logs = [];
+    const gl = { _defaultFbDirty: false };
+    const ctx = {
+      __dirname: REPO,
+      __gl: gl,
+      process: {
+        env: spikeMs ? { PMZ_SPIKE_MS: String(spikeMs) } : {},
+        hrtime: { bigint: () => BigInt(Math.round(simNow * 1e6)) },
+        uptime: () => simNow / 1000,
+      },
+      require: (m) => (m === 'fs' ? { readFileSync: () => '', existsSync: () => false } : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? require('perf_hooks') : {}),
+      global: {},
+      console: { log: (s) => logs.push(String(s)) },
+      Date,
+      performance: { now: () => simNow },
+      PMZRT_DIR: '', PROBE_FILE: '', GLDEBUG: false, PLAY: false, INPUTLOG: false,
+      wa: null, pumpVideos: () => {}, stepVirtualMouse: () => {}, visibleFullscreenVideo: () => null,
+      overlayFrame: () => false, probeOnFrame: () => {},
+      rafPending: new Map(), otherErrors: [],
+      log: () => {},
+      pmz: {
+        pollEvents: () => [],
+        swap: () => { simNow += swapDelayMs; },
+      },
+      SceneManager: {
+        _scene: { constructor: { name: sceneName }, isReady: () => sceneReady },
+        isSceneChanging: () => sceneChanging,
+      },
+      ImageManager: { isReady: () => imgReady },
+      $gameMap: { mapId: () => 10 },
+      Graphics: { app: { renderer: null } },
+      MV: false,
+      setTimeout: (fn, ms) => {
+        if (fn && fn.name === 'frameLoop') { scheduled = { kind: 'timeout', ms, fn }; return 1; }
+        // _spk deferred emit timer: execute via real setTimeout (or flushAll)
+        return setTimeout(fn, ms);
+      },
+      setImmediate: (fn) => { scheduled = { kind: 'immediate', ms: 0, fn }; },
+    };
+    ctx.proc = ctx.process;
+    vm.runInNewContext(cfgHead + '\nvar T0 = Date.now();\n' + loopPart + '\n' + probeStateFn + '\nglInfo = { drawableWidth: 640, drawableHeight: 480 };\nmainGL = __gl;\nthis.__getState = () => ({ nextTickAt, lastFrameStart, frames, _spk });', ctx);
+    return {
+      ctx,
+      logs,
+      setClock: (v) => { simNow = v; },
+      setSwapDelay: (v) => { swapDelayMs = v; },
+      setSceneFlags: (sc, ch, sr, ir) => { ctx.SceneManager._scene = { constructor: { name: sc }, isReady: () => sr }; sceneChanging = ch; sceneReady = sr; imgReady = ir; },
+      advance: (ms) => { simNow += ms; },
+      now: () => simNow,
+      popScheduled: () => { const s = scheduled; scheduled = null; return s; },
+      runOneTick: (rafCb) => {
+        ctx.rafPending.set(1, rafCb);
+        ctx.frameLoop();
+        return scheduled;
+      },
+    };
+  }
+
+  // 1. VSync blocking (swapMs >= 1.5) on 59.15Hz panel (16.91ms/vblank):
+  //    must re-anchor nextTickAt = tEnd and use setImmediate so 60fps never beats against 59.15Hz.
+  const h60 = makeHarness({ swapDelayMs: 10.91 });
+  let vblank = 1000;
+  for (let i = 0; i < 60; i++) {
+    h60.setClock(vblank + 0.1);
+    const s = h60.runOneTick(() => {
+      h60.advance(6); // JS + render
+      h60.ctx.__gl._defaultFbDirty = true;
+      h60.setSwapDelay((vblank + 16.91) - h60.now()); // next hardware vblank at 59.15Hz
+    });
+    assert.strictEqual(s.kind, 'immediate', `frame ${i} with swapMs>=1.5 must lock VSync via setImmediate`);
+    assert.ok(Math.abs(h60.ctx.__getState().nextTickAt - h60.now()) < 0.001);
+    vblank = h60.now();
+    h60.popScheduled();
+  }
+  const dts60 = h60.ctx.__getState().frames.slice(1).map((f) => f.dt);
+  assert.ok(dts60.every((d) => d > 16 && d < 18), `all 60fps frames stay ~16.9ms without 33ms jumps, got max=${Math.max(...dts60)}`);
+
+  // 2. Non-blocking swap (swapMs < 1.5, e.g. llvmpipe / VSync off) + 30fps alternating nonDraw:
+  //    must keep nextTickAt += 1000/60 and throttle via setTimeout(rem > 1.5) (no runaway, no 3:1 drift).
+  const h30 = makeHarness({ swapDelayMs: 0.2 });
+  h30.setClock(2000);
+  // Draw tick (swapMs = 0.2 < 1.5)
+  let sch = h30.runOneTick(() => { h30.advance(4); h30.ctx.__gl._defaultFbDirty = true; });
+  assert.strictEqual(sch.kind, 'timeout', 'swapMs < 1.5 must keep setTimeout throttling');
+  assert.strictEqual(sch.ms, Math.round((2000 + 1000 / 60) - 2004.2));
+  assert.ok(Math.abs(h30.ctx.__getState().nextTickAt - (2000 + 1000 / 60)) < 0.01);
+  h30.popScheduled();
+  // Next tick (!drew): wakes around target, skips draw
+  h30.advance(sch.ms);
+  sch = h30.runOneTick(() => { h30.advance(2); h30.ctx.__gl._defaultFbDirty = false; });
+  assert.strictEqual(sch.kind, 'timeout', 'nonDraw tick must keep 16.67ms pacing');
+  h30.popScheduled();
+  // Draw tick again -> dt between draw frames is ~33.3ms (2:1, not 3:1)
+  h30.advance(sch.ms);
+  sch = h30.runOneTick(() => { h30.advance(4); h30.ctx.__gl._defaultFbDirty = true; });
+  const lastDt30 = h30.ctx.__getState().frames[1].dt;
+  assert.ok(lastDt30 >= 31 && lastDt30 <= 36, `non-blocking 30fps must stay 2:1 (~33.3ms), got ${lastDt30}`);
+
+  // 3. Sticky changing/loading across consecutive nonDraw ticks + reset after draw SPIKE:
+  const hs = makeHarness({ swapDelayMs: 8, spikeMs: 40 });
+  hs.setClock(3000);
+  // Baseline drawn frame
+  hs.runOneTick(() => { hs.advance(5); hs.ctx.__gl._defaultFbDirty = true; });
+  hs.popScheduled();
+  // Two fast nonDraw ticks during scene transition + image loading (each frameMs < 40ms)
+  hs.setSceneFlags('Scene_Map', true, true, true);
+  hs.advance(20);
+  hs.runOneTick(() => { hs.advance(10); hs.ctx.__gl._defaultFbDirty = false; });
+  hs.popScheduled();
+
+  hs.setSceneFlags('Scene_Map', false, false, true);
+  hs.advance(35);
+  hs.runOneTick(() => { hs.advance(12); hs.ctx.__gl._defaultFbDirty = false; });
+  hs.popScheduled();
+
+  // Recovery draw tick: scene transition & loading JUST finished (current flags now false), dtMs >= 40ms
+  hs.setSceneFlags('Scene_Map', false, true, true);
+  hs.advance(35);
+  hs.runOneTick(() => { hs.advance(8); hs.ctx.__gl._defaultFbDirty = true; });
+  hs.popScheduled();
+
+  // Next gameplay draw tick: real spike (>= 40ms) with no changing/loading; sticky flags must have cleared!
+  hs.advance(45);
+  hs.runOneTick(() => { hs.advance(8); hs.ctx.__gl._defaultFbDirty = true; });
+  hs.popScheduled();
+
+  hs.ctx.__getState()._spk.flushAll();
+  const spikes = hs.logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
+  assert.strictEqual(spikes.length, 2);
+  assert.strictEqual(spikes[0].scene, 'Scene_Map');
+  assert.strictEqual(spikes[0].changing, 1, 'sticky changing OR across nonDraw must persist to first drawn frame');
+  assert.strictEqual(spikes[0].loading, 1, 'sticky loading OR across nonDraw must persist to first drawn frame');
+  assert.strictEqual(spikes[0].nonDrawN, 2);
+  assert.strictEqual(spikes[1].changing, 0, 'sticky changing must reset after emitted drawn frame');
+  assert.strictEqual(spikes[1].loading, 0, 'sticky loading must reset after emitted drawn frame');
 }
 
 testGenericIme();
@@ -1114,4 +1280,5 @@ testAdvancedBloomAndAlphaFilterSkip();
 testSingleTickDecisionNoDrift();
 testNoJsonExSavePollutionAndLegacyCleanup();
 testSpikeCapturer();
+testFrameLoopVsyncAndSpikeStickyState();
 console.log('[test-p2-p22-p23] OK');

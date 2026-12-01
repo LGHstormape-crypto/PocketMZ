@@ -125,7 +125,7 @@
         Graphics.render = function(stage) {
             if (ConfigManager[FPS_KEY] !== 60) {
                 const now = performance.now();
-                if (now - last < 1000 / 30 - 4) { this.frameCount++; this._rendered = false; return; }
+                if (now - last < 1000 / 30 - 6) { this.frameCount++; this._rendered = false; return; }
                 last = now;
             }
             _render.call(this, stage);
