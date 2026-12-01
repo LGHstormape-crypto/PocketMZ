@@ -115,11 +115,27 @@ CPU_GOV_FILE=/sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 GPU_GOV_FILE=$(ls -d /sys/class/devfreq/*.gpu 2>/dev/null | head -1)/governor
 OLD_CPU_GOV=$(cat "$CPU_GOV_FILE" 2>/dev/null); OLD_GPU_GOV=$(cat "$GPU_GOV_FILE" 2>/dev/null)
 OLD_DMC_GOV=$([ -n "${DMC_FREQ:-}" ] && cat "${DMC_FREQ}/governor" 2>/dev/null || true)
-# Reclaim: prefer pushing cold anonymous memory into zram over dropping NW.js code pages,
-# which then have to be read back from the slow SD card (stutter, kswapd at 35 % CPU).
+# Reclaim: NW.js drops cold SD code pages unless swappiness is high (applied in NW.js branch below);
+# β native runtime keeps V8/shmem in RAM via POCKETMZ_BETA_SWAPPINESS (default 1).
 OLD_SWAPPINESS=$(cat /proc/sys/vm/swappiness 2>/dev/null)
+set_swappiness() {
+  [ -z "$MENU" ] && [ -w /proc/sys/vm/swappiness ] || return 0
+  local target="$1" cur=$(cat /proc/sys/vm/swappiness 2>/dev/null)
+  [ -n "$target" ] || return 0
+  echo "$target" > /proc/sys/vm/swappiness 2>/dev/null && echo "vm.swappiness: ${cur:-?} -> $target"
+}
+swap_tune_off() {
+  if [ -n "$OLD_SWAPPINESS" ] && [ -w /proc/sys/vm/swappiness ]; then
+    echo "$OLD_SWAPPINESS" > /proc/sys/vm/swappiness 2>/dev/null
+    OLD_SWAPPINESS=""
+  fi
+}
+CLEANED=0
 cleanup() {
-  [ -n "$OLD_SWAPPINESS" ] && echo "$OLD_SWAPPINESS" > /proc/sys/vm/swappiness 2>/dev/null
+  [ "$CLEANED" = 1 ] && return 0
+  CLEANED=1
+  command -v probe_stop >/dev/null 2>&1 && probe_stop
+  swap_tune_off
   if [ -n "$OLD_CPU_GOV" ]; then
     command -v set_cpu_gov >/dev/null && set_cpu_gov "$OLD_CPU_GOV" || echo "$OLD_CPU_GOV" > "$CPU_GOV_FILE" 2>/dev/null
   fi
@@ -132,6 +148,8 @@ cleanup() {
   ts "cleanup done"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 if [ -n "$POCKETMZ_DETACHED" ]; then
   sleep 1                        # let ES finish returning from the port script
@@ -151,7 +169,6 @@ else
   echo performance > "$GPU_GOV_FILE" 2>/dev/null
 fi
 echo "hw: cpu=performance gpu=performance online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
-echo "${POCKETMZ_SWAPPINESS:-160}" > /proc/sys/vm/swappiness 2>/dev/null
 
 export POCKETMZ_SRC="$SRC" POCKETMZ_GAME="$RZ/games/$ID/game" POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}"
 if [ -n "$MENU" ]; then
@@ -330,24 +347,6 @@ probe_stop() {
   rm -f /tmp/pmz-engine-probe.jsonl
   unset PMZ_PROBE_FILE
 }
-
-ORIG_SWAPPINESS=""
-swap_tune_on() {
-  if [ -z "$MENU" ] && [ -w /proc/sys/vm/swappiness ]; then
-    local cur=$(cat /proc/sys/vm/swappiness 2>/dev/null)
-    if [ -n "$cur" ] && [ "$cur" -gt 10 ] 2>/dev/null; then
-      if [ -z "$ORIG_SWAPPINESS" ]; then ORIG_SWAPPINESS="$cur"; fi
-      echo 10 > /proc/sys/vm/swappiness 2>/dev/null && echo "vm.swappiness: $cur -> 10"
-    fi
-  fi
-}
-swap_tune_off() {
-  if [ -n "$ORIG_SWAPPINESS" ] && [ -w /proc/sys/vm/swappiness ]; then
-    echo "$ORIG_SWAPPINESS" > /proc/sys/vm/swappiness 2>/dev/null
-    ORIG_SWAPPINESS=""
-  fi
-}
-trap 'probe_stop; swap_tune_off' EXIT INT TERM
 # facts for the in-game menu's runtime item (the game's root does not see /storage): global default, β installed (image or dev overlay)
 case "$(gset runtime)" in nw|beta|auto) export POCKETMZ_RT_GLOBAL="$(gset runtime)" ;; *) export POCKETMZ_RT_GLOBAL=auto ;; esac
 if [ -x "$RZ/beta/run-pmzrun.sh" ] && { [ -f "$RZ/beta-runtime.sqfs" ] || [ -d "$RZ/beta/upper24" ]; }; then export POCKETMZ_BETA_INST=1; else export POCKETMZ_BETA_INST=0; fi
@@ -380,7 +379,9 @@ if [ "$RT" != nw ]; then
   export POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}"
   TZ="${TZ:-$(get_setting system.timezone 2>/dev/null)}"; export TZ="${TZ:-UTC}"
   BFAIL=/tmp/pmz-beta-fail.txt; rm -f "$BFAIL" /tmp/pmz-beta-compat.txt
-  swap_tune_on
+  set_swappiness "${POCKETMZ_BETA_SWAPPINESS:-1}"
+  echo 1 > /proc/sys/kernel/print-fatal-signals 2>/dev/null || true
+  echo 1 > /proc/sys/debug/exception-trace 2>/dev/null || true
   probe_start beta
   ts "beta start"; BT0=$SECONDS
   POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
@@ -539,7 +540,7 @@ echo "args: $(echo $NW_ARGS)"
 
 # Pass-through controls for NW.js (α fallback): -hotkey guide avoids swallowing Select (Shift)
 # so Select+X (menu) and Select+Start (quit) are handled directly by PocketMZ_Menu.js.
-swap_tune_on
+set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 ts "nw start"
 "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
