@@ -108,7 +108,15 @@ case "${POCKETMZ_HOST_GL:-auto}" in
     elif { [ -e /usr/lib/libEGL.so.1 ] || [ -e /usr/lib/aarch64-linux-gnu/libEGL.so.1 ] || [ -e /usr/lib/mali/libEGL.so.1 ]; } && [ ! -d /sys/module/panfrost ] && [ ! -d /sys/bus/platform/drivers/panfrost ] && [ ! -d /sys/module/lima ] && [ ! -d /sys/module/etnaviv ]; then HOST_GL=1
     fi ;;
 esac
-export HOST_GL SDL_VIDEODRIVER RZ PMZ_HOST_SDL PMZ_PMZRUN PMZ_SPIKE_MS
+export HOST_GL SDL_VIDEODRIVER RZ PMZ_HOST_SDL PMZ_PMZRUN PMZ_SPIKE_MS PMZ_PROF
+if [ -z "$PMZ_PMZRUN" ] && [ -f "$B/pmzrun.js" ]; then
+  PMZ_PMZRUN="$B/pmzrun.js"
+fi
+_pmz_eff="builtin ($POCKETMZ_ROOT/opt/beta/pmzrun.js)"
+if [ -n "$PMZ_PMZRUN" ] && [ "$PMZ_PMZRUN" != builtin ] && [ -f "$PMZ_PMZRUN" ]; then
+  _pmz_eff="$PMZ_PMZRUN (bind)"
+fi
+echo "pmzrun: $_pmz_eff | PMZ_SPIKE_MS=${PMZ_SPIKE_MS:-0} | PMZ_PROF=${PMZ_PROF:-default}"
 [ "$HOST_GL" = 1 ] && echo "host GL passthrough enabled (video=${SDL_VIDEODRIVER:-auto})"
 if [ "$HOST_GL" = 1 ] && [ -z "$SDL_VIDEODRIVER" ] && [ "${PMZ_HOST_SDL:-0}" != 1 ]; then
   echo "note: no Wayland/X11/DRM detected; if SDL video init fails on fbdev/Mali, retry with PMZ_HOST_SDL=1"
@@ -159,7 +167,7 @@ $TMO unshare -m sh -c '
     mkdir -p "$POCKETMZ_ROOT/tmp/pmz-patches" && mount --bind "$RZ/patches" "$POCKETMZ_ROOT/tmp/pmz-patches" && mount -o remount,bind,ro "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null
     PMZ_PATCHES_DIR=/tmp/pmz-patches
   fi
-  if [ -n "$PMZ_PMZRUN" ] && [ -f "$PMZ_PMZRUN" ]; then
+  if [ -n "$PMZ_PMZRUN" ] && [ "$PMZ_PMZRUN" != builtin ] && [ -f "$PMZ_PMZRUN" ]; then
     "$RZ/pocketmz-chroot.sh" mount || exit 1
     mount --bind "$PMZ_PMZRUN" "$POCKETMZ_ROOT/opt/beta/pmzrun.js" && mount -o remount,bind,ro "$POCKETMZ_ROOT/opt/beta/pmzrun.js" 2>/dev/null
   fi
