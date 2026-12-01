@@ -1148,9 +1148,14 @@
             };
             const wrappedExtract = function(contents) {
                 const r = _origExtract.apply(this, arguments);
+                if (contents && typeof contents === "object") {
+                    const ck = Object.keys(contents);
+                    for (let i = 0; i < ck.length; i++) stripPmz(contents[ck[i]]);
+                }
                 stripPmz(window.$gameMap);
                 stripPmz(window.$gameSelfSwitches);
                 stripPmz(window.$gameParty);
+                stripPmz(window.$gameActors);
                 if (window.$gameMap && $gameMap._events) {
                     for (let i = 0; i < $gameMap._events.length; i++) stripPmz($gameMap._events[i]);
                 }
