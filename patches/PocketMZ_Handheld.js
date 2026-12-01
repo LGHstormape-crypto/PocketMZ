@@ -1725,39 +1725,40 @@
                 _depKind = pk; _depId = pid;
             }
         };
+    }
 
-        // Strip legacy enumerable _pmz* / _gkd* cache keys deserialized from older saves (e.g. file0.rmmzsave)
-        if (window.DataManager && DataManager.extractSaveContents && !DataManager.extractSaveContents._pmzClean) {
-            const _origExtract = DataManager.extractSaveContents;
-            const stripPmz = obj => {
-                if (!obj || typeof obj !== "object") return;
-                const keys = Object.keys(obj);
-                for (let i = 0; i < keys.length; i++) {
-                    const k = keys[i];
-                    if (k.startsWith("_pmz") || k === "_gkdFan") delete obj[k];
-                }
-            };
-            const wrappedExtract = function(contents) {
-                const r = _origExtract.apply(this, arguments);
-                if (contents && typeof contents === "object") {
-                    const ck = Object.keys(contents);
-                    for (let i = 0; i < ck.length; i++) stripPmz(contents[ck[i]]);
-                }
-                stripPmz(window.$gameMap);
-                stripPmz(window.$gameSelfSwitches);
-                stripPmz(window.$gameParty);
-                stripPmz(window.$gameActors);
-                if (window.$gameMap && $gameMap._events) {
-                    for (let i = 0; i < $gameMap._events.length; i++) stripPmz($gameMap._events[i]);
-                }
-                if (window.$gameActors && $gameActors._data) {
-                    for (let i = 0; i < $gameActors._data.length; i++) stripPmz($gameActors._data[i]);
-                }
-                return r;
-            };
-            wrappedExtract._pmzClean = true;
-            DataManager.extractSaveContents = wrappedExtract;
-        }
+    // Strip legacy enumerable _pmz* / _gkd* cache keys deserialized from older saves (e.g. file0.rmmzsave).
+    // Kept outside the POCKETMZ_EVENT_DEP_INDEX toggle so it remains active even in compat mode or when off.
+    if (window.DataManager && DataManager.extractSaveContents && !DataManager.extractSaveContents._pmzClean) {
+        const _origExtract = DataManager.extractSaveContents;
+        const stripPmz = obj => {
+            if (!obj || typeof obj !== "object") return;
+            const keys = Object.keys(obj);
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (k.startsWith("_pmz") || k === "_gkdFan") delete obj[k];
+            }
+        };
+        const wrappedExtract = function(contents) {
+            const r = _origExtract.apply(this, arguments);
+            if (contents && typeof contents === "object") {
+                const ck = Object.keys(contents);
+                for (let i = 0; i < ck.length; i++) stripPmz(contents[ck[i]]);
+            }
+            stripPmz(window.$gameMap);
+            stripPmz(window.$gameSelfSwitches);
+            stripPmz(window.$gameParty);
+            stripPmz(window.$gameActors);
+            if (window.$gameMap && $gameMap._events) {
+                for (let i = 0; i < $gameMap._events.length; i++) stripPmz($gameMap._events[i]);
+            }
+            if (window.$gameActors && $gameActors._data) {
+                for (let i = 0; i < $gameActors._data.length; i++) stripPmz($gameActors._data[i]);
+            }
+            return r;
+        };
+        wrappedExtract._pmzClean = true;
+        DataManager.extractSaveContents = wrappedExtract;
     }
 // --- module: patches/src/common/selfswitch-clamp-opt.js ---
     // Game_SelfSwitches zero-alloc mirror + Number.prototype.clamp strict ternary (shared MV/MZ)

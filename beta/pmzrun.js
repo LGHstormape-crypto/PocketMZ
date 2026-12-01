@@ -17,6 +17,156 @@ const GAMESRC = (() => {
 const SKIP_PREFIX = 'PocketMZ_';                // PocketMZ patches are dropped, except those named in PMZ_PATCHES
 const KEEP_PATCHES = (process.env.PMZ_PATCHES || '').split(',').map(x => x.trim()).filter(Boolean).map(x => x.startsWith(SKIP_PREFIX) ? x : SKIP_PREFIX + x);   // e.g. PMZ_PATCHES=Handheld,PluginFixes
 const PATCH_FALLBACK_DIR = process.env.PMZ_PATCHES_DIR || path.join(BETA_DIR, 'patches');   // PocketMZ_*.js that are not in the thin copy's js/plugins
+const SPIKE_MS = parseFloat(proc.env.PMZ_SPIKE_MS) || 0;
+const nowMs = () => Number(proc.hrtime.bigint()) / 1e6;
+let _spk = null;
+if (SPIKE_MS > 0) {
+  const { PerformanceObserver, constants: gcConst } = require('perf_hooks');
+  const gcEvents = [];
+  const pendingSpikes = [];
+  const dtHist = [];
+  let prevEndPerf = 0;
+  let readDepth = 0;
+  const origReadSync = fs.readFileSync;
+  fs.readFileSync = function () {
+    if (readDepth++ > 0) {
+      try { return origReadSync.apply(this, arguments); } finally { readDepth--; }
+    }
+    const t = nowMs();
+    try { return origReadSync.apply(this, arguments); }
+    finally { readDepth--; _spk.fsReadN++; _spk.fsReadMs += nowMs() - t; }
+  };
+  if (typeof global.gc === 'function') {
+    const origGc = global.gc;
+    global.gc = function () {
+      _spk.hitGc = true;
+      const t = nowMs();
+      try { return origGc.apply(this, arguments); }
+      finally { _spk.manualGcMs += nowMs() - t; }
+    };
+  }
+  const gcMinorMask = (gcConst.NODE_PERFORMANCE_GC_MINOR || 1) | (gcConst.NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP || 2);
+  const obs = new PerformanceObserver(list => {
+    for (const e of list.getEntries()) {
+      const start = e.startTime, dur = e.duration, end = start + dur;
+      const kind = e.detail ? e.detail.kind : e.kind;
+      const isMinor = !!(kind & gcMinorMask);
+      gcEvents.push({ start, end, dur, isMinor });
+    }
+    if (gcEvents.length > 256) gcEvents.splice(0, gcEvents.length - 128);
+  });
+  try { obs.observe({ entryTypes: ['gc'] }); } catch (e) {}
+  const matchGc = (rec) => {
+    const winStart = rec.prevEnd || rec.pStart;
+    for (let i = 0; i < gcEvents.length; i++) {
+      const g = gcEvents[i];
+      if (g.end < winStart || g.start > rec.pEnd) continue;
+      const inFrame = Math.max(0, Math.min(rec.pEnd, g.end) - Math.max(rec.pStart, g.start));
+      const inGap = rec.prevEnd ? Math.max(0, Math.min(rec.pStart, g.end) - Math.max(rec.prevEnd, g.start)) : 0;
+      if (inFrame > 0) {
+        if (g.isMinor) rec.scavengeMs += inFrame;
+        else rec.markSweepMs += inFrame;
+      }
+      if (inGap > 0) rec.gapGcMs += inGap;
+    }
+    // prune old GC events older than earliest still-pending frame (or current pEnd)
+    const cut = pendingSpikes.length ? (pendingSpikes[0].prevEnd || pendingSpikes[0].pStart) : rec.pEnd;
+    while (gcEvents.length && gcEvents[0].end < cut - 50) gcEvents.shift();
+  };
+  const emitSpike = (rec) => {
+    if (rec._flushed) return;
+    rec._flushed = true;
+    matchGc(rec);
+    const out = {
+      t: rec.t, scene: rec.scene, mapId: rec.mapId, drew: rec.drew,
+      frameMs: +rec.frameMs.toFixed(2), dtMs: +rec.dtMs.toFixed(2),
+      updN: rec.updN, updMs: +rec.updMs.toFixed(2),
+      renderMs: +rec.renderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
+      nonDrawN: rec.nonDrawN, nonDrawMs: +rec.nonDrawMs.toFixed(2),
+      scavengeMs: +rec.scavengeMs.toFixed(2), markSweepMs: +rec.markSweepMs.toFixed(2),
+      gapGcMs: +rec.gapGcMs.toFixed(2), manualGcMs: +rec.manualGcMs.toFixed(2),
+      decodePngN: rec.decodePngN, decodePngMs: +rec.decodePngMs.toFixed(2),
+      decodeJpegN: rec.decodeJpegN, decodeJpegMs: +rec.decodeJpegMs.toFixed(2),
+      decodeWebpN: rec.decodeWebpN, decodeWebpMs: +rec.decodeWebpMs.toFixed(2),
+      fsReadN: rec.fsReadN, fsReadMs: +rec.fsReadMs.toFixed(2),
+      texImageCvN: rec.texImageCvN, texImageCvMs: +rec.texImageCvMs.toFixed(2),
+      texSubImageCvN: rec.texSubImageCvN, texSubImageCvMs: +rec.texSubImageCvMs.toFixed(2),
+      hitGc: rec.hitGc ? 1 : 0, hitTrim: rec.hitTrim ? 1 : 0,
+    };
+    console.log('SPIKE ' + JSON.stringify(out));
+  };
+  let nonDrawN = 0, nonDrawMs = 0;
+  _spk = {
+    updN: 0, updMs: 0, renderMs: 0,
+    decodePngN: 0, decodePngMs: 0, decodeJpegN: 0, decodeJpegMs: 0, decodeWebpN: 0, decodeWebpMs: 0,
+    fsReadN: 0, fsReadMs: 0, texImageCvN: 0, texImageCvMs: 0, texSubImageCvN: 0, texSubImageCvMs: 0,
+    hitGc: false, manualGcMs: 0, hitTrim: false,
+    pStart: 0, prevEnd: 0, hooksDone: false, dtHist,
+    begin(pStart) {
+      this.updN = 0; this.updMs = 0; this.renderMs = 0;
+      this.decodePngN = 0; this.decodePngMs = 0; this.decodeJpegN = 0; this.decodeJpegMs = 0; this.decodeWebpN = 0; this.decodeWebpMs = 0;
+      this.fsReadN = 0; this.fsReadMs = 0; this.texImageCvN = 0; this.texImageCvMs = 0; this.texSubImageCvN = 0; this.texSubImageCvMs = 0;
+      this.hitGc = false; this.manualGcMs = 0; this.hitTrim = false;
+      this.pStart = pStart;
+    },
+    end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId) {
+      if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
+      const ndN = drew ? nonDrawN : 0;
+      const ndMs = drew ? nonDrawMs : 0;
+      if (drew) { nonDrawN = 0; nonDrawMs = 0; }
+      else { nonDrawN++; nonDrawMs += frameMs; }
+      const isSpike = frameMs >= SPIKE_MS || (drew && dtMs >= SPIKE_MS && dtMs < 5000);
+      if (isSpike) {
+        const rec = {
+          t: +((Date.now() - T0) / 1000).toFixed(2),
+          scene, mapId, drew: drew ? 1 : 0,
+          pStart: this.pStart, pEnd, prevEnd: prevEndPerf,
+          frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, swapMs,
+          nonDrawN: ndN, nonDrawMs: ndMs,
+          scavengeMs: 0, markSweepMs: 0, gapGcMs: 0, manualGcMs: this.manualGcMs,
+          decodePngN: this.decodePngN, decodePngMs: this.decodePngMs,
+          decodeJpegN: this.decodeJpegN, decodeJpegMs: this.decodeJpegMs,
+          decodeWebpN: this.decodeWebpN, decodeWebpMs: this.decodeWebpMs,
+          fsReadN: this.fsReadN, fsReadMs: this.fsReadMs,
+          texImageCvN: this.texImageCvN, texImageCvMs: this.texImageCvMs,
+          texSubImageCvN: this.texSubImageCvN, texSubImageCvMs: this.texSubImageCvMs,
+          hitGc: this.hitGc, hitTrim: this.hitTrim, _flushed: false,
+        };
+        pendingSpikes.push(rec);
+        const tmr = setTimeout(() => {
+          const idx = pendingSpikes.indexOf(rec);
+          if (idx >= 0) pendingSpikes.splice(idx, 1);
+          emitSpike(rec);
+        }, 0);
+        if (tmr.unref) tmr.unref();
+      }
+      prevEndPerf = pEnd;
+    },
+    flushAll() {
+      while (pendingSpikes.length) emitSpike(pendingSpikes.shift());
+      try { obs.disconnect(); } catch (e) {}
+    },
+    reset() {
+      dtHist.length = 0;
+      pendingSpikes.length = 0;
+      gcEvents.length = 0;
+      nonDrawN = 0;
+      nonDrawMs = 0;
+      prevEndPerf = performance.now();
+      return +((Date.now() - T0) / 1000).toFixed(2);
+    },
+    summary() {
+      this.flushAll();
+      if (!dtHist.length) return null;
+      const s = dtHist.slice().sort((a, b) => a - b);
+      const q = p => +s[Math.min(s.length - 1, Math.floor(p * s.length))].toFixed(2);
+      const avg = +(s.reduce((a, b) => a + b, 0) / s.length).toFixed(2);
+      return { thresholdMs: SPIKE_MS, frames: s.length, avgMs: avg, fps: +(1000 / avg).toFixed(2), p50: q(0.5), p95: q(0.95), p99: q(0.99), maxMs: +s[s.length - 1].toFixed(2) };
+    },
+  };
+  globalThis.__pmzSpikeReset = () => _spk.reset();
+  globalThis.__pmzSpikeSummary = () => _spk.summary();
+}
 const vfs = require(path.join(PMZRT_DIR, 'vfs.js')).createVfs({ gameDir: GAME, srcDir: GAMESRC, patchesDir: PATCH_FALLBACK_DIR, keepPatches: KEEP_PATCHES, fsMod: fs });
 const vfsFs = vfs.createFsProxy();
 const MV = vfs.existsSync(path.join(GAME, 'js', 'rpg_core.js'));   // RPG Maker MV (PIXI v4, rpg_*.js) instead of MZ (PIXI v5, rmmz_*.js)
@@ -66,7 +216,6 @@ const USER_GPTK = process.env.PMZ_USER_GPTK || '';  // live user button map in t
 const pmz = require(path.join(PMZRT_DIR, 'pmzrt.node'));
 const webgl = require(path.join(PMZRT_DIR, 'webgl.js'));
 const memguard = require(path.join(PMZRT_DIR, 'memguard.js'));
-const nowMs = () => Number(proc.hrtime.bigint()) / 1e6;
 const TOUCH = process.env.TOUCH !== '0';        // touch every page of fake canvas/image buffers so RSS counts them
 // PMZ_NOQUIT=1 (autotests): pad quit combos, the PocketMZ menu's quit entry and nw.App.quit() are ignored (only a window close / MAXSEC ends the run)
 const NOQUIT = process.env.PMZ_NOQUIT === '1';
@@ -218,6 +367,7 @@ function createMainGL(canvas, attrs, probe) {
   return mainGL;
 }
 // one frame: SDL events, requestAnimationFrame callbacks (engine tick + PIXI render), swap (blocks until vblank)
+let _spkUpdDepth = 0, _spkRenderDepth = 0;
 function frameLoop() {
   const tStart = nowMs();
   if (wa) wa.pump();   // onended of finished audio sources
@@ -232,6 +382,44 @@ function frameLoop() {
   stepVirtualMouse(tStart);
   const fsVid = visibleFullscreenVideo();
   if (rafPending.size || fsVid) {
+    if (_spk) {
+      _spk.begin(performance.now());
+      if (typeof SceneManager !== 'undefined' && SceneManager.updateMain && !SceneManager.updateMain._pmzSpk) {
+        const origUm = SceneManager.updateMain;
+        SceneManager.updateMain = function () {
+          if (_spkUpdDepth++ > 0) {
+            try { return origUm.apply(this, arguments); } finally { _spkUpdDepth--; }
+          }
+          const t = nowMs();
+          try { return origUm.apply(this, arguments); }
+          finally { _spkUpdDepth--; _spk.updN++; _spk.updMs += nowMs() - t; }
+        };
+        SceneManager.updateMain._pmzSpk = true;
+      }
+      if (typeof Graphics !== 'undefined') {
+        const R = MV ? Graphics._renderer : (Graphics.app && Graphics.app.renderer);
+        if (R && typeof R.render === 'function' && !R.render._pmzSpk) {
+          const origRr = R.render;
+          R.render = function () {
+            if (_spkRenderDepth++ > 0) {
+              try { return origRr.apply(this, arguments); } finally { _spkRenderDepth--; }
+            }
+            const t = nowMs();
+            try { return origRr.apply(this, arguments); }
+            finally { _spkRenderDepth--; _spk.renderMs += nowMs() - t; }
+          };
+          R.render._pmzSpk = true;
+        }
+      }
+      if (typeof ImageManager !== 'undefined' && ImageManager.gkdTrimCache && !ImageManager.gkdTrimCache._pmzSpk) {
+        const origTrim = ImageManager.gkdTrimCache;
+        ImageManager.gkdTrimCache = function () {
+          _spk.hitTrim = true;
+          return origTrim.apply(this, arguments);
+        };
+        ImageManager.gkdTrimCache._pmzSpk = true;
+      }
+    }
     if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
     nextTickAt += 1000 / 60;
     if (pp && pp.active) pp.beginFrame();
@@ -254,11 +442,21 @@ function frameLoop() {
       const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
       const fjs = tJs - tStart, fsw = tEnd - tJs;
       frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
+      if (_spk) {
+        const st = probeCurState();
+        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId);
+      }
       if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
       if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
       lastFrameStart = tStart;
-    } else if (PROBE_FILE && tJs - tStart >= 100) {
-      probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
+    } else {
+      if (_spk) {
+        const st = probeCurState();
+        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId);
+      }
+      if (PROBE_FILE && tJs - tStart >= 100) {
+        probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
+      }
     }
     const rem = nextTickAt - tEnd;
     if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
@@ -585,6 +783,30 @@ const prof = {};
 if (proc.env.PMZ_PROF) for (const k of Object.keys(pmz)) if (proc.env.PMZ_PROF === 'all' ? typeof pmz[k] === 'function' && !/^(swap|poll|shutdown|writePng)/.test(k) : /^(cv|texImageCv|font)/.test(k)) {   // PMZ_PROF=1: per-function call count + time of the canvas natives
   const f = pmz[k], st = prof[k] = { n: 0, ms: 0 };
   pmz[k] = function () { const t = nowMs(); try { return f.apply(this, arguments); } finally { st.n++; st.ms += nowMs() - t; } };
+}
+if (_spk) {
+  for (const [fn, nK, mK] of [
+    ['decodePng', 'decodePngN', 'decodePngMs'],
+    ['decodeJpeg', 'decodeJpegN', 'decodeJpegMs'],
+    ['decodeWebp', 'decodeWebpN', 'decodeWebpMs'],
+  ]) {
+    if (typeof pmz[fn] === 'function') {
+      const orig = pmz[fn];
+      pmz[fn] = function () { const t = nowMs(); try { return orig.apply(this, arguments); } finally { _spk[nK]++; _spk[mK] += nowMs() - t; } };
+    }
+  }
+  if (typeof pmz.texImageCv === 'function') {
+    const origTex = pmz.texImageCv;
+    pmz.texImageCv = function () {
+      const isSub = !!arguments[8];
+      const t = nowMs();
+      try { return origTex.apply(this, arguments); }
+      finally {
+        if (isSub) { _spk.texSubImageCvN++; _spk.texSubImageCvMs += nowMs() - t; }
+        else { _spk.texImageCvN++; _spk.texImageCvMs += nowMs() - t; }
+      }
+    };
+  }
 }
 const c2d = require(path.join(PMZRT_DIR, 'canvas2d.js')).create({
   pmz, FakeElement, resolvePath: u => vfs.resolvePath(resolvePath(u)), makeBlob: (parts, type) => new FakeBlob(parts, { type }), pid: proc.pid, warn: warnOnce,
@@ -1919,6 +2141,7 @@ function finish(code) {
   if (finish.done) return; finish.done = true;
   try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
   try { if (globalThis.Worker && globalThis.Worker.terminateAll) globalThis.Worker.terminateAll(); } catch (_) {}
+  if (_spk) { const ss = _spk.summary(); if (ss) console.log('SPIKE_SUMMARY ' + JSON.stringify(ss)); }
   if (PLAY) { console.log('play mode ended, code ' + code + ', input ' + JSON.stringify(inputStats) + ', otherErrors ' + otherErrors.length + (otherErrors.length ? '\n  ' + otherErrors.slice(0, 5).map(x => String(x).split('\n').slice(0, 2).join(' | ').slice(0, 300)).join('\n  ') : '')); try { pmz.shutdown(); } catch (e) {} proc.exit(code); }
   const f = (v, d) => (typeof v === 'number' ? v.toFixed(d === undefined ? 1 : d) : String(v));
   let out = 'pmzrun result (MB unless noted) - plain Node ' + proc.version + ', real PIXI ' + (typeof PIXI !== 'undefined' ? PIXI.VERSION : '?') + ' on pmzrt WebGL1 (' + (glInfo && glInfo.glRenderer) + ', ' + (glInfo && glInfo.glVersion) + ')\n';

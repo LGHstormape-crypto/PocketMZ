@@ -220,6 +220,30 @@ if (proc.env.PMZ_PROF) for (const k of Object.keys(pmz)) if (proc.env.PMZ_PROF =
   const f = pmz[k], st = prof[k] = { n: 0, ms: 0 };
   pmz[k] = function () { const t = nowMs(); try { return f.apply(this, arguments); } finally { st.n++; st.ms += nowMs() - t; } };
 }
+if (_spk) {
+  for (const [fn, nK, mK] of [
+    ['decodePng', 'decodePngN', 'decodePngMs'],
+    ['decodeJpeg', 'decodeJpegN', 'decodeJpegMs'],
+    ['decodeWebp', 'decodeWebpN', 'decodeWebpMs'],
+  ]) {
+    if (typeof pmz[fn] === 'function') {
+      const orig = pmz[fn];
+      pmz[fn] = function () { const t = nowMs(); try { return orig.apply(this, arguments); } finally { _spk[nK]++; _spk[mK] += nowMs() - t; } };
+    }
+  }
+  if (typeof pmz.texImageCv === 'function') {
+    const origTex = pmz.texImageCv;
+    pmz.texImageCv = function () {
+      const isSub = !!arguments[8];
+      const t = nowMs();
+      try { return origTex.apply(this, arguments); }
+      finally {
+        if (isSub) { _spk.texSubImageCvN++; _spk.texSubImageCvMs += nowMs() - t; }
+        else { _spk.texImageCvN++; _spk.texImageCvMs += nowMs() - t; }
+      }
+    };
+  }
+}
 const c2d = require(path.join(PMZRT_DIR, 'canvas2d.js')).create({
   pmz, FakeElement, resolvePath: u => vfs.resolvePath(resolvePath(u)), makeBlob: (parts, type) => new FakeBlob(parts, { type }), pid: proc.pid, warn: warnOnce,
   csCacheMaxBytes: proc.env.PMZ_CS_CACHE_MB !== undefined && proc.env.PMZ_CS_CACHE_MB !== '' ? parseFloat(proc.env.PMZ_CS_CACHE_MB) * 1024 * 1024 : 20 * 1024 * 1024,

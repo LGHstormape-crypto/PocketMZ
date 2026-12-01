@@ -968,7 +968,7 @@ function testNoJsonExSavePollutionAndLegacyCleanup() {
   assert.ok(!JSON.stringify(ctx.$gameMap).includes('_pmz'));
   assert.ok(!JSON.stringify(ctx.$gameSelfSwitches).includes('_pmz'));
 
-  // Simulate loading a legacy save where Set/Map became plain {}
+  // Simulate loading a legacy save where Set/Map became plain {} and events had _gkdFan
   const legacyMap = new Game_Map();
   legacyMap.setupEvents();
   legacyMap._pmzDepOk = true;
@@ -976,6 +976,8 @@ function testNoJsonExSavePollutionAndLegacyCleanup() {
   legacyMap._pmzDepVr = {};
   legacyMap._pmzEventsCache = [];
   legacyMap._pmzEvVer = 1;
+  legacyMap._events[1]._gkdFan = { dist: 5 };
+  legacyMap._events[1]._pmzTmp = 1;
   const legacySs = new Game_SelfSwitches();
   legacySs._pmzSsTree = {};
   const legacyContents = {
@@ -983,22 +985,116 @@ function testNoJsonExSavePollutionAndLegacyCleanup() {
     selfSwitches: legacySs,
     party: { _pmzPassive: {} },
     actors: { _data: [null, { _pmzPassive: {} }] },
+    system: { _pmzSysTmp: 1 },
   };
-  ctx.$gameMap = legacyMap;
-  ctx.$gameSelfSwitches = legacySs;
   DataManager.extractSaveContents(legacyContents);
 
   assert.strictEqual('_pmzDepSw' in legacyMap, false);
   assert.strictEqual('_pmzEventsCache' in legacyMap, false);
+  assert.strictEqual('_gkdFan' in legacyMap._events[1], false);
+  assert.strictEqual('_pmzTmp' in legacyMap._events[1], false);
   assert.strictEqual('_pmzSsTree' in legacySs, false);
   assert.strictEqual('_pmzPassive' in legacyContents.party, false);
   assert.strictEqual('_pmzPassive' in legacyContents.actors._data[1], false);
+  assert.strictEqual('_pmzSysTmp' in legacyContents.system, false);
 
   // Must not throw after legacy save load
   ctx.$gameSwitches.setValue(5, false);
   ctx.$gameVariables.setValue(3, 20);
   assert.strictEqual(ctx.$gameSelfSwitches.value([1, 1, 'A']), false);
   assert.deepStrictEqual(ctx.$gameMap.events().length, 1);
+
+  // Also verify cleanup still runs when POCKETMZ_COMPAT_MODE=1 / POCKETMZ_EVENT_DEP_INDEX=off
+  const compatDataMgr = { extractSaveContents(c) { compatCtx.$gameMap = c.map; compatCtx.$gameSelfSwitches = c.selfSwitches; } };
+  const compatCtx = {
+    window: null,
+    process: { env: { POCKETMZ_COMPAT_MODE: '1', POCKETMZ_EVENT_DEP_INDEX: 'off' } },
+    Game_Map, Game_Switches, Game_Variables, Game_SelfSwitches, Game_Event, Game_CommonEvent,
+    DataManager: compatDataMgr,
+    $gameMap: null, $gameSelfSwitches: null, $gameParty: null, $gameActors: null,
+  };
+  compatCtx.window = compatCtx;
+  vm.runInNewContext(fs.readFileSync(path.join(REPO, 'patches/src/common/event-dep-index.js'), 'utf8'), compatCtx);
+  const cm = new Game_Map();
+  cm.setupEvents();
+  cm._pmzDepSw = {};
+  cm._events[1]._gkdFan = { dist: 3 };
+  const css = new Game_SelfSwitches();
+  css._pmzSsTree = {};
+  compatDataMgr.extractSaveContents({ map: cm, selfSwitches: css });
+  assert.strictEqual('_pmzDepSw' in cm, false);
+  assert.strictEqual('_gkdFan' in cm._events[1], false);
+  assert.strictEqual('_pmzSsTree' in css, false);
+}
+
+function testSpikeCapturer() {
+  const cfgCode = fs.readFileSync(path.join(REPO, 'beta/src/00-config-mem.js'), 'utf8');
+  const sliceEnd = cfgCode.indexOf('const vfs = require(');
+  assert.ok(sliceEnd > 0);
+  const head = cfgCode.slice(0, sliceEnd);
+
+  // 1. Default PMZ_SPIKE_MS=0: zero overhead, fs.readFileSync and global.gc untouched
+  const origRead0 = () => Buffer.alloc(0);
+  const origGc0 = () => {};
+  const fs0 = { readFileSync: origRead0, existsSync: () => false };
+  const ctx0 = {
+    __dirname: REPO,
+    process: { env: {}, hrtime: process.hrtime },
+    require: (m) => (m === 'fs' ? fs0 : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? require('perf_hooks') : {}),
+    global: { gc: origGc0 },
+    console, Date, performance, setTimeout,
+  };
+  ctx0.proc = ctx0.process;
+  vm.runInNewContext(head + '\nthis.__spk = _spk;', ctx0);
+  assert.strictEqual(ctx0.__spk, null);
+  assert.strictEqual(fs0.readFileSync, origRead0);
+  assert.strictEqual(ctx0.global.gc, origGc0);
+
+  // 2. Active PMZ_SPIKE_MS=20: tracks fsRead, gc, stages, and emits single JSON on spike only
+  const logs = [];
+  const fs1 = { readFileSync: () => 'ok', existsSync: () => false };
+  const origGc1 = () => {};
+  const ctx1 = {
+    __dirname: REPO,
+    process: { env: { PMZ_SPIKE_MS: '20' }, hrtime: process.hrtime },
+    require: (m) => (m === 'fs' ? fs1 : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? require('perf_hooks') : {}),
+    global: { gc: origGc1 },
+    console: { log: (s) => logs.push(String(s)) },
+    Date, performance, setTimeout,
+  };
+  ctx1.proc = ctx1.process;
+  vm.runInNewContext(head + '\nvar T0 = Date.now();\nthis.__spk = _spk;', ctx1);
+  assert.ok(ctx1.__spk);
+  assert.notStrictEqual(fs1.readFileSync, origRead0);
+
+  // Fast frame (< 20ms): no SPIKE emitted
+  ctx1.__spk.begin(100);
+  ctx1.__spk.end(110, true, 10, 16.6, 1.0, 'Scene_Map', 1);
+  // Slow frame (>= 20ms): triggers SPIKE with readFileSync + gc + stage counts
+  ctx1.__spk.begin(200);
+  fs1.readFileSync('/tmp/a');
+  ctx1.global.gc();
+  ctx1.__spk.updN = 2; ctx1.__spk.updMs = 12.5; ctx1.__spk.renderMs = 8.4; ctx1.__spk.hitTrim = true;
+  ctx1.__spk.texImageCvN = 1; ctx1.__spk.texSubImageCvN = 2;
+  ctx1.__spk.decodePngN = 1; ctx1.__spk.decodeJpegN = 0; ctx1.__spk.decodeWebpN = 0;
+  ctx1.__spk.end(230, true, 30, 32, 2.5, 'Scene_Map', 10);
+  const sum = ctx1.__spk.summary();
+
+  const spikeLines = logs.filter((l) => l.startsWith('SPIKE '));
+  assert.strictEqual(spikeLines.length, 1);
+  const rec = JSON.parse(spikeLines[0].slice(6));
+  assert.strictEqual(rec.scene, 'Scene_Map');
+  assert.strictEqual(rec.mapId, 10);
+  assert.strictEqual(rec.updN, 2);
+  assert.strictEqual(rec.fsReadN, 1);
+  assert.strictEqual(rec.hitGc, 1);
+  assert.strictEqual(rec.hitTrim, 1);
+  assert.strictEqual(rec.texImageCvN, 1);
+  assert.strictEqual(rec.texSubImageCvN, 2);
+  assert.strictEqual(rec.decodePngN, 1);
+  assert.ok('scavengeMs' in rec && 'markSweepMs' in rec && 'swapMs' in rec && 'renderMs' in rec);
+  assert.strictEqual(sum.frames, 2);
+  assert.strictEqual(sum.thresholdMs, 20);
 }
 
 testGenericIme();
@@ -1017,4 +1113,5 @@ testMogPartyHudFix();
 testAdvancedBloomAndAlphaFilterSkip();
 testSingleTickDecisionNoDrift();
 testNoJsonExSavePollutionAndLegacyCleanup();
+testSpikeCapturer();
 console.log('[test-p2-p22-p23] OK');

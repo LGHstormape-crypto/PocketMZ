@@ -37,6 +37,7 @@ function createMainGL(canvas, attrs, probe) {
   return mainGL;
 }
 // one frame: SDL events, requestAnimationFrame callbacks (engine tick + PIXI render), swap (blocks until vblank)
+let _spkUpdDepth = 0, _spkRenderDepth = 0;
 function frameLoop() {
   const tStart = nowMs();
   if (wa) wa.pump();   // onended of finished audio sources
@@ -51,6 +52,44 @@ function frameLoop() {
   stepVirtualMouse(tStart);
   const fsVid = visibleFullscreenVideo();
   if (rafPending.size || fsVid) {
+    if (_spk) {
+      _spk.begin(performance.now());
+      if (typeof SceneManager !== 'undefined' && SceneManager.updateMain && !SceneManager.updateMain._pmzSpk) {
+        const origUm = SceneManager.updateMain;
+        SceneManager.updateMain = function () {
+          if (_spkUpdDepth++ > 0) {
+            try { return origUm.apply(this, arguments); } finally { _spkUpdDepth--; }
+          }
+          const t = nowMs();
+          try { return origUm.apply(this, arguments); }
+          finally { _spkUpdDepth--; _spk.updN++; _spk.updMs += nowMs() - t; }
+        };
+        SceneManager.updateMain._pmzSpk = true;
+      }
+      if (typeof Graphics !== 'undefined') {
+        const R = MV ? Graphics._renderer : (Graphics.app && Graphics.app.renderer);
+        if (R && typeof R.render === 'function' && !R.render._pmzSpk) {
+          const origRr = R.render;
+          R.render = function () {
+            if (_spkRenderDepth++ > 0) {
+              try { return origRr.apply(this, arguments); } finally { _spkRenderDepth--; }
+            }
+            const t = nowMs();
+            try { return origRr.apply(this, arguments); }
+            finally { _spkRenderDepth--; _spk.renderMs += nowMs() - t; }
+          };
+          R.render._pmzSpk = true;
+        }
+      }
+      if (typeof ImageManager !== 'undefined' && ImageManager.gkdTrimCache && !ImageManager.gkdTrimCache._pmzSpk) {
+        const origTrim = ImageManager.gkdTrimCache;
+        ImageManager.gkdTrimCache = function () {
+          _spk.hitTrim = true;
+          return origTrim.apply(this, arguments);
+        };
+        ImageManager.gkdTrimCache._pmzSpk = true;
+      }
+    }
     if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
     nextTickAt += 1000 / 60;
     if (pp && pp.active) pp.beginFrame();
@@ -73,11 +112,21 @@ function frameLoop() {
       const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
       const fjs = tJs - tStart, fsw = tEnd - tJs;
       frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
+      if (_spk) {
+        const st = probeCurState();
+        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId);
+      }
       if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
       if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
       lastFrameStart = tStart;
-    } else if (PROBE_FILE && tJs - tStart >= 100) {
-      probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
+    } else {
+      if (_spk) {
+        const st = probeCurState();
+        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId);
+      }
+      if (PROBE_FILE && tJs - tStart >= 100) {
+        probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
+      }
     }
     const rem = nextTickAt - tEnd;
     if (rem > 1.5) setTimeout(frameLoop, Math.round(rem));
