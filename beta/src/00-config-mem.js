@@ -36,13 +36,25 @@ if (SPIKE_MS > 0) {
     try { return origReadSync.apply(this, arguments); }
     finally { readDepth--; _spk.fsReadN++; _spk.fsReadMs += nowMs() - t; }
   };
+  const gapManualWins = [];
+  let inFrame = false, gapManualHit = false, gapManualMs = 0;
   if (typeof global.gc === 'function') {
     const origGc = global.gc;
     global.gc = function () {
-      _spk.hitGc = true;
-      const t = nowMs();
+      const t = nowMs(), ps = performance.now();
       try { return origGc.apply(this, arguments); }
-      finally { _spk.manualGcMs += nowMs() - t; }
+      finally {
+        const dur = nowMs() - t, pe = performance.now();
+        if (inFrame) {
+          _spk.hitGc = true;
+          _spk.manualGcMs += dur;
+        } else {
+          gapManualHit = true;
+          gapManualMs += dur;
+          gapManualWins.push({ start: ps - 1, end: pe + 1 });
+          if (gapManualWins.length > 64) gapManualWins.splice(0, gapManualWins.length - 32);
+        }
+      }
     };
   }
   const gcMinorMask = (gcConst.NODE_PERFORMANCE_GC_MINOR || 1) | (gcConst.NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP || 2);
@@ -61,17 +73,26 @@ if (SPIKE_MS > 0) {
     for (let i = 0; i < gcEvents.length; i++) {
       const g = gcEvents[i];
       if (g.end < winStart || g.start > rec.pEnd) continue;
-      const inFrame = Math.max(0, Math.min(rec.pEnd, g.end) - Math.max(rec.pStart, g.start));
-      const inGap = rec.prevEnd ? Math.max(0, Math.min(rec.pStart, g.end) - Math.max(rec.prevEnd, g.start)) : 0;
-      if (inFrame > 0) {
-        if (g.isMinor) rec.scavengeMs += inFrame;
-        else rec.markSweepMs += inFrame;
+      const inFrameOv = Math.max(0, Math.min(rec.pEnd, g.end) - Math.max(rec.pStart, g.start));
+      let inGapOv = rec.prevEnd ? Math.max(0, Math.min(rec.pStart, g.end) - Math.max(rec.prevEnd, g.start)) : 0;
+      if (inGapOv > 0 && gapManualWins.length) {
+        const gs = Math.max(rec.prevEnd, g.start), ge = Math.min(rec.pStart, g.end);
+        for (let j = 0; j < gapManualWins.length; j++) {
+          const w = gapManualWins[j];
+          const ov = Math.max(0, Math.min(ge, w.end) - Math.max(gs, w.start));
+          if (ov > 0) inGapOv = Math.max(0, inGapOv - ov);
+        }
       }
-      if (inGap > 0) rec.gapGcMs += inGap;
+      if (inFrameOv > 0) {
+        if (g.isMinor) rec.scavengeMs += inFrameOv;
+        else rec.markSweepMs += inFrameOv;
+      }
+      if (inGapOv > 0) rec.gapGcMs += inGapOv;
     }
     // prune old GC events older than earliest still-pending frame (or current pEnd)
     const cut = pendingSpikes.length ? (pendingSpikes[0].prevEnd || pendingSpikes[0].pStart) : rec.pEnd;
     while (gcEvents.length && gcEvents[0].end < cut - 50) gcEvents.shift();
+    while (gapManualWins.length && gapManualWins[0].end < cut - 50) gapManualWins.shift();
   };
   const emitSpike = (rec) => {
     if (rec._flushed) return;
@@ -83,7 +104,7 @@ if (SPIKE_MS > 0) {
       drew: rec.drew,
       frameMs: +rec.frameMs.toFixed(2), dtMs: +rec.dtMs.toFixed(2),
       updN: rec.updN, updMs: +rec.updMs.toFixed(2),
-      renderMs: +rec.renderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
+      renderMs: +rec.renderMs.toFixed(2), ovRenderMs: +rec.ovRenderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
       nonDrawN: rec.nonDrawN, nonDrawMs: +rec.nonDrawMs.toFixed(2),
       scavengeMs: +rec.scavengeMs.toFixed(2), markSweepMs: +rec.markSweepMs.toFixed(2),
       gapGcMs: +rec.gapGcMs.toFixed(2), manualGcMs: +rec.manualGcMs.toFixed(2),
@@ -97,45 +118,57 @@ if (SPIKE_MS > 0) {
     };
     console.log('SPIKE ' + JSON.stringify(out));
   };
-  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false;
+  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false, prevDrawCh = false, prevDrawLd = false, ndHitGc = false, ndManualGcMs = 0;
   _spk = {
-    updN: 0, updMs: 0, renderMs: 0,
+    updN: 0, updMs: 0, renderMs: 0, ovRenderMs: 0,
     decodePngN: 0, decodePngMs: 0, decodeJpegN: 0, decodeJpegMs: 0, decodeWebpN: 0, decodeWebpMs: 0,
     fsReadN: 0, fsReadMs: 0, texImageCvN: 0, texImageCvMs: 0, texSubImageCvN: 0, texSubImageCvMs: 0,
     hitGc: false, manualGcMs: 0, hitTrim: false,
     pStart: 0, prevEnd: 0, hooksDone: false, dtHist,
     begin(pStart) {
-      this.updN = 0; this.updMs = 0; this.renderMs = 0;
+      inFrame = true;
+      this.updN = 0; this.updMs = 0; this.renderMs = 0; this.ovRenderMs = 0;
       this.decodePngN = 0; this.decodePngMs = 0; this.decodeJpegN = 0; this.decodeJpegMs = 0; this.decodeWebpN = 0; this.decodeWebpMs = 0;
       this.fsReadN = 0; this.fsReadMs = 0; this.texImageCvN = 0; this.texImageCvMs = 0; this.texSubImageCvN = 0; this.texSubImageCvMs = 0;
-      this.hitGc = false; this.manualGcMs = 0; this.hitTrim = false;
+      this.hitGc = gapManualHit; this.manualGcMs = gapManualMs; this.hitTrim = false;
+      gapManualHit = false; gapManualMs = 0;
       this.pStart = pStart;
     },
     end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId, changing, loading) {
+      inFrame = false;
       if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
       const curCh = !!changing, curLd = !!loading;
-      const effCh = drew ? (ndChanging || curCh) : curCh;
-      const effLd = drew ? (ndLoading || curLd) : curLd;
+      const effCh = drew ? (prevDrawCh || ndChanging || curCh) : curCh;
+      const effLd = drew ? (prevDrawLd || ndLoading || curLd) : curLd;
+      const effHitGc = drew ? (ndHitGc || this.hitGc) : this.hitGc;
+      const effManualGcMs = drew ? (ndManualGcMs + this.manualGcMs) : this.manualGcMs;
       const ndN = drew ? nonDrawN : 0;
       const ndMs = drew ? nonDrawMs : 0;
-      if (drew) { nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false; }
-      else { nonDrawN++; nonDrawMs += frameMs; if (curCh) ndChanging = true; if (curLd) ndLoading = true; }
+      if (drew) {
+        nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false;
+        prevDrawCh = curCh; prevDrawLd = curLd;
+        ndHitGc = false; ndManualGcMs = 0;
+      } else {
+        nonDrawN++; nonDrawMs += frameMs;
+        if (curCh) ndChanging = true; if (curLd) ndLoading = true;
+        if (this.hitGc) ndHitGc = true; ndManualGcMs += this.manualGcMs;
+      }
       const isSpike = frameMs >= SPIKE_MS || (drew && dtMs >= SPIKE_MS && dtMs < 5000);
       if (isSpike) {
         const rec = {
           t: +((Date.now() - T0) / 1000).toFixed(2),
           scene, mapId, changing: effCh, loading: effLd, drew: drew ? 1 : 0,
           pStart: this.pStart, pEnd, prevEnd: prevEndPerf,
-          frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, swapMs,
+          frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, ovRenderMs: this.ovRenderMs, swapMs,
           nonDrawN: ndN, nonDrawMs: ndMs,
-          scavengeMs: 0, markSweepMs: 0, gapGcMs: 0, manualGcMs: this.manualGcMs,
+          scavengeMs: 0, markSweepMs: 0, gapGcMs: 0, manualGcMs: effManualGcMs,
           decodePngN: this.decodePngN, decodePngMs: this.decodePngMs,
           decodeJpegN: this.decodeJpegN, decodeJpegMs: this.decodeJpegMs,
           decodeWebpN: this.decodeWebpN, decodeWebpMs: this.decodeWebpMs,
           fsReadN: this.fsReadN, fsReadMs: this.fsReadMs,
           texImageCvN: this.texImageCvN, texImageCvMs: this.texImageCvMs,
           texSubImageCvN: this.texSubImageCvN, texSubImageCvMs: this.texSubImageCvMs,
-          hitGc: this.hitGc, hitTrim: this.hitTrim, _flushed: false,
+          hitGc: effHitGc, hitTrim: this.hitTrim, _flushed: false,
         };
         pendingSpikes.push(rec);
         const tmr = setTimeout(() => {
@@ -155,10 +188,18 @@ if (SPIKE_MS > 0) {
       dtHist.length = 0;
       pendingSpikes.length = 0;
       gcEvents.length = 0;
+      gapManualWins.length = 0;
+      inFrame = false;
+      gapManualHit = false;
+      gapManualMs = 0;
       nonDrawN = 0;
       nonDrawMs = 0;
       ndChanging = false;
       ndLoading = false;
+      prevDrawCh = false;
+      prevDrawLd = false;
+      ndHitGc = false;
+      ndManualGcMs = 0;
       prevEndPerf = performance.now();
       return +((Date.now() - T0) / 1000).toFixed(2);
     },

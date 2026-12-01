@@ -237,6 +237,49 @@ for (const k of ['Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent', 'Tou
 // There is no DOM/CSS here: overlay.js draws what the menu builds (panel, fps box, toast, hint) onto a 640x480 canvas, which is rendered with PIXI on
 // top of the game after Graphics.render (window space -> game space: the game canvas is letterboxed into the window by webgl.js).
 let ov = null, ovTex = null, ovCont = null, ovSprite = null, ovTexDirty = false;
+let ovLastInterSig = '', ovLastFpsSig = '', ovWasVis = false;
+function ovText(el) {
+  let t = el.textContent || '';
+  if (!t && el.children) for (const c of el.children) t += ovText(c);
+  return String(t);
+}
+function ovScanSig(doc, getCursor) {
+  const cur = getCursor ? getCursor() : null;
+  let inter = '', fps = '', hasAny = !!cur;
+  const kids = (doc && doc.body && doc.body.children) || [];
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.hidden) continue;
+    const st = el.style || {}, css = String(st.cssText || '');
+    const disp = st.display || (/display\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const vis = st.visibility || (/visibility\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const op = st.opacity !== undefined && st.opacity !== '' ? st.opacity : ((/opacity\s*:\s*([^;]+)/i.exec(css) || [])[1] || '');
+    if (disp.trim() === 'none' || vis.trim() === 'hidden' || op.trim() === '0') continue;
+    if (el.id === 'pmzMenu') {
+      hasAny = true;
+      inter += '#M' + JSON.stringify((function dump(e) { return [e.className, ovText(e), (e.children || []).map(dump)]; })(el));
+      continue;
+    }
+    if (el.tagName !== 'DIV' && el.tagName !== 'SPAN' && el.tagName !== 'IMG' && el.tagName !== 'BUTTON') continue;
+    const pos = st.position || (/position\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    if (!/^(fixed|absolute)$/i.test(pos.trim())) continue;
+    hasAny = true;
+    const txt = ovText(el);
+    const left = st.left || (/left\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const top = st.top || (/top\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const isFps = el.tagName === 'DIV' &&
+      (el.id === 'pmzFps' || (left.trim() === '4px' && top.trim() === '4px')) &&
+      /^\d+\s+fps(?:\s+[×x][\d.]+)?$/i.test(txt.trim());
+    if (isFps) {
+      inter += '#FPS:' + css + '|' + left + '|' + top;
+      fps += '#' + txt;
+    } else {
+      inter += '#F:' + el.tagName + '|' + txt + '|' + css + '|' + (el.src || '') + '|' + (el.complete ? 1 : 0);
+    }
+  }
+  if (cur) inter += '@' + cur.x + ',' + cur.y + ',' + (cur.down ? 1 : 0);
+  return { inter, fps, hasAny };
+}
 function overlayFrame(gameDrew, now) {
   if (typeof PIXI === 'undefined' || typeof Graphics === 'undefined') return false;
   if (MV ? !(Graphics._renderer && Graphics._renderer.gl) : !(Graphics.app && Graphics.app.renderer)) return false;   // MV: PIXI v4 Graphics._renderer (WebGLRenderer)
@@ -257,20 +300,34 @@ function overlayFrame(gameDrew, now) {
     const R0 = MV ? Graphics._renderer : Graphics.app.renderer, last0 = R0._lastObjectRendered; ovSprite.alpha = 0; ovTex.baseTexture.update();
     (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R0, ovCont, undefined, false); R0._lastObjectRendered = last0; ovSprite.alpha = 1;
   }
-  const st = ov.update();
+  const forceRedraw = !gameDrew && !!globalThis.PMZ_FORCE_REDRAW;
+  if (forceRedraw) globalThis.PMZ_FORCE_REDRAW = false;
+  const sig = ovScanSig(doc, getCursor);
+  const fpsOnlyDeferred = !gameDrew && !forceRedraw && ovWasVis && sig.hasAny && sig.fps !== ovLastFpsSig && sig.inter === ovLastInterSig;
+  if (fpsOnlyDeferred) return false;
+  const st = ov.update({ deferFps: !gameDrew && !forceRedraw });
   if (st === 'draw') ovTexDirty = true;
+  if (!gameDrew && !forceRedraw && st === 'draw' && ov.fpsOnlyChange) return false;
+  ovLastInterSig = sig.inter;
+  ovLastFpsSig = sig.fps;
+  ovWasVis = sig.hasAny;
+  const renderOv = (protoRender, R, obj, rt, clear) => {
+    const t = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
+    try { protoRender.call(R, obj, rt, clear); }
+    finally { if (t) _spk.ovRenderMs += nowMs() - t; }
+  };
   if (!gameDrew) {
-    const forceRedraw = !!globalThis.PMZ_FORCE_REDRAW;
-    if (forceRedraw) globalThis.PMZ_FORCE_REDRAW = false;
-    // Redraw + swap while idle/paused when DOM overlay changed (menu/toast/fps), forced by async resmooth, or cursor moved while idle >120ms.
+    // Redraw + swap while idle/paused when interactive DOM overlay changed (menu/toast/cursor), forced by async resmooth, or cursor moved while idle >120ms.
+    // Pure FPS counter refreshes are deferred to the next gameDrew frame (avoiding full-scene protoRender + overlay redraw).
     if (!forceRedraw && st !== 'draw' && st !== 'hide') return false;
+    if (!forceRedraw && st === 'draw' && ov.fpsOnlyChange) return false;
     if (!forceRedraw && !ov.domChanged && (now - lastGameDrewAt) <= 120) return false;
     const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
     const curScene = typeof SceneManager !== 'undefined' && SceneManager._scene;
     const canRedrawLast = last && (!curScene || last === curScene);
     const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
     if (canRedrawLast) {
-      try { protoRender.call(R, last); }
+      try { renderOv(protoRender, R, last); }
       catch (e) {
         if (MV && R.currentRenderer && R.currentRenderer.sprites) R.currentRenderer.currentIndex = 0;
         log('overlay backdrop redraw skipped: ' + (e && e.message));
@@ -284,7 +341,7 @@ function overlayFrame(gameDrew, now) {
       if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
       const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
       ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
-      protoRender.call(R, ovCont, undefined, false);
+      renderOv(protoRender, R, ovCont, undefined, false);
       R._lastObjectRendered = canRedrawLast ? last : null;
       overlayFrame.n = (overlayFrame.n || 0) + 1;
     }
@@ -295,7 +352,8 @@ function overlayFrame(gameDrew, now) {
   const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
   ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
   const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
-  (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame
+  const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
+  renderOv(protoRender, R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame
   R._lastObjectRendered = last;   // the prototype's render: patches that count/wrap instance.render do not see it
   overlayFrame.n = (overlayFrame.n || 0) + 1;
   return false;

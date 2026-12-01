@@ -259,8 +259,12 @@ function create(opts) {
     ctx.restore();
   }
 
-  const api = { canvas, update, W, H, domChanged: false, hitTargets: [] };
-  function update() {
+  const api = { canvas, update, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
+  let lastInterDomSig = '', lastCurSig = '';
+  const isFpsElem = (el, css, txt) => !!(el && el.tagName === 'DIV' &&
+    (el.id === 'pmzFps' || (css.left === '4px' && css.top === '4px')) &&
+    /^\d+\s+fps(?:\s+[×x][\d.]+)?$/i.test(txt.trim()));
+  function update(opts) {
     const nonMenu = [];
     let menuEl = null;
     let ord = 0;
@@ -279,8 +283,9 @@ function create(opts) {
     if (!nonMenu.length && !menuEl && !cur) {
       const was = visible;
       api.domChanged = !!lastDomSig;
+      api.fpsOnlyChange = false;
       api.hitTargets = [];
-      visible = false; lastSig = null; lastDomSig = '';
+      visible = false; lastSig = null; lastDomSig = ''; lastInterDomSig = ''; lastCurSig = '';
       return was ? 'hide' : null;
     }
     if (nonMenu.length > 1) nonMenu.sort((a, b) => (a.z - b.z) || (a.ord - b.ord));
@@ -289,22 +294,35 @@ function create(opts) {
 
     const vp = getViewport ? getViewport() : { x0: 0, y0: 0, w: W, h: H };
     let domSig = vp.x0 + ',' + vp.y0 + ',' + vp.w + ',' + vp.h + '|';
+    let interDomSig = domSig;
     for (let i = 0; i < live.length; i++) {
       const l = live[i];
-      if (i > 0) domSig += '#';
+      if (i > 0) { domSig += '#'; interDomSig += '#'; }
       if (l.menu) {
-        domSig += 'M' + JSON.stringify((function dump(e) { return [e.className, text(e), (e.children || []).map(dump)]; })(l.el));
+        const s = 'M' + JSON.stringify((function dump(e) { return [e.className, text(e), (e.children || []).map(dump)]; })(l.el));
+        domSig += s;
+        interDomSig += s;
       } else {
-        domSig += 'F' + l.el.tagName + '|' + text(l.el) + '|' + l.cssSig + '|' + (l.el.src || '') + '|' + (l.el.complete ? 1 : 0);
+        const txt = text(l.el);
+        domSig += 'F' + l.el.tagName + '|' + txt + '|' + l.cssSig + '|' + (l.el.src || '') + '|' + (l.el.complete ? 1 : 0);
+        if (isFpsElem(l.el, l.css, txt)) {
+          interDomSig += 'FPS|' + l.cssSig;
+        } else {
+          interDomSig += 'F' + l.el.tagName + '|' + txt + '|' + l.cssSig + '|' + (l.el.src || '') + '|' + (l.el.complete ? 1 : 0);
+        }
       }
     }
     const curSig = cur ? (cur.x + ',' + cur.y + ',' + (cur.down ? 1 : 0)) : '';
     const sig = domSig + '@@' + curSig;
     api.domChanged = domSig !== lastDomSig;
+    api.fpsOnlyChange = visible && api.domChanged && interDomSig === lastInterDomSig && curSig === lastCurSig;
     visible = true;
     if (sig === lastSig) return 'same';
+    if (opts && opts.deferFps && api.fpsOnlyChange) return 'defer';
     lastSig = sig;
     lastDomSig = domSig;
+    lastInterDomSig = interDomSig;
+    lastCurSig = curSig;
     ctx.clearRect(0, 0, W, H);
     const hits = [];
     for (const l of live) {

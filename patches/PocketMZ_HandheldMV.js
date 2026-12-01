@@ -853,19 +853,31 @@
             try { window.gc(); } catch (e) { /* gc not available after all */ }
             window.PMZ_GC_COUNT = (window.PMZ_GC_COUNT || 0) + 1;
         };
+        const fsGc = window.require ? (() => { try { return require("fs"); } catch (e) { return null; } })() : null;
+        const readAvailKB = () => {
+            if (!fsGc) return Infinity;
+            try {
+                const m = /MemAvailable:\s+(\d+)/.exec(fsGc.readFileSync("/proc/meminfo", "utf8"));
+                return m ? +m[1] : Infinity;
+            } catch (e) { return Infinity; }
+        };
+        const shouldGcAfterScene = () => {
+            if (readAvailKB() < 350 * 1024) return true;
+            try {
+                const mu = window.process && typeof process.memoryUsage === "function" ? process.memoryUsage() : null;
+                if (mu && mu.heapUsed > 140 * 1048576) return true;
+            } catch (e) {}
+            return false;
+        };
         const _changeSceneGc = SceneManager.changeScene;
         SceneManager.changeScene = function() {
             const old = this._scene;
             const r = _changeSceneGc.apply(this, arguments);
-            if (this._scene && this._scene !== old) setTimeout(() => gcNow(8000), 500);
+            if (this._scene && this._scene !== old) setTimeout(() => { if (shouldGcAfterScene()) gcNow(8000); }, 500);
             return r;
         };
-        const fsGc = window.require ? (() => { try { return require("fs"); } catch (e) { return null; } })() : null;
         if (fsGc) setInterval(() => {
-            try {
-                const m = /MemAvailable:\s+(\d+)/.exec(fsGc.readFileSync("/proc/meminfo", "utf8"));
-                if (m && +m[1] < 300 * 1024) gcNow(20000);
-            } catch (e) { /* no /proc */ }
+            if (readAvailKB() < 300 * 1024) gcNow(20000);
         }, 15000);
     }
 // --- module: patches/src/common/se-cache.js ---

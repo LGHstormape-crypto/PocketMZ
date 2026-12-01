@@ -36,13 +36,25 @@ if (SPIKE_MS > 0) {
     try { return origReadSync.apply(this, arguments); }
     finally { readDepth--; _spk.fsReadN++; _spk.fsReadMs += nowMs() - t; }
   };
+  const gapManualWins = [];
+  let inFrame = false, gapManualHit = false, gapManualMs = 0;
   if (typeof global.gc === 'function') {
     const origGc = global.gc;
     global.gc = function () {
-      _spk.hitGc = true;
-      const t = nowMs();
+      const t = nowMs(), ps = performance.now();
       try { return origGc.apply(this, arguments); }
-      finally { _spk.manualGcMs += nowMs() - t; }
+      finally {
+        const dur = nowMs() - t, pe = performance.now();
+        if (inFrame) {
+          _spk.hitGc = true;
+          _spk.manualGcMs += dur;
+        } else {
+          gapManualHit = true;
+          gapManualMs += dur;
+          gapManualWins.push({ start: ps - 1, end: pe + 1 });
+          if (gapManualWins.length > 64) gapManualWins.splice(0, gapManualWins.length - 32);
+        }
+      }
     };
   }
   const gcMinorMask = (gcConst.NODE_PERFORMANCE_GC_MINOR || 1) | (gcConst.NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP || 2);
@@ -61,17 +73,26 @@ if (SPIKE_MS > 0) {
     for (let i = 0; i < gcEvents.length; i++) {
       const g = gcEvents[i];
       if (g.end < winStart || g.start > rec.pEnd) continue;
-      const inFrame = Math.max(0, Math.min(rec.pEnd, g.end) - Math.max(rec.pStart, g.start));
-      const inGap = rec.prevEnd ? Math.max(0, Math.min(rec.pStart, g.end) - Math.max(rec.prevEnd, g.start)) : 0;
-      if (inFrame > 0) {
-        if (g.isMinor) rec.scavengeMs += inFrame;
-        else rec.markSweepMs += inFrame;
+      const inFrameOv = Math.max(0, Math.min(rec.pEnd, g.end) - Math.max(rec.pStart, g.start));
+      let inGapOv = rec.prevEnd ? Math.max(0, Math.min(rec.pStart, g.end) - Math.max(rec.prevEnd, g.start)) : 0;
+      if (inGapOv > 0 && gapManualWins.length) {
+        const gs = Math.max(rec.prevEnd, g.start), ge = Math.min(rec.pStart, g.end);
+        for (let j = 0; j < gapManualWins.length; j++) {
+          const w = gapManualWins[j];
+          const ov = Math.max(0, Math.min(ge, w.end) - Math.max(gs, w.start));
+          if (ov > 0) inGapOv = Math.max(0, inGapOv - ov);
+        }
       }
-      if (inGap > 0) rec.gapGcMs += inGap;
+      if (inFrameOv > 0) {
+        if (g.isMinor) rec.scavengeMs += inFrameOv;
+        else rec.markSweepMs += inFrameOv;
+      }
+      if (inGapOv > 0) rec.gapGcMs += inGapOv;
     }
     // prune old GC events older than earliest still-pending frame (or current pEnd)
     const cut = pendingSpikes.length ? (pendingSpikes[0].prevEnd || pendingSpikes[0].pStart) : rec.pEnd;
     while (gcEvents.length && gcEvents[0].end < cut - 50) gcEvents.shift();
+    while (gapManualWins.length && gapManualWins[0].end < cut - 50) gapManualWins.shift();
   };
   const emitSpike = (rec) => {
     if (rec._flushed) return;
@@ -83,7 +104,7 @@ if (SPIKE_MS > 0) {
       drew: rec.drew,
       frameMs: +rec.frameMs.toFixed(2), dtMs: +rec.dtMs.toFixed(2),
       updN: rec.updN, updMs: +rec.updMs.toFixed(2),
-      renderMs: +rec.renderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
+      renderMs: +rec.renderMs.toFixed(2), ovRenderMs: +rec.ovRenderMs.toFixed(2), swapMs: +rec.swapMs.toFixed(2),
       nonDrawN: rec.nonDrawN, nonDrawMs: +rec.nonDrawMs.toFixed(2),
       scavengeMs: +rec.scavengeMs.toFixed(2), markSweepMs: +rec.markSweepMs.toFixed(2),
       gapGcMs: +rec.gapGcMs.toFixed(2), manualGcMs: +rec.manualGcMs.toFixed(2),
@@ -97,45 +118,57 @@ if (SPIKE_MS > 0) {
     };
     console.log('SPIKE ' + JSON.stringify(out));
   };
-  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false;
+  let nonDrawN = 0, nonDrawMs = 0, ndChanging = false, ndLoading = false, prevDrawCh = false, prevDrawLd = false, ndHitGc = false, ndManualGcMs = 0;
   _spk = {
-    updN: 0, updMs: 0, renderMs: 0,
+    updN: 0, updMs: 0, renderMs: 0, ovRenderMs: 0,
     decodePngN: 0, decodePngMs: 0, decodeJpegN: 0, decodeJpegMs: 0, decodeWebpN: 0, decodeWebpMs: 0,
     fsReadN: 0, fsReadMs: 0, texImageCvN: 0, texImageCvMs: 0, texSubImageCvN: 0, texSubImageCvMs: 0,
     hitGc: false, manualGcMs: 0, hitTrim: false,
     pStart: 0, prevEnd: 0, hooksDone: false, dtHist,
     begin(pStart) {
-      this.updN = 0; this.updMs = 0; this.renderMs = 0;
+      inFrame = true;
+      this.updN = 0; this.updMs = 0; this.renderMs = 0; this.ovRenderMs = 0;
       this.decodePngN = 0; this.decodePngMs = 0; this.decodeJpegN = 0; this.decodeJpegMs = 0; this.decodeWebpN = 0; this.decodeWebpMs = 0;
       this.fsReadN = 0; this.fsReadMs = 0; this.texImageCvN = 0; this.texImageCvMs = 0; this.texSubImageCvN = 0; this.texSubImageCvMs = 0;
-      this.hitGc = false; this.manualGcMs = 0; this.hitTrim = false;
+      this.hitGc = gapManualHit; this.manualGcMs = gapManualMs; this.hitTrim = false;
+      gapManualHit = false; gapManualMs = 0;
       this.pStart = pStart;
     },
     end(pEnd, drew, frameMs, dtMs, swapMs, scene, mapId, changing, loading) {
+      inFrame = false;
       if (drew && dtMs > 0 && dtMs < 5000) dtHist.push(dtMs);
       const curCh = !!changing, curLd = !!loading;
-      const effCh = drew ? (ndChanging || curCh) : curCh;
-      const effLd = drew ? (ndLoading || curLd) : curLd;
+      const effCh = drew ? (prevDrawCh || ndChanging || curCh) : curCh;
+      const effLd = drew ? (prevDrawLd || ndLoading || curLd) : curLd;
+      const effHitGc = drew ? (ndHitGc || this.hitGc) : this.hitGc;
+      const effManualGcMs = drew ? (ndManualGcMs + this.manualGcMs) : this.manualGcMs;
       const ndN = drew ? nonDrawN : 0;
       const ndMs = drew ? nonDrawMs : 0;
-      if (drew) { nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false; }
-      else { nonDrawN++; nonDrawMs += frameMs; if (curCh) ndChanging = true; if (curLd) ndLoading = true; }
+      if (drew) {
+        nonDrawN = 0; nonDrawMs = 0; ndChanging = false; ndLoading = false;
+        prevDrawCh = curCh; prevDrawLd = curLd;
+        ndHitGc = false; ndManualGcMs = 0;
+      } else {
+        nonDrawN++; nonDrawMs += frameMs;
+        if (curCh) ndChanging = true; if (curLd) ndLoading = true;
+        if (this.hitGc) ndHitGc = true; ndManualGcMs += this.manualGcMs;
+      }
       const isSpike = frameMs >= SPIKE_MS || (drew && dtMs >= SPIKE_MS && dtMs < 5000);
       if (isSpike) {
         const rec = {
           t: +((Date.now() - T0) / 1000).toFixed(2),
           scene, mapId, changing: effCh, loading: effLd, drew: drew ? 1 : 0,
           pStart: this.pStart, pEnd, prevEnd: prevEndPerf,
-          frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, swapMs,
+          frameMs, dtMs, updN: this.updN, updMs: this.updMs, renderMs: this.renderMs, ovRenderMs: this.ovRenderMs, swapMs,
           nonDrawN: ndN, nonDrawMs: ndMs,
-          scavengeMs: 0, markSweepMs: 0, gapGcMs: 0, manualGcMs: this.manualGcMs,
+          scavengeMs: 0, markSweepMs: 0, gapGcMs: 0, manualGcMs: effManualGcMs,
           decodePngN: this.decodePngN, decodePngMs: this.decodePngMs,
           decodeJpegN: this.decodeJpegN, decodeJpegMs: this.decodeJpegMs,
           decodeWebpN: this.decodeWebpN, decodeWebpMs: this.decodeWebpMs,
           fsReadN: this.fsReadN, fsReadMs: this.fsReadMs,
           texImageCvN: this.texImageCvN, texImageCvMs: this.texImageCvMs,
           texSubImageCvN: this.texSubImageCvN, texSubImageCvMs: this.texSubImageCvMs,
-          hitGc: this.hitGc, hitTrim: this.hitTrim, _flushed: false,
+          hitGc: effHitGc, hitTrim: this.hitTrim, _flushed: false,
         };
         pendingSpikes.push(rec);
         const tmr = setTimeout(() => {
@@ -155,10 +188,18 @@ if (SPIKE_MS > 0) {
       dtHist.length = 0;
       pendingSpikes.length = 0;
       gcEvents.length = 0;
+      gapManualWins.length = 0;
+      inFrame = false;
+      gapManualHit = false;
+      gapManualMs = 0;
       nonDrawN = 0;
       nonDrawMs = 0;
       ndChanging = false;
       ndLoading = false;
+      prevDrawCh = false;
+      prevDrawLd = false;
+      ndHitGc = false;
+      ndManualGcMs = 0;
       prevEndPerf = performance.now();
       return +((Date.now() - T0) / 1000).toFixed(2);
     },
@@ -1189,6 +1230,49 @@ for (const k of ['Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent', 'Tou
 // There is no DOM/CSS here: overlay.js draws what the menu builds (panel, fps box, toast, hint) onto a 640x480 canvas, which is rendered with PIXI on
 // top of the game after Graphics.render (window space -> game space: the game canvas is letterboxed into the window by webgl.js).
 let ov = null, ovTex = null, ovCont = null, ovSprite = null, ovTexDirty = false;
+let ovLastInterSig = '', ovLastFpsSig = '', ovWasVis = false;
+function ovText(el) {
+  let t = el.textContent || '';
+  if (!t && el.children) for (const c of el.children) t += ovText(c);
+  return String(t);
+}
+function ovScanSig(doc, getCursor) {
+  const cur = getCursor ? getCursor() : null;
+  let inter = '', fps = '', hasAny = !!cur;
+  const kids = (doc && doc.body && doc.body.children) || [];
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.hidden) continue;
+    const st = el.style || {}, css = String(st.cssText || '');
+    const disp = st.display || (/display\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const vis = st.visibility || (/visibility\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const op = st.opacity !== undefined && st.opacity !== '' ? st.opacity : ((/opacity\s*:\s*([^;]+)/i.exec(css) || [])[1] || '');
+    if (disp.trim() === 'none' || vis.trim() === 'hidden' || op.trim() === '0') continue;
+    if (el.id === 'pmzMenu') {
+      hasAny = true;
+      inter += '#M' + JSON.stringify((function dump(e) { return [e.className, ovText(e), (e.children || []).map(dump)]; })(el));
+      continue;
+    }
+    if (el.tagName !== 'DIV' && el.tagName !== 'SPAN' && el.tagName !== 'IMG' && el.tagName !== 'BUTTON') continue;
+    const pos = st.position || (/position\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    if (!/^(fixed|absolute)$/i.test(pos.trim())) continue;
+    hasAny = true;
+    const txt = ovText(el);
+    const left = st.left || (/left\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const top = st.top || (/top\s*:\s*([^;]+)/i.exec(css) || [])[1] || '';
+    const isFps = el.tagName === 'DIV' &&
+      (el.id === 'pmzFps' || (left.trim() === '4px' && top.trim() === '4px')) &&
+      /^\d+\s+fps(?:\s+[×x][\d.]+)?$/i.test(txt.trim());
+    if (isFps) {
+      inter += '#FPS:' + css + '|' + left + '|' + top;
+      fps += '#' + txt;
+    } else {
+      inter += '#F:' + el.tagName + '|' + txt + '|' + css + '|' + (el.src || '') + '|' + (el.complete ? 1 : 0);
+    }
+  }
+  if (cur) inter += '@' + cur.x + ',' + cur.y + ',' + (cur.down ? 1 : 0);
+  return { inter, fps, hasAny };
+}
 function overlayFrame(gameDrew, now) {
   if (typeof PIXI === 'undefined' || typeof Graphics === 'undefined') return false;
   if (MV ? !(Graphics._renderer && Graphics._renderer.gl) : !(Graphics.app && Graphics.app.renderer)) return false;   // MV: PIXI v4 Graphics._renderer (WebGLRenderer)
@@ -1209,20 +1293,34 @@ function overlayFrame(gameDrew, now) {
     const R0 = MV ? Graphics._renderer : Graphics.app.renderer, last0 = R0._lastObjectRendered; ovSprite.alpha = 0; ovTex.baseTexture.update();
     (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R0, ovCont, undefined, false); R0._lastObjectRendered = last0; ovSprite.alpha = 1;
   }
-  const st = ov.update();
+  const forceRedraw = !gameDrew && !!globalThis.PMZ_FORCE_REDRAW;
+  if (forceRedraw) globalThis.PMZ_FORCE_REDRAW = false;
+  const sig = ovScanSig(doc, getCursor);
+  const fpsOnlyDeferred = !gameDrew && !forceRedraw && ovWasVis && sig.hasAny && sig.fps !== ovLastFpsSig && sig.inter === ovLastInterSig;
+  if (fpsOnlyDeferred) return false;
+  const st = ov.update({ deferFps: !gameDrew && !forceRedraw });
   if (st === 'draw') ovTexDirty = true;
+  if (!gameDrew && !forceRedraw && st === 'draw' && ov.fpsOnlyChange) return false;
+  ovLastInterSig = sig.inter;
+  ovLastFpsSig = sig.fps;
+  ovWasVis = sig.hasAny;
+  const renderOv = (protoRender, R, obj, rt, clear) => {
+    const t = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
+    try { protoRender.call(R, obj, rt, clear); }
+    finally { if (t) _spk.ovRenderMs += nowMs() - t; }
+  };
   if (!gameDrew) {
-    const forceRedraw = !!globalThis.PMZ_FORCE_REDRAW;
-    if (forceRedraw) globalThis.PMZ_FORCE_REDRAW = false;
-    // Redraw + swap while idle/paused when DOM overlay changed (menu/toast/fps), forced by async resmooth, or cursor moved while idle >120ms.
+    // Redraw + swap while idle/paused when interactive DOM overlay changed (menu/toast/cursor), forced by async resmooth, or cursor moved while idle >120ms.
+    // Pure FPS counter refreshes are deferred to the next gameDrew frame (avoiding full-scene protoRender + overlay redraw).
     if (!forceRedraw && st !== 'draw' && st !== 'hide') return false;
+    if (!forceRedraw && st === 'draw' && ov.fpsOnlyChange) return false;
     if (!forceRedraw && !ov.domChanged && (now - lastGameDrewAt) <= 120) return false;
     const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
     const curScene = typeof SceneManager !== 'undefined' && SceneManager._scene;
     const canRedrawLast = last && (!curScene || last === curScene);
     const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
     if (canRedrawLast) {
-      try { protoRender.call(R, last); }
+      try { renderOv(protoRender, R, last); }
       catch (e) {
         if (MV && R.currentRenderer && R.currentRenderer.sprites) R.currentRenderer.currentIndex = 0;
         log('overlay backdrop redraw skipped: ' + (e && e.message));
@@ -1236,7 +1334,7 @@ function overlayFrame(gameDrew, now) {
       if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
       const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
       ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
-      protoRender.call(R, ovCont, undefined, false);
+      renderOv(protoRender, R, ovCont, undefined, false);
       R._lastObjectRendered = canRedrawLast ? last : null;
       overlayFrame.n = (overlayFrame.n || 0) + 1;
     }
@@ -1247,7 +1345,8 @@ function overlayFrame(gameDrew, now) {
   const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
   ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
   const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
-  (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame
+  const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
+  renderOv(protoRender, R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame
   R._lastObjectRendered = last;   // the prototype's render: patches that count/wrap instance.render do not see it
   overlayFrame.n = (overlayFrame.n || 0) + 1;
   return false;

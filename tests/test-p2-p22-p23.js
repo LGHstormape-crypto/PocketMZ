@@ -1263,6 +1263,241 @@ function testFrameLoopVsyncAndSpikeStickyState() {
   assert.strictEqual(spikes[1].loading, 0, 'sticky loading must reset after emitted drawn frame');
 }
 
+function testGcSchedulerMemoryThreshold() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/common/gc-scheduler.js'), 'utf8');
+  let fakeNow = 10000;
+  let availMB = 550;
+  let heapMB = 60;
+  let gcCalls = 0;
+  const timers = [];
+  const intervals = [];
+  const ctx = {
+    window: null,
+    process: { env: {}, memoryUsage: () => ({ heapUsed: heapMB * 1048576 }) },
+    performance: { now: () => fakeNow },
+    require: (m) => (m === 'fs' ? { readFileSync: () => `MemAvailable: ${availMB * 1024} kB\n` } : {}),
+    gc: () => { gcCalls++; },
+    SceneManager: {
+      _scene: { id: 1 },
+      changeScene() { this._scene = { id: this._scene.id + 1 }; },
+    },
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(code, ctx);
+
+  // 1. MemAvailable >= 350MB & heapUsed <= 140MB -> changeScene must NOT call gc()
+  ctx.SceneManager.changeScene();
+  assert.strictEqual(timers.length, 1);
+  assert.strictEqual(timers[0].ms, 500);
+  fakeNow += 10000;
+  timers.shift().fn();
+  assert.strictEqual(gcCalls, 0, 'plenty of memory must skip post-scene window.gc()');
+
+  // 2. MemAvailable < 350MB -> changeScene triggers window.gc()
+  availMB = 300;
+  ctx.SceneManager.changeScene();
+  fakeNow += 10000;
+  timers.shift().fn();
+  assert.strictEqual(gcCalls, 1, 'MemAvailable < 350MB must trigger post-scene window.gc()');
+
+  // 3. MemAvailable >= 350MB but heapUsed > 140MB -> changeScene triggers window.gc()
+  availMB = 550;
+  heapMB = 150;
+  ctx.SceneManager.changeScene();
+  fakeNow += 10000;
+  timers.shift().fn();
+  assert.strictEqual(gcCalls, 2, 'heapUsed > 140MB must trigger post-scene window.gc()');
+
+  // 4. Periodic 15s interval still protects MemAvailable < 300MB
+  assert.strictEqual(intervals.length, 1);
+  assert.strictEqual(intervals[0].ms, 15000);
+  availMB = 250;
+  heapMB = 60;
+  fakeNow += 25000;
+  intervals[0].fn();
+  assert.strictEqual(gcCalls, 3, 'periodic <300MB protection must still trigger window.gc()');
+}
+
+function testOverlayFpsDeferral() {
+  const overlayMod = require(path.join(REPO, 'beta/overlay.js'));
+  const globalsCode = fs.readFileSync(path.join(REPO, 'beta/src/30-scripts-globals.js'), 'utf8');
+  const ovStart = globalsCode.indexOf('let ov = null, ovTex = null');
+  assert.ok(ovStart > 0);
+  const ovCode = globalsCode.slice(ovStart);
+
+  // Verify against both current overlay.js AND a legacy overlay.js stub (like sqfs builtin overlay.js without fpsOnlyChange/deferFps)
+  for (const useLegacyOverlayStub of [false, true]) {
+    let canvasDraws = 0;
+    let texUpdates = 0;
+    const protoCalls = [];
+    const fakeCtx2d = {
+      font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: '', textBaseline: '', globalAlpha: 1,
+      beginPath() {}, roundRect() {}, fill() {}, stroke() {}, rect() {}, clip() {},
+      save() {}, restore() {}, translate() {}, moveTo() {}, lineTo() {}, closePath() {},
+      clearRect() { canvasDraws++; }, fillRect() {},
+      measureText: (t) => ({ width: String(t).length * 8 }),
+      fillText() {}, drawImage() {},
+    };
+    function mkEl(tag) {
+      return {
+        id: '', className: '', tagName: tag.toUpperCase(), style: {}, children: [], textContent: '', hidden: false,
+        getContext: () => fakeCtx2d,
+      };
+    }
+    const body = mkEl('body');
+    const doc = { body, createElement: (t) => mkEl(t) };
+    const fpsDiv = mkEl('div');
+    fpsDiv.style.cssText = 'position:fixed;left:4px;top:4px;z-index:30;padding:1px 6px;font:12px sans-serif';
+    fpsDiv.textContent = '58 fps';
+    body.children.push(fpsDiv);
+
+    const curScene = { name: 'Scene_Map' };
+    const renderer = { _lastObjectRendered: curScene };
+    function Renderer() {}
+    Renderer.prototype.render = function (obj) { protoCalls.push(obj === curScene ? 'scene' : 'ov'); };
+
+    let simNow = 1000;
+    let cursor = null;
+    const legacyOverlayFactory = {
+      create(opts) {
+        const inner = overlayMod.create(opts);
+        return {
+          canvas: inner.canvas, W: inner.W, H: inner.H,
+          get domChanged() { return inner.domChanged; },
+          update() { return inner.update(); },   // ignores deferFps & exposes no fpsOnlyChange
+        };
+      },
+    };
+    const ctx = {
+      BETA_DIR: REPO,
+      MV: false,
+      doc,
+      path,
+      Graphics: { width: 1280, height: 720, app: { renderer } },
+      SceneManager: { _scene: curScene },
+      PIXI: {
+        Renderer,
+        Texture: { from: () => ({ baseTexture: { update() { texUpdates++; } } }) },
+        Sprite: function (t) { this.tex = t; this.alpha = 1; this.scale = { set() {} }; this.position = { set() {} }; },
+        Container: function () { this.children = []; this.addChild = (c) => this.children.push(c); },
+      },
+      pmz: { glClearColor() {}, glClear() {} },
+      require: (p) => (p.endsWith('overlay.js') ? (useLegacyOverlayStub ? legacyOverlayFactory : overlayMod) : {}),
+      getCursor: () => cursor,
+      lastGameDrewAt: 1000,
+      _spk: { ovRenderMs: 0 },
+      nowMs: () => simNow,
+      log: () => {},
+    };
+    vm.runInNewContext(ovCode, ctx);
+
+    // 1. Initial gameDrew=true renders FPS box and warms up
+    assert.strictEqual(ctx.overlayFrame(true, 1000), false);
+    protoCalls.length = 0;
+    canvasDraws = 0;
+    texUpdates = 0;
+
+    // 2. After >120ms, !gameDrew and ONLY FPS text changes -> must defer cleanly with 0 protoRender & 0 canvas redraw!
+    ctx.lastGameDrewAt = 1000;
+    simNow = 1200;
+    fpsDiv.textContent = '59 fps';
+    const sw = ctx.overlayFrame(false, 1200);
+    assert.strictEqual(sw, false, 'FPS-only change on !gameDrew (>120ms) must not swap/redraw');
+    assert.deepStrictEqual(protoCalls, [], 'FPS-only deferral must not call protoRender(last) or protoRender(ov)');
+    assert.strictEqual(canvasDraws, 0, 'FPS-only deferral must skip 2D overlay canvas redraw');
+    assert.strictEqual(texUpdates, 0);
+
+    // 3. Next gameDrew=true draws the deferred FPS text onto the game frame!
+    simNow = 1217;
+    assert.strictEqual(ctx.overlayFrame(true, 1217), false);
+    assert.strictEqual(canvasDraws, 1, 'deferred FPS redraws on next gameDrew');
+    assert.strictEqual(texUpdates, 1, 'deferred FPS uploads texture on next gameDrew');
+    assert.deepStrictEqual(protoCalls, ['ov']);
+    protoCalls.length = 0; canvasDraws = 0; texUpdates = 0;
+
+    // 4. Interactive overlay (e.g. menu opened) on !gameDrew (>120ms) still redraws immediately
+    const menu = mkEl('div');
+    menu.id = 'pmzMenu';
+    const row = mkEl('div'); row.className = 'row sel'; row.textContent = 'Resume';
+    menu.children.push(row);
+    body.children.push(menu);
+    ctx.lastGameDrewAt = 1217;
+    simNow = 1400;
+    assert.strictEqual(ctx.overlayFrame(false, 1400), true, 'interactive menu on !gameDrew must render immediately');
+    assert.deepStrictEqual(protoCalls, ['scene', 'ov']);
+  }
+}
+
+function testSpikeProbeFixes() {
+  const cfgCode = fs.readFileSync(path.join(REPO, 'beta/src/00-config-mem.js'), 'utf8');
+  const head = cfgCode.slice(0, cfgCode.indexOf('const vfs = require('));
+  let simNow = 5000;
+  let obsCb = null;
+  const logs = [];
+  const origGc = () => { simNow += 50; };
+  const fakePerfHooks = {
+    constants: { NODE_PERFORMANCE_GC_MINOR: 1, NODE_PERFORMANCE_GC_MINOR_MARK_SWEEP: 2 },
+    PerformanceObserver: function (cb) {
+      obsCb = cb;
+      this.observe = () => {};
+      this.disconnect = () => {};
+    },
+  };
+  const ctx = {
+    __dirname: REPO,
+    process: {
+      env: { PMZ_SPIKE_MS: '30' },
+      hrtime: { bigint: () => BigInt(Math.round(simNow * 1e6)) },
+    },
+    require: (m) => (m === 'fs' ? { readFileSync: () => '', existsSync: () => false } : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? fakePerfHooks : {}),
+    global: { gc: origGc },
+    console: { log: (s) => logs.push(String(s)) },
+    Date,
+    performance: { now: () => simNow },
+    setTimeout,
+  };
+  ctx.proc = ctx.process;
+  vm.runInNewContext(head + '\nvar T0 = Date.now();\nthis.__spk = _spk;', ctx);
+
+  // A) Between-frame manual global.gc() (in setTimeout gap): retained to next SPIKE's manualGcMs/hitGc & excluded from gapGcMs
+  ctx.__spk.begin(5000);
+  ctx.__spk.end(5016, true, 16, 16.9, 8, 'Scene_Map', 1, false, false);
+  // Gap manual gc at [5020, 5070]
+  simNow = 5020;
+  ctx.global.gc(); // advances simNow to 5070
+  if (obsCb) obsCb({ getEntries: () => [{ startTime: 5020, duration: 50, detail: { kind: 4 } }] });
+  // Next drawn frame at 5072
+  simNow = 5072;
+  ctx.__spk.begin(5072);
+  ctx.__spk.ovRenderMs = 14.25;
+  ctx.__spk.end(5090, true, 18, 72, 2, 'Scene_Map', 1, false, false);
+
+  // B) Previous drawn frame itself had loading=1 & ran 120ms -> next frame inherits loading=1 via dtMs, then resets!
+  ctx.__spk.begin(6000);
+  ctx.__spk.end(6120, true, 120, 16.9, 1, 'Scene_Map', 2, false, true);
+  ctx.__spk.begin(6121);
+  ctx.__spk.end(6140, true, 19, 121, 1, 'Scene_Map', 2, false, false);
+  // Subsequent real gameplay spike must have loading=0, hitGc=0, ovRenderMs=0
+  ctx.__spk.begin(6200);
+  ctx.__spk.end(6245, true, 45, 79, 1, 'Scene_Map', 2, false, false);
+
+  ctx.__spk.flushAll();
+  const spikes = logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
+  assert.strictEqual(spikes.length, 4);
+  assert.strictEqual(spikes[0].hitGc, 1, 'between-frame global.gc() carried to next frame hitGc');
+  assert.ok(spikes[0].manualGcMs >= 49, 'between-frame global.gc() duration recorded in manualGcMs');
+  assert.strictEqual(spikes[0].gapGcMs, 0, 'between-frame manual gc must not be double-counted into gapGcMs');
+  assert.strictEqual(spikes[0].ovRenderMs, 14.25, 'ovRenderMs recorded on SPIKE');
+
+  assert.strictEqual(spikes[1].loading, 1);
+  assert.strictEqual(spikes[2].loading, 1, 'frame inheriting prev loading=1 frame dtMs must carry loading=1');
+  assert.strictEqual(spikes[3].loading, 0, 'subsequent gameplay frame must clear loading=0');
+  assert.strictEqual(spikes[3].hitGc, 0);
+  assert.strictEqual(spikes[3].ovRenderMs, 0);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -1281,4 +1516,7 @@ testSingleTickDecisionNoDrift();
 testNoJsonExSavePollutionAndLegacyCleanup();
 testSpikeCapturer();
 testFrameLoopVsyncAndSpikeStickyState();
+testGcSchedulerMemoryThreshold();
+testOverlayFpsDeferral();
+testSpikeProbeFixes();
 console.log('[test-p2-p22-p23] OK');
