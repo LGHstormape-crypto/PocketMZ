@@ -460,6 +460,40 @@ function main() {
     gl.useProgram(prog);
     assert.deepStrictEqual(drawAndRead(texA, 32, 64).slice(0, 3), [0, 255, 0], 'fboA left stencil-masked green');
     assert.deepStrictEqual(drawAndRead(texA, 96, 64).slice(0, 3), [255, 0, 0], 'fboA right unmasked red');
+
+    // Negative mask (~0 / -1) regression: test native pmz.stencilFunc / pmz.stencilMask directly (ARM64 FCVTZU check) + gl.* wrapper
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA);
+    gl.viewport(0, 0, 128, 128);
+    gl.clearColor(1, 0, 0, 1);
+    gl.clearStencil(0);
+    pmz.stencilMask(~0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.useProgram(fcProg);
+    gl.enable(gl.STENCIL_TEST);
+    gl.colorMask(false, false, false, false);
+    pmz.stencilFunc(gl.ALWAYS, 1, ~0);
+    gl.stencilOp(gl.REPLACE, gl.REPLACE, gl.REPLACE);
+    gl.viewport(0, 0, 64, 128);
+    gl.uniform4f(uCol, 0, 0, 0, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.colorMask(true, true, true, true);
+    gl.viewport(0, 0, 128, 128);
+    pmz.stencilFunc(gl.EQUAL, 0, ~0);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.uniform4f(uCol, 0, 1, 0, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.stencilFunc(gl.EQUAL, 1, ~0);
+    gl.uniform4f(uCol, 0, 0, 1, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.STENCIL_TEST);
+    gl.stencilMask(~0);
+    gl.clearStencil(0);
+    gl.clear(gl.STENCIL_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(prog);
+    assert.deepStrictEqual(drawAndRead(texA, 32, 64).slice(0, 3), [0, 0, 255], 'neg-mask (~0) stencil==1 left blue');
+    assert.deepStrictEqual(drawAndRead(texA, 96, 64).slice(0, 3), [0, 255, 0], 'neg-mask (~0) stencil==0 right green');
+
     gl.deleteFramebuffer(fboB); gl.deleteTexture(texB);
     gl.deleteFramebuffer(fboA); gl.deleteTexture(texA); gl.deleteRenderbuffer(rbA);
     gl.deleteProgram(fcProg); gl.deleteShader(fcFs);

@@ -133,6 +133,8 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   set_int(env, r, "hasInstancing", g_has_instancing);
   set_int(env, r, "hasBgra", g_has_bgra);
   set_int(env, r, "hasInvalidateFramebuffer", g_es3 && g_has_invalidate_fb && g_fbo_invalidate);
+  GLint stencil_bits = 0; glGetIntegerv(GL_STENCIL_BITS, &stencil_bits);
+  set_int(env, r, "stencilBits", stencil_bits);
   return r;
 }
 
@@ -221,6 +223,14 @@ static double arg_d(napi_env env, napi_value *argv, size_t argc, size_t i) {
   double d = 0; if (i < argc) napi_get_value_double(env, argv[i], &d); return d;
 }
 
+// WebIDL ToUint32: avoid ARM64 FCVTZU saturating negative doubles (e.g. ~0 / -1) to 0
+static inline GLuint argu(double d) {
+  if (!isfinite(d)) return 0u;
+  if (d >= 0.0 && d < 4294967296.0) return (GLuint)(uint32_t)d;
+  double m = fmod(trunc(d), 4294967296.0);
+  return (GLuint)(uint32_t)(int64_t)m;
+}
+
 static napi_value GlClearColor(napi_env env, napi_callback_info info) {
   size_t argc = 4; napi_value a[4]; napi_get_cb_info(env, info, &argc, a, NULL, NULL);
   glClearColor((float)arg_d(env, a, argc, 0), (float)arg_d(env, a, argc, 1), (float)arg_d(env, a, argc, 2), (float)arg_d(env, a, argc, 3));
@@ -228,7 +238,7 @@ static napi_value GlClearColor(napi_env env, napi_callback_info info) {
 }
 static napi_value GlClear(napi_env env, napi_callback_info info) {
   size_t argc = 1; napi_value a[1]; napi_get_cb_info(env, info, &argc, a, NULL, NULL);
-  glClear((GLbitfield)arg_d(env, a, argc, 0)); return NULL;
+  glClear((GLbitfield)argu(arg_d(env, a, argc, 0))); return NULL;
 }
 static napi_value GlViewport(napi_env env, napi_callback_info info) {
   size_t argc = 4; napi_value a[4]; napi_get_cb_info(env, info, &argc, a, NULL, NULL);
@@ -319,8 +329,8 @@ static char *arg_utf8(napi_env env, napi_value v) {   // malloc'ed copy
   for (size_t i_ = argc_; i_ <= (n); i_++) napi_get_undefined(env, &a_[i_])
 #define D(i) argd(env, a_[i])
 #define I(i) ((GLint)D(i))
-#define U(i) ((GLuint)D(i))
-#define E(i) ((GLenum)(uint32_t)D(i))
+#define U(i) argu(D(i))
+#define E(i) ((GLenum)argu(D(i)))
 #define F(i) ((GLfloat)D(i))
 #define B(i) (D(i) != 0)
 #define PTR(i) ((const void *)(uintptr_t)D(i))   // buffer offsets
@@ -342,7 +352,7 @@ DEF(blendEquation, 1, glBlendEquation(E(0)))
 DEF(blendEquationSeparate, 2, glBlendEquationSeparate(E(0), E(1)))
 DEF(blendFunc, 2, glBlendFunc(E(0), E(1)))
 DEF(blendFuncSeparate, 4, glBlendFuncSeparate(E(0), E(1), E(2), E(3)))
-DEF(clear, 1, glClear((GLbitfield)D(0)))
+DEF(clear, 1, glClear((GLbitfield)argu(D(0))))
 DEF(clearColor, 4, glClearColor(F(0), F(1), F(2), F(3)))
 DEF(clearDepth, 1, glClearDepthf(F(0)))
 DEF(clearStencil, 1, glClearStencil(I(0)))

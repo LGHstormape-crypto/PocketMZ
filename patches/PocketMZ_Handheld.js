@@ -833,7 +833,7 @@
                 while (children.length > 0) {
                     const win = children.pop();
                     if (win._isWindow && win.visible && win.openness > 0) {
-                        gl.stencilFunc(gl.EQUAL, 0, ~0);
+                        gl.stencilFunc(gl.EQUAL, 0, 0xffffffff);
                         gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
                         win.render(renderer);
                         renderer.batch.flush();
@@ -846,6 +846,7 @@
                         if (x1 > x0 && y1 > y0) {
                             gl.enable(gl.SCISSOR_TEST);
                             gl.scissor(x0, H - y1, x1 - x0, y1 - y0);
+                            gl.stencilMask(0xffffffff);
                             gl.clearStencil(1);
                             gl.clear(gl.STENCIL_BUFFER_BIT);
                             gl.disable(gl.SCISSOR_TEST);
@@ -854,6 +855,7 @@
                     }
                 }
                 gl.disable(gl.STENCIL_TEST);
+                gl.stencilMask(0xffffffff);
                 gl.clearStencil(0);
                 gl.clear(gl.STENCIL_BUFFER_BIT);
                 renderer.batch.flush();

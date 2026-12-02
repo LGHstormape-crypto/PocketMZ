@@ -4317,6 +4317,108 @@ function testMzBattleGaugeAndLlExOpt() {
   }
 }
 
+function testWebglStencilMaskUint32AndWindowLayerMask() {
+  const { WebGLRenderingContext } = require(path.join(REPO, 'beta/pmzrt/webgl.js'));
+  const calls = [];
+  const pmzMock = {
+    getParameter: () => 0,
+    getString: () => '',
+    getShaderPrecisionFormat: () => [0, 0, 0],
+    getIntegerv: () => [0],
+    viewport: () => {},
+    scissor: () => {},
+    stencilFunc: (f, r, m) => calls.push(['stencilFunc', f, r, m]),
+    stencilFuncSeparate: (a, f, r, m) => calls.push(['stencilFuncSeparate', a, f, r, m]),
+    stencilMask: (m) => calls.push(['stencilMask', m]),
+    stencilMaskSeparate: (a, m) => calls.push(['stencilMaskSeparate', a, m]),
+  };
+  const glCtx = new WebGLRenderingContext(
+    { width: 640, height: 480 },
+    {},
+    { pmz: pmzMock, drawableWidth: 640, drawableHeight: 480, es3: true, hasVao: true, hasInstancing: false }
+  );
+  glCtx.stencilFunc(0x0202, 0, ~0);
+  glCtx.stencilFuncSeparate(0x0408, 0x0202, 1, -1);
+  glCtx.stencilMask(~0);
+  glCtx.stencilMaskSeparate(0x0405, -2);
+  assert.deepStrictEqual(calls, [
+    ['stencilFunc', 0x0202, 0, 0xffffffff],
+    ['stencilFuncSeparate', 0x0408, 0x0202, 1, 0xffffffff],
+    ['stencilMask', 0xffffffff],
+    ['stencilMaskSeparate', 0x0405, 0xfffffffe],
+  ]);
+
+  // Verify patches/src/handheld-mz/20-render-windows.js WindowLayer uses 0xffffffff & resets stencilMask before clear
+  const src = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mz/20-render-windows.js'), 'utf8');
+  const glCalls = [];
+  function WindowLayer() {}
+  WindowLayer.prototype.render = function () {
+    // Stock signature substrings checked by §16
+    void 'new PIXI.Graphics() win.drawShape(graphics) gl.stencilFunc(gl.ALWAYS, 1, ~0) graphics.render(renderer) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) !child._isWindow && child.visible';
+  };
+  function Window() {}
+  Window.prototype.drawShape = function () { void 'drawRoundedRect(x, y, width, height, 0)'; };
+
+  const glStub = {
+    STENCIL_TEST: 0xB90, SCISSOR_TEST: 0xC11, EQUAL: 0x202, KEEP: 0x1E00,
+    STENCIL_BUFFER_BIT: 0x400, ONE: 1, ONE_MINUS_SRC_ALPHA: 0x303,
+    enable: (k) => glCalls.push(['enable', k]),
+    disable: (k) => glCalls.push(['disable', k]),
+    scissor: (...a) => glCalls.push(['scissor', ...a]),
+    stencilFunc: (f, r, m) => glCalls.push(['stencilFunc', f, r, m]),
+    stencilOp: (...a) => glCalls.push(['stencilOp', ...a]),
+    stencilMask: (m) => glCalls.push(['stencilMask', m]),
+    clearStencil: (v) => glCalls.push(['clearStencil', v]),
+    clear: (b) => glCalls.push(['clear', b]),
+    blendFunc: (s, d) => glCalls.push(['blendFunc', s, d]),
+  };
+  const ctx = {
+    window: null,
+    ConfigManager: {},
+    Window_Options: { prototype: { addGeneralOptions() {}, statusText() {}, processOk() {}, changeValue() {} } },
+    Scene_Options: { prototype: { maxCommands() {} } },
+    Sprite_Character: { prototype: { update() {} } },
+    Scene_Base: { prototype: { start() {} } },
+    PIXI: { Container: { prototype: { render() {} } }, systems: {} },
+    Window_Selectable: { prototype: { processCursorMove() {} } },
+    Window_Base: { prototype: { createContents() {}, _createAllParts() {}, _refreshBack() {}, _refreshFrame() {} } },
+    WindowLayer,
+    Window,
+    Bitmap: { prototype: {} },
+    Graphics: {},
+    Input: {},
+    TouchInput: { wheelY: 0 },
+    Math,
+  };
+  ctx.window = ctx;
+  vm.runInNewContext('(function(){\n' + src + '\n})();', ctx);
+
+  const w1 = { _isWindow: true, visible: true, openness: 255, x: 0, y: 0, width: 100, height: 100, drawShape: Window.prototype.drawShape, render() {} };
+  const w2 = { _isWindow: true, visible: true, openness: 255, x: 20, y: 20, width: 80, height: 60, drawShape: Window.prototype.drawShape, render() {} };
+  const layer = { visible: true, worldTransform: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 }, children: [w1, w2] };
+  const renderer = {
+    gl: glStub,
+    resolution: 1,
+    view: { height: 480 },
+    renderTexture: { current: null },
+    framebuffer: { forceStencil() {} },
+    batch: { flush() {} },
+  };
+  WindowLayer.prototype.render.call(layer, renderer);
+
+  const sfCalls = glCalls.filter(c => c[0] === 'stencilFunc');
+  assert.strictEqual(sfCalls.length, 2);
+  for (const c of sfCalls) {
+    assert.strictEqual(c[3], 0xffffffff, 'WindowLayer stencilFunc must pass 0xffffffff instead of ~0');
+  }
+  const clearIndices = glCalls.map((c, i) => (c[0] === 'clear' ? i : -1)).filter(i => i >= 0);
+  assert.strictEqual(clearIndices.length, 3, '2 scissored clears + 1 post-loop stencil clear');
+  for (const idx of clearIndices) {
+    const pre = glCalls.slice(Math.max(0, idx - 3), idx).map(c => c[0] + ':' + c[1]);
+    assert.ok(pre.includes('stencilMask:' + 0xffffffff), 'stencilMask(0xffffffff) must precede clear(STENCIL_BUFFER_BIT)');
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -4334,4 +4436,5 @@ testMzMapLightLosslessOptAndGradCache();
 testMzDarkPlasmaItemWithPartyTraitsCache();
 testMzNrpStateExCache();
 testMzBattleGaugeAndLlExOpt();
+testWebglStencilMaskUint32AndWindowLayerMask();
 console.log('[test-p2-p22-p23] OK');

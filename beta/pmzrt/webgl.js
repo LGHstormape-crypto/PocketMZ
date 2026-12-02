@@ -318,10 +318,10 @@ class WebGLRenderingContext {
   lineWidth(w) { this._pmz.lineWidth(w); }
   polygonOffset(f, u) { this._pmz.polygonOffset(f, u); }
   sampleCoverage(v, i) { this._pmz.sampleCoverage(v, i); }
-  stencilFunc(f, r, m) { this._pmz.stencilFunc(f, r, m); }
-  stencilFuncSeparate(a, f, r, m) { this._pmz.stencilFuncSeparate(a, f, r, m); }
-  stencilMask(m) { this._pmz.stencilMask(m); }
-  stencilMaskSeparate(a, m) { this._pmz.stencilMaskSeparate(a, m); }
+  stencilFunc(f, r, m) { this._pmz.stencilFunc(f, r, m >>> 0); }
+  stencilFuncSeparate(a, f, r, m) { this._pmz.stencilFuncSeparate(a, f, r, m >>> 0); }
+  stencilMask(m) { this._pmz.stencilMask(m >>> 0); }
+  stencilMaskSeparate(a, m) { this._pmz.stencilMaskSeparate(a, m >>> 0); }
   stencilOp(a, b, c) { this._pmz.stencilOp(a, b, c); }
   stencilOpSeparate(f, a, b, c) { this._pmz.stencilOpSeparate(f, a, b, c); }
   flush() { if (this._allowFlush) this._pmz.flush(); }
