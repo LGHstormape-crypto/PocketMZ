@@ -14,8 +14,20 @@ PMZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"   # program files (may be 
 [ -f "$PMZ/pocketmz-env.sh" ] && . "$PMZ/pocketmz-env.sh"
 RZ="${POCKETMZ_DATA:-/storage/pocketmz}"                 # data: games, saves, browser profiles
 SRC="${1%/}"; ID="$2"
-MENU=""
+MENU=""; L=""
 [ "$1" = --menu ] && { MENU=1; SRC="$PMZ/launcher"; ID=_menu; }
+if [ -z "$MENU" ]; then
+  case "$SRC" in
+    *.rpgmz)
+      [ -f "$SRC" ] || { echo "no launcher $SRC" >&2; exit 1; }
+      L="$SRC"
+      SRC=$(sed -n 's/^dir=//p' "$L" | head -1); SRC="${SRC%/}"
+      [ -z "$ID" ] && ID=$(sed -n 's/^id=//p' "$L" | head -1)
+      [ -d "$SRC" ] || { echo "game folder not found: $SRC (launcher $L)" >&2; exit 1; } ;;
+  esac
+fi
+[ -z "$L" ] && [ -n "$POCKETMZ_LAUNCHER" ] && L="$POCKETMZ_LAUNCHER"
+[ -n "$L" ] && export POCKETMZ_LAUNCHER="$L"
 game_id() {
   local code name hash
   code=$(printf %s "$1" | grep -o '[RVB]J[0-9]\{6,8\}' | tail -1)

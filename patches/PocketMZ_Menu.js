@@ -666,7 +666,7 @@
             if (f2Held && !open) { e.preventDefault(); e.stopImmediatePropagation(); }
         }, true);
     }
-    if (!window.pmz && navigator && typeof navigator.getGamepads === "function") {
+    if (!HANDHELD_HOTKEYS && !window.pmz && navigator && typeof navigator.getGamepads === "function") {
         let prevMenuCombo = false, prevQuitCombo = false;
         setInterval(() => {
             let pads;

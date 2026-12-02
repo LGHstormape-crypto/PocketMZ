@@ -4445,6 +4445,8 @@ function testPocketMzMenuHandheldHotkeyIsolation() {
     const pushes = [];
     let inputClearCount = 0;
     const listeners = {};
+    const intervals = [];
+    let padsState = [];
     function makeEl(tag) {
       const el = {
         tagName: String(tag).toUpperCase(),
@@ -4476,7 +4478,7 @@ function testPocketMzMenuHandheldHotkeyIsolation() {
         mainModule: { filename: '/game/index.html' },
       },
       nw: { __dirname: '/game', App: { quit: () => { quitCount++; } } },
-      navigator: { language: 'en' },
+      navigator: { language: 'en', getGamepads: () => padsState },
       document,
       Utils: { RPGMAKER_NAME: 'MZ' },
       Graphics: { app: { renderer: { render: () => {} } } },
@@ -4496,7 +4498,7 @@ function testPocketMzMenuHandheldHotkeyIsolation() {
       $gameParty: { inBattle: () => false },
       Input: { clear: () => { inputClearCount++; } },
       addEventListener: (t, f) => { (listeners[t] || (listeners[t] = [])).push(f); },
-      setInterval: () => ({ unref() {} }),
+      setInterval: (fn, ms) => { intervals.push({ fn, ms }); return { unref() {} }; },
       clearInterval: () => {},
       setTimeout,
       clearTimeout,
@@ -4505,26 +4507,38 @@ function testPocketMzMenuHandheldHotkeyIsolation() {
     };
     ctx.window = ctx;
     vm.runInNewContext(code, ctx);
-    return { ctx, sock, netCalls, listeners, gotos, pushes, getQuit: () => quitCount, getInputClear: () => inputClearCount };
+    return { ctx, sock, netCalls, listeners, intervals, setPads: (p) => { padsState = p; }, gotos, pushes, getQuit: () => quitCount, getInputClear: () => inputClearCount };
   };
 
-  // 1. Default Port mode (env unset): must NOT connect to 127.0.0.1:9334 and ignores F2/pause/slow
+  // 1. Default Port mode (env unset): must NOT connect to 127.0.0.1:9334, ignores F2/pause/slow, keeps NW.js gamepad Select+X/Select+Start polling
   const def = runMenu(false);
   assert.strictEqual(def.netCalls.length, 0, 'default Port mode must not open TCP 9334 socket');
   assert.strictEqual(def.ctx.PMZ_MENU.state().handheldHotkeys, false);
+  const gpPollDef = def.intervals.filter(x => x.ms === 80);
+  assert.strictEqual(gpPollDef.length, 1, 'default NW.js mode enables Select+X/Select+Start gamepad poll');
+  const mkPad = (b8, b9, b2) => [{ buttons: Array.from({ length: 10 }, (_, i) => ({ pressed: i === 8 ? b8 : i === 9 ? b9 : i === 2 ? b2 : false })) }];
+  def.setPads(mkPad(true, false, true));
+  gpPollDef[0].fn();
+  assert.strictEqual(def.ctx.PMZ_MENU.state().open, true, 'Select+X toggles menu via gamepad poll');
+  def.setPads(mkPad(false, false, false));
+  gpPollDef[0].fn();
+  def.setPads(mkPad(true, true, false));
+  gpPollDef[0].fn();
+  assert.strictEqual(def.getQuit(), 1, 'Select+Start quits via gamepad poll in default mode');
   def.ctx.PMZ_MENU.command('f2 1');
   def.ctx.PMZ_MENU.command('pause');
   assert.strictEqual(def.ctx.PMZ_MENU.state().f2Held, false);
   assert.strictEqual(def.ctx.PMZ_MENU.state().paused, false);
   def.ctx.PMZ_MENU.command('menu');
-  assert.strictEqual(def.ctx.PMZ_MENU.state().open, true);
+  assert.strictEqual(def.ctx.PMZ_MENU.state().open, false);
   def.ctx.PMZ_MENU.command('quit');
-  assert.strictEqual(def.getQuit(), 1);
+  assert.strictEqual(def.getQuit(), 2);
 
-  // 2. Handheld hotkey mode (POCKETMZ_HANDHELD_HOTKEYS=1): connects to 127.0.0.1:9334 and handles all F2 combos
+  // 2. Handheld hotkey mode (POCKETMZ_HANDHELD_HOTKEYS=1): connects to 127.0.0.1:9334, disables Select+X/Select+Start poll, handles all F2 combos
   const hh = runMenu(true);
   assert.deepStrictEqual(hh.netCalls, [[9334, '127.0.0.1']]);
   assert.strictEqual(hh.ctx.PMZ_MENU.state().handheldHotkeys, true);
+  assert.strictEqual(hh.intervals.filter(x => x.ms === 80).length, 0, 'handheld mode disables NW.js Select+X/Select+Start poll');
   hh.sock.emit('data', 'f2 1\n');
   assert.strictEqual(hh.ctx.PMZ_MENU.state().f2Held, true);
   assert.strictEqual(hh.getInputClear(), 1);
@@ -4547,6 +4561,62 @@ function testPocketMzMenuHandheldHotkeyIsolation() {
   assert.strictEqual(hh.getQuit(), 1, 'F2+Start (quit) works via nw.App.quit() in both Beta and NW.js');
 }
 
+function testPmzrunSelectStartIsolation() {
+  const src = fs.readFileSync(path.join(REPO, 'beta/src/40-input-mouse.js'), 'utf8');
+  const cut = src.indexOf('// ---------- virtual mouse');
+  const tailStart = src.indexOf('function fireKey(type, code)');
+  const tailEnd = src.indexOf('// play mode: leave after Select+Start');
+  assert.ok(cut > 0 && tailStart > cut && tailEnd > tailStart);
+  const snippet = src.slice(0, cut) + '\n' + src.slice(tailStart, tailEnd) + '\nloadGptk(); globalThis.__testExport = { handleInput };';
+
+  const runInput = (handheldHotkeys) => {
+    const quits = [];
+    const menuCmds = [];
+    const keys = [];
+    const ctx = {
+      proc: { env: handheldHotkeys ? { POCKETMZ_HANDHELD_HOTKEYS: '1' } : {} },
+      GPTK_FILE: '',
+      USER_GPTK: '',
+      PLAY: true,
+      NOQUIT: false,
+      fs: { existsSync: () => false, readFileSync: () => '', statSync: () => ({ mtimeMs: 0, size: 0 }) },
+      ids: {},
+      winListeners: {},
+      doc: {},
+      vmouse: { left: false, right: false, btnSources: { left: new Set(), right: new Set() } },
+      isMenuOpen: () => false,
+      releaseAllMouse: () => {},
+      mousePress: () => {},
+      mouseRelease: () => {},
+      fire: (_, type, ev) => { keys.push([type, ev.keyCode]); },
+      noop: () => {},
+      log: () => {},
+      requestQuit: (why) => { quits.push(why); },
+      PMZ_MENU: { command: (cmd) => { menuCmds.push(cmd); } },
+      Set, Map, Object, Array, String, Math, JSON, parseFloat, isFinite,
+      setInterval: () => ({ unref() {} }),
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(snippet, ctx);
+    ctx.__testExport.handleInput({ type: 'buttondown', button: 'back' });
+    ctx.__testExport.handleInput({ type: 'buttondown', button: 'start' });
+    ctx.__testExport.handleInput({ type: 'buttonup', button: 'start' });
+    ctx.__testExport.handleInput({ type: 'buttondown', button: 'x' });
+    return { quits, menuCmds, keys };
+  };
+
+  // Default Port mode (0/unset): Select+Start quits and Select+X toggles menu
+  const def = runInput(false);
+  assert.deepStrictEqual(def.quits, ['Select+Start'], 'default Beta mode must quit on Select+Start');
+  assert.deepStrictEqual(def.menuCmds, ['menu'], 'default Beta mode must toggle menu on Select+X');
+
+  // GKD handheld hotkey mode (1): Select+Start and Select+X are ignored, only F2 combos quit/menu
+  const hh = runInput(true);
+  assert.deepStrictEqual(hh.quits, [], 'handheld mode must NOT quit on Select+Start');
+  assert.deepStrictEqual(hh.menuCmds, [], 'handheld mode must NOT toggle menu on Select+X');
+  assert.ok(hh.keys.length >= 2, 'back/start/x still pass through to mapped keys cleanly');
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -4566,4 +4636,5 @@ testMzNrpStateExCache();
 testMzBattleGaugeAndLlExOpt();
 testWebglStencilMaskUint32AndWindowLayerMask();
 testPocketMzMenuHandheldHotkeyIsolation();
+testPmzrunSelectStartIsolation();
 console.log('[test-p2-p22-p23] OK');

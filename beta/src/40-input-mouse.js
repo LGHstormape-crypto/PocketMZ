@@ -3,6 +3,7 @@
 // mousemove/mousedown/mouseup events on `document` / canvas (rmmz/rpg Input & TouchInput listen there).
 // Pad buttons follow the exact same gptk map as the NW.js runtime (live-reloaded when edited in PocketMZ_Menu).
 const INPUTLOG = proc.env.PMZ_INPUTLOG === '1';
+const HANDHELD_HOTKEYS = proc.env.POCKETMZ_HANDHELD_HOTKEYS === '1';
 const JSKEY = { enter: 13, return: 13, esc: 27, escape: 27, shift: 16, ctrl: 17, alt: 18, space: 32, tab: 9, backspace: 8, pageup: 33, pagedown: 34, home: 36, end: 35,
   left: 37, up: 38, right: 39, down: 40, insert: 45, delete: 46 };
 for (let i = 0; i < 26; i++) JSKEY[String.fromCharCode(97 + i)] = 65 + i;
@@ -247,15 +248,17 @@ function handleInput(e) {
       const down = e.type === 'buttondown', b = e.button;
       if (down) {
         btnDown.add(b);
-        if ((b === 'start' && btnDown.has('back')) || (b === 'back' && btnDown.has('start'))) {
-          releaseAllKeys(); releaseAllMouse();
-          quitCombo();
-          return;
-        }
-        if ((b === 'x' && btnDown.has('back')) || (b === 'back' && btnDown.has('x'))) {
-          releaseAllKeys(); releaseAllMouse();
-          toggleMenuCombo();
-          return;
+        if (!HANDHELD_HOTKEYS) {
+          if ((b === 'start' && btnDown.has('back')) || (b === 'back' && btnDown.has('start'))) {
+            releaseAllKeys(); releaseAllMouse();
+            quitCombo();
+            return;
+          }
+          if ((b === 'x' && btnDown.has('back')) || (b === 'back' && btnDown.has('x'))) {
+            releaseAllKeys(); releaseAllMouse();
+            toggleMenuCombo();
+            return;
+          }
         }
       } else {
         btnDown.delete(b);

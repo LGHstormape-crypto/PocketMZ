@@ -292,7 +292,7 @@ function guardBoot() {
 async function playDrive() {
   if (GUARD) guardBoot();
   await until(() => typeof SceneManager !== 'undefined' && SceneManager._scene, 120000, 'first scene');
-  log('PLAY: first scene ' + SceneManager._scene.constructor.name + ', saves in ' + SAVE_DIR + '; quit with Select+Start');
+  log('PLAY: first scene ' + SceneManager._scene.constructor.name + ', saves in ' + SAVE_DIR + '; quit with ' + (HANDHELD_HOTKEYS ? 'F2+Start' : 'Select+Start'));
   if (proc.env.PMZ_PROFLOG === '1') profLoop().catch(e => log('profLoop failed', e && e.stack));
   if (proc.env.PMZ_PLAYSELFTEST === '1') {   // self-ending check of the play-mode quit path (needs SAVE_DIR: never the real save dir)
     if (!proc.env.SAVE_DIR) { log('PLAYSELFTEST needs SAVE_DIR'); return finish(2); }
