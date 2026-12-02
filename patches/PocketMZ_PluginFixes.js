@@ -1079,35 +1079,132 @@
         };
     }
 // --- module: patches/src/fixes/11-ll-variable-window.js ---
-    // ---- LL_VariableWindowMV / MV2 / MV3 (MV: avoid 4x full-screen Window bitmaps on Scene_Map) ----
-    if (Utils.RPGMAKER_NAME === "MV" &&
-        String((window.process && process.env && process.env.POCKETMZ_LLVAR_FIX) || "on").toLowerCase() !== "off" &&
-        (hasPlugin("LL_VariableWindowMV") || hasPlugin("LL_VariableWindowMV2") || hasPlugin("LL_VariableWindowMV3")) &&
+    // ---- LL_VariableWindow (MZ) & LL_VariableWindowMV / MV2 / MV3 (MV) ----
+    //   1. Avoid 4x full-screen Window bitmaps on Scene_Map init (Rectangle on MZ, w/h on MV)
+    //   2. Dirty-check Window_ExVariableWindow.update() -> refresh() to avoid per-frame clear()+drawText()
+    if (String((window.process && process.env && process.env.POCKETMZ_LLVAR_FIX) || "on").toLowerCase() !== "off" &&
+        (hasPlugin("LL_VariableWindow") || hasPlugin("LL_VariableWindowMV") ||
+         hasPlugin("LL_VariableWindowMV2") || hasPlugin("LL_VariableWindowMV3")) &&
         window.Window_Base && Window_Base.prototype.initialize &&
         !Window_Base.prototype.initialize._pmzLlVarFix) {
-        const _llWbInit = Window_Base.prototype.initialize;
-        const wrappedLlWbInit = function(x, y, w, h) {
-            if (this.constructor && this.constructor.name === "Window_ExVariableWindow" &&
-                w === Graphics.boxWidth && h === Graphics.boxHeight && typeof this.fittingHeight === "function") {
-                h = this.fittingHeight(1);
+        const readStr = (fn, def) => {
+            try { return typeof fn === "function" ? String(fn()) : def; } catch (e) { return def; }
+        };
+        const patchVarWindowProto = proto => {
+            if (!proto || typeof proto.update !== "function" || typeof proto.refresh !== "function") return;
+            if (!proto.update._pmzLlVarUpd) {
+                const _origUpd = proto.update;
+                const wrappedUpd = function() {
+                    this._pmzInVarUpd = true;
+                    try {
+                        return _origUpd.apply(this, arguments);
+                    } finally {
+                        this._pmzInVarUpd = false;
+                    }
+                };
+                wrappedUpd._pmzLlVarUpd = true;
+                proto.update = wrappedUpd;
             }
-            return _llWbInit.call(this, x, y, w, h);
+            if (!proto.refresh._pmzLlVarRef) {
+                const _origRef = proto.refresh;
+                const wrappedRef = function() {
+                    if (!this._pmzInVarUpd) {
+                        this._pmzVarInKey = null;
+                        return _origRef.apply(this, arguments);
+                    }
+                    const vis = this.visible ? 1 : 0;
+                    const id = this._windowId;
+                    let varId = null;
+                    try { varId = typeof this.getVariableId === "function" ? this.getVariableId() : null; } catch (e) { varId = null; }
+                    let swId = null;
+                    try { swId = typeof this.getSwitchId === "function" ? this.getSwitchId() : null; } catch (e) { swId = null; }
+                    const swVal = (swId && window.$gameSwitches && typeof $gameSwitches.value === "function")
+                        ? ($gameSwitches.value(swId) ? 1 : 0) : "";
+                    const bw = (window.Graphics && Graphics.boxWidth) || 0;
+                    const bh = (window.Graphics && Graphics.boxHeight) || 0;
+                    let inKey = null;
+                    if (!varId) {
+                        inKey = "0|" + vis + "|" + id + "|" + swId + ":" + swVal;
+                    } else {
+                        const varName = (window.$dataSystem && $dataSystem.variables) ? String($dataSystem.variables[varId] || "") : "";
+                        if (varName.indexOf("\\") < 0 && varName.indexOf("\x1b") < 0) {
+                            let valRaw = "";
+                            if (window.$gameVariables && typeof $gameVariables.value === "function") {
+                                valRaw = $gameVariables.value(varId);
+                            }
+                            const valStr = (typeof valRaw === "object" && valRaw !== null) ? "" : String(valRaw);
+                            if (typeof valRaw !== "object" || valRaw === null) {
+                                const gx = readStr(() => this.getX(), "");
+                                const gy = readStr(() => this.getY(), "");
+                                const gw = readStr(() => this.windowWidth(), "");
+                                const gh = readStr(() => this.windowHeight(), "");
+                                const glw = readStr(() => this.labelWidth(), "");
+                                inKey = "1|" + vis + "|" + id + "|" + varId + "|" + swId + ":" + swVal + "|" +
+                                    varName + "|" + valStr + "|" + gx + "," + gy + "|" + gw + "x" + gh + "|" + glw + "|" + bw + "x" + bh;
+                            }
+                        }
+                    }
+                    if (inKey !== null && this._pmzVarInKey === inKey &&
+                        this._pmzVarOutX === this.x && this._pmzVarOutY === this.y &&
+                        this._pmzVarOutW === this.width && this._pmzVarOutH === this.height &&
+                        this._pmzVarContents === this.contents) {
+                        return;
+                    }
+                    const r = _origRef.apply(this, arguments);
+                    this._pmzVarInKey = inKey;
+                    this._pmzVarOutX = this.x;
+                    this._pmzVarOutY = this.y;
+                    this._pmzVarOutW = this.width;
+                    this._pmzVarOutH = this.height;
+                    this._pmzVarContents = this.contents;
+                    return r;
+                };
+                wrappedRef._pmzLlVarRef = true;
+                proto.refresh = wrappedRef;
+            }
+        };
+
+        const _llWbInit = Window_Base.prototype.initialize;
+        const wrappedLlWbInit = function() {
+            if (this.constructor && this.constructor.name === "Window_ExVariableWindow") {
+                patchVarWindowProto(Object.getPrototypeOf(this));
+                if (arguments.length >= 1 && arguments[0] && typeof arguments[0] === "object" &&
+                    "width" in arguments[0] && "height" in arguments[0]) {
+                    const rect = arguments[0];
+                    if (window.Graphics && rect.width === Graphics.boxWidth && rect.height === Graphics.boxHeight &&
+                        typeof this.fittingHeight === "function") {
+                        const fh = this.fittingHeight(1);
+                        arguments[0] = typeof window.Rectangle === "function"
+                            ? new window.Rectangle(rect.x || 0, rect.y || 0, rect.width, fh)
+                            : { x: rect.x || 0, y: rect.y || 0, width: rect.width, height: fh };
+                    }
+                } else if (arguments.length >= 4 && window.Graphics &&
+                    arguments[2] === Graphics.boxWidth && arguments[3] === Graphics.boxHeight &&
+                    typeof this.fittingHeight === "function") {
+                    arguments[3] = this.fittingHeight(1);
+                }
+            }
+            return _llWbInit.apply(this, arguments);
         };
         wrappedLlWbInit._pmzLlVarFix = true;
         Window_Base.prototype.initialize = wrappedLlWbInit;
     }
 // --- module: patches/src/fixes/12-tm-name-pop.js ---
-    // ---- TMNamePop (MV: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
-    if (Utils.RPGMAKER_NAME === "MV" &&
-        String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
+    // ---- TMNamePop (MV & MZ: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("TMNamePop") && window.Sprite_Character &&
         Sprite_Character.prototype.updateNamePop && !Sprite_Character.prototype.updateNamePop._pmzNpFix) {
         const npCache = new Map();
         let npMapId = -1;
         const releaseNpBmp = b => {
+            if (!b) return;
             try {
-                if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
-                if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
+                if (typeof b.destroy === "function") {
+                    b.destroy();
+                } else {
+                    if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
+                    if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
+                }
             } catch (e) {}
         };
         const clearNpCache = () => {
@@ -1328,23 +1425,36 @@
         Window_MessageEx.prototype.update = wrappedWmExUpdate;
     }
 // --- module: patches/src/fixes/15-dtext-picture.js ---
-    // ---- DTextPicture (MV: deterministic key + LRU Bitmap cache + Cairo canvas release) ----
-    if (Utils.RPGMAKER_NAME === "MV" &&
-        String((window.process && process.env && process.env.POCKETMZ_DTEXT_FIX) || "on").toLowerCase() !== "off" &&
+    // ---- DTextPicture (MV & MZ: deterministic key + LRU Bitmap cache + canvas release) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_DTEXT_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("DTextPicture") &&
         window.Game_Picture && window.Sprite_Picture &&
         Sprite_Picture.prototype.makeDynamicBitmap &&
         !Sprite_Picture.prototype.makeDynamicBitmap._pmzDTextFix) {
-        const dtextKey = info => "pmz_dt:" + [
-            info.value, info.size || 0, info.align || 0,
-            info.color || "", info.font || "", info.windowFrame ? 1 : 0
+        const dtParams = (window.PluginManager && typeof PluginManager.parameters === "function")
+            ? PluginManager.parameters("DTextPicture") : null;
+        const dtWidthVar = dtParams ? Number(dtParams.widthVariable || 0) : 0;
+        const dtHeightVar = dtParams ? Number(dtParams.heightVariable || 0) : 0;
+        const dtextKey = (info, renderedText) => "pmz_dt:" + [
+            renderedText !== undefined && renderedText !== null ? renderedText : info.value,
+            info.size || 0, info.align || 0,
+            info.color || "", info.font || "", info.windowFrame ? 1 : 0,
+            info.lineHeight || 0, info.gradationLeft || 0, info.gradationRight || 0,
+            info.pictureWidth || 0, info.pictureHeight || 0, info.vertical ? 1 : 0
         ].join("\x1f");
+        const hasCanvas = b => !!(b && ((b.__canvas && b.__canvas.width > 0) || (b._canvas && b._canvas.width > 0)));
         const releaseBmp = b => {
-            if (!b || b._url || !b.__canvas) return;
+            if (!b || b._url || (!b.__canvas && !b._canvas)) return;
             try {
-                if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
-                b.__canvas.width = 0; b.__canvas.height = 0;
-                b.__canvas = null; b.__context = null;
+                if (typeof b.destroy === "function") {
+                    b.destroy();
+                } else {
+                    if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
+                    if (b.__canvas) {
+                        b.__canvas.width = 0; b.__canvas.height = 0;
+                        b.__canvas = null; b.__context = null;
+                    }
+                }
             } catch (e) {}
         };
         const isBmpInUse = bmp => {
@@ -1363,14 +1473,28 @@
         const _gpShow = Game_Picture.prototype.show;
         Game_Picture.prototype.show = function() {
             const r = _gpShow.apply(this, arguments);
-            if (this.dTextInfo) this._name = dtextKey(this.dTextInfo);
+            if (this.dTextInfo) {
+                const rendered = typeof this.getDText === "function" ? this.getDText() : this.dTextInfo.value;
+                this._name = dtextKey(this.dTextInfo, rendered);
+            }
             return r;
         };
         if (Game_Picture.prototype.updateDTextVariable) {
             const _gpUpdDt = Game_Picture.prototype.updateDTextVariable;
             Game_Picture.prototype.updateDTextVariable = function() {
                 const r = _gpUpdDt.apply(this, arguments);
-                if (this.dTextInfo) this._name = dtextKey(this.dTextInfo);
+                if (this.dTextInfo) this._name = dtextKey(this.dTextInfo, this.dTextInfo.value);
+                return r;
+            };
+        }
+        if (Game_Picture.prototype.updateDText) {
+            const _gpUpdDtMz = Game_Picture.prototype.updateDText;
+            Game_Picture.prototype.updateDText = function() {
+                const r = _gpUpdDtMz.apply(this, arguments);
+                if (this.dTextInfo) {
+                    const rendered = typeof this.getDText === "function" ? this.getDText() : this._dTextValue;
+                    this._name = dtextKey(this.dTextInfo, rendered);
+                }
                 return r;
             };
         }
@@ -1383,27 +1507,37 @@
             if (old && old._pmzDText && !old._pmzDTextCached) releaseBmp(old);
             const info = this.dTextInfo;
             if (!info) return _makeDyn.apply(this, arguments);
-            const key = dtextKey(info);
+            const pic = typeof this.picture === "function" ? this.picture() : null;
+            const rendered = (pic && typeof pic.getDText === "function") ? pic.getDText() : info.value;
+            const key = dtextKey(info, rendered);
             const cached = cache.get(key);
-            if (cached && cached.__canvas && cached.__canvas.width > 0) {
+            if (cached && hasCanvas(cached)) {
                 cache.delete(key);
                 cache.set(key, cached);
                 this.bitmap = cached;
-                this._colorTone = [0, 0, 0, 0];
+                if (dtWidthVar && window.$gameVariables) $gameVariables.setValue(dtWidthVar, cached.width);
+                if (dtHeightVar && window.$gameVariables) $gameVariables.setValue(dtHeightVar, cached.height);
+                if (typeof this.setColorTone === "function") this.setColorTone([0, 0, 0, 0]);
+                else this._colorTone = [0, 0, 0, 0];
                 if (this._frameWindow && this.removeFrameWindow) this.removeFrameWindow();
-                if (info.windowFrame && this.makeFrameWindow && window.SceneManager && SceneManager.getHiddenWindow) {
-                    this.hiddenWindow = SceneManager.getHiddenWindow();
-                    this.hiddenWindow.resetFontSettings(info);
-                    const scaleX = this.picture() ? this.picture().scaleX() / 100 : 1;
-                    const scaleY = this.picture() ? this.picture().scaleY() / 100 : 1;
+                if (info.windowFrame && this.makeFrameWindow) {
+                    const hasHidden = !!(window.SceneManager && typeof SceneManager.getHiddenWindow === "function");
+                    if (hasHidden) {
+                        this.hiddenWindow = SceneManager.getHiddenWindow();
+                        if (this.hiddenWindow && typeof this.hiddenWindow.resetFontSettings === "function") {
+                            this.hiddenWindow.resetFontSettings(info);
+                        }
+                    }
+                    const scaleX = pic ? pic.scaleX() / 100 : 1;
+                    const scaleY = pic ? pic.scaleY() / 100 : 1;
                     this.makeFrameWindow(cached.width * scaleX, cached.height * scaleY);
-                    this.hiddenWindow = null;
+                    if (hasHidden) this.hiddenWindow = null;
                 }
                 return;
             }
             if (cached) cache.delete(key);
             const r = _makeDyn.apply(this, arguments);
-            if (this.bitmap && this.bitmap.__canvas) {
+            if (hasCanvas(this.bitmap)) {
                 this.bitmap._pmzDText = true;
                 this.bitmap._pmzDTextCached = true;
                 cache.set(key, this.bitmap);

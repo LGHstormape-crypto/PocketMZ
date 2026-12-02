@@ -2374,6 +2374,357 @@ function testMvTextureGcMaxIdleOverride() {
   }
 }
 
+function testMzPluginFixesLlVariableTmNamePopAndDText() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const llCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/11-ll-variable-window.js'), 'utf8');
+  const npCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/12-tm-name-pop.js'), 'utf8');
+  const dtCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/15-dtext-picture.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  // 1. LL_VariableWindow on MZ: Rectangle height shrink + dirty-checked update()->refresh()
+  {
+    let initRect = null;
+    let clearCalls = 0;
+    let drawCalls = 0;
+    let refreshExecs = 0;
+    let baseUpdateCalls = 0;
+
+    function Rectangle(x, y, w, h) {
+      this.x = x; this.y = y; this.width = w; this.height = h;
+    }
+    function Window_Base(rect) {
+      initRect = rect;
+      this.x = rect.x;
+      this.y = rect.y;
+      this.width = rect.width;
+      this.height = rect.height;
+      this.visible = true;
+      this.contents = {
+        clear() { clearCalls++; },
+      };
+    }
+    Window_Base.prototype.fittingHeight = function (lines) { return lines * 36 + 8; };
+    Window_Base.prototype.update = function () { baseUpdateCalls++; };
+    Window_Base.prototype.itemPadding = function () { return 8; };
+    Window_Base.prototype.changeTextColor = function () {};
+    Window_Base.prototype.resetTextColor = function () {};
+    Window_Base.prototype.systemColor = function () { return '#88ccff'; };
+    Window_Base.prototype.drawText = function () { drawCalls++; };
+
+    function Window_ExVariableWindow() {
+      const rect = new Rectangle(0, 0, ctx.Graphics.boxWidth, ctx.Graphics.boxHeight);
+      Window_Base.prototype.initialize.call(this, rect);
+      this.width = 0;
+      this.height = 0;
+      this._windowId = 1;
+    }
+    Window_ExVariableWindow.prototype = Object.create(Window_Base.prototype);
+    Window_ExVariableWindow.prototype.constructor = Window_ExVariableWindow;
+    Window_Base.prototype.initialize = Window_Base;
+    Window_ExVariableWindow.prototype.update = function () {
+      Window_Base.prototype.update.call(this);
+      this.refresh();
+    };
+    Window_ExVariableWindow.prototype.windowWidth = function () {
+      return ctx.$gameSystem._LL_VariableWindow[this._windowId].width;
+    };
+    Window_ExVariableWindow.prototype.labelWidth = function () {
+      return Math.floor(this.windowWidth() * 0.6);
+    };
+    Window_ExVariableWindow.prototype.windowHeight = function () { return this.fittingHeight(1); };
+    Window_ExVariableWindow.prototype.getVariableId = function () {
+      return ctx.$gameSystem._LL_VariableWindow[this._windowId].variableId;
+    };
+    Window_ExVariableWindow.prototype.getX = function () {
+      return ctx.$gameSystem._LL_VariableWindow[this._windowId].x;
+    };
+    Window_ExVariableWindow.prototype.getY = function () {
+      return ctx.$gameSystem._LL_VariableWindow[this._windowId].y;
+    };
+    Window_ExVariableWindow.prototype.refresh = function () {
+      refreshExecs++;
+      if (this.getVariableId()) {
+        this.width = this.windowWidth();
+        this.height = this.windowHeight();
+        this.x = Number(this.getX() || 0);
+        this.y = Number(this.getY() || 0);
+        this.contents.clear();
+        this.drawText(ctx.$dataSystem.variables[this.getVariableId()], 8, 0, this.labelWidth());
+        this.drawText(ctx.$gameVariables.value(this.getVariableId()), this.labelWidth() + 8, 0, 100);
+      } else {
+        this.width = 0;
+        this.height = 0;
+      }
+    };
+
+    const vars = { 1: 100 };
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Utils: { RPGMAKER_NAME: 'MZ' },
+      $plugins: [{ name: 'LL_VariableWindow', status: true }],
+      Graphics: { boxWidth: 816, boxHeight: 624 },
+      Rectangle,
+      Window_Base,
+      $dataSystem: { variables: ['', 'Gold'] },
+      $gameVariables: { value: (id) => vars[id] || 0, setValue: (id, v) => { vars[id] = v; } },
+      $gameSystem: { _LL_VariableWindow: { 1: { variableId: 1, x: '408', y: '60', width: 400 } } },
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + llCode + '\n' + ftr, ctx);
+
+    const win = new Window_ExVariableWindow();
+    assert.strictEqual(initRect.height, 44, 'MZ Rectangle height must shrink from 624 to fittingHeight(1)');
+
+    // 10 frames without change -> refresh runs once
+    for (let i = 0; i < 10; i++) win.update();
+    assert.strictEqual(baseUpdateCalls, 10);
+    assert.strictEqual(refreshExecs, 1);
+    assert.strictEqual(clearCalls, 1);
+    assert.strictEqual(drawCalls, 2);
+
+    // Variable value changes -> refreshes once, then skips steady frames
+    vars[1] = 250;
+    for (let i = 0; i < 5; i++) win.update();
+    assert.strictEqual(refreshExecs, 2);
+    assert.strictEqual(clearCalls, 2);
+    assert.strictEqual(drawCalls, 4);
+
+    // Visibility / geometry changes trigger refresh; hiding resets when variable cleared
+    win.visible = false;
+    win.update();
+    win.update();
+    assert.strictEqual(refreshExecs, 3);
+
+    // Explicit direct refresh() outside update() always runs
+    win.refresh();
+    assert.strictEqual(refreshExecs, 4);
+
+    // Config cleared (hideWindow) -> refreshes once and shrinks to 0x0, steady afterward
+    ctx.$gameSystem._LL_VariableWindow[1] = { variableId: null, x: 0, y: 0, width: 0 };
+    win.visible = true;
+    for (let i = 0; i < 5; i++) win.update();
+    assert.strictEqual(refreshExecs, 5);
+    assert.strictEqual(win.width, 0);
+    assert.strictEqual(win.height, 0);
+  }
+
+  // 2. TMNamePop on MZ: per-map Bitmap cache + Bitmap.destroy() + _gkdOff skip
+  {
+    let npDestroyed = 0;
+    let npRefreshCalls = 0;
+    let curMapId = 109;
+
+    class Bitmap {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+        this._canvas = { width: w, height: h };
+        this.destroyed = false;
+      }
+      destroy() {
+        this.destroyed = true;
+        npDestroyed++;
+      }
+    }
+    function Sprite_NamePop() {
+      this.bitmap = new Bitmap(160, 24);
+      this.x = 0;
+      this.y = 0;
+    }
+    Sprite_NamePop.prototype.refresh = function (text) {
+      npRefreshCalls++;
+      this._drawn = text;
+    };
+    function Sprite_Character(name) {
+      this._character = {
+        _namePop: name,
+        _req: true,
+        _namePopX: 0,
+        _namePopY: 0,
+        isNamePopRequested() { return this._req; },
+        onChangeNamePop() { this._req = false; },
+        namePopOutlineColor() { return 'rgba(0,0,0,0.5)'; },
+      };
+      this._namePop = null;
+      this._namePopSprite = null;
+    }
+    Sprite_Character.prototype.addChild = function () {};
+    Sprite_Character.prototype.removeChild = function () {};
+    Sprite_Character.prototype.namePopShiftX = function () { return 0; };
+    Sprite_Character.prototype.namePopShiftY = function () { return -48; };
+    Sprite_Character.prototype.updateNamePop = function () {
+      if (this._character.isNamePopRequested() || this._namePop !== this._character._namePop) {
+        this._character.onChangeNamePop();
+        this._namePop = this._character._namePop;
+        if (this._namePop) {
+          if (!this._namePopSprite) {
+            this._namePopSprite = new Sprite_NamePop();
+            this.addChild(this._namePopSprite);
+          }
+          this._namePopSprite.refresh(this._namePop, this._character.namePopOutlineColor());
+        }
+      }
+    };
+    function Scene_Title() {}
+    Scene_Title.prototype.create = function () {};
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Utils: { RPGMAKER_NAME: 'MZ' },
+      $plugins: [{ name: 'TMNamePop', status: true }],
+      TMPlugin: { NamePop: { Width: 160, FontSize: 20, OutlineWidth: 4 } },
+      $gameMap: { mapId: () => curMapId },
+      Bitmap,
+      Sprite_Character,
+      Scene_Title,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + npCode + '\n' + ftr, ctx);
+
+    const a = new Sprite_Character('Guard');
+    const b = new Sprite_Character('Guard');
+    const b2 = new Sprite_Character('Guard');
+    a.updateNamePop();   // lazily patches Sprite_NamePop.prototype.refresh
+    b.updateNamePop();   // populates npCache
+    b2.updateNamePop();  // cache hit
+    assert.strictEqual(npRefreshCalls, 2, 'identical MZ TMNamePop text shares cached Bitmap');
+    assert.strictEqual(b._namePopSprite.bitmap, b2._namePopSprite.bitmap);
+
+    const off = new Sprite_Character('FarNpc');
+    off._gkdOff = true;
+    off.updateNamePop();
+    assert.strictEqual(off._namePopSprite, null, 'off-screen character skips NamePop update');
+
+    // Switching map destroys previous map cache via MZ Bitmap.destroy()
+    curMapId = 118;
+    const c = new Sprite_Character('Villager');
+    c.updateNamePop();
+    assert.strictEqual(npDestroyed, 1);
+    assert.strictEqual(npRefreshCalls, 3);
+  }
+
+  // 3. DTextPicture on MZ: updateDText + getDText() cache key + width/height vars + makeFrameWindow
+  {
+    let dynBuilds = 0;
+    let bmpDestroys = 0;
+    let frameWinCreated = 0;
+    const gVars = { 1: 42, 5: 0, 6: 0 };
+
+    class Bitmap {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+        this._canvas = { width: w, height: h };
+      }
+      destroy() {
+        bmpDestroys++;
+        this._canvas.width = 0;
+      }
+    }
+    function Game_Picture() {
+      this._name = '';
+      this.dTextInfo = null;
+      this._dTextValue = null;
+      this._scaleX = 100;
+      this._scaleY = 100;
+    }
+    Game_Picture.prototype.show = function (name) {
+      this._name = name || 'ts';
+      if (this.dTextInfo) this.updateDText();
+    };
+    Game_Picture.prototype.updateDText = function () {
+      const text = String(this.dTextInfo.value).replace(/\\V\[(\d+)\]/gi, (_, id) => String(gVars[id] || 0));
+      if (text !== this._dTextValue) this._name = String(Date.now());
+      this._dTextValue = text;
+    };
+    Game_Picture.prototype.getDText = function () { return this._dTextValue; };
+    Game_Picture.prototype.scaleX = function () { return this._scaleX; };
+    Game_Picture.prototype.scaleY = function () { return this._scaleY; };
+
+    function Sprite_Picture(pic) {
+      this._pic = pic;
+      this.dTextInfo = pic.dTextInfo;
+      this.bitmap = null;
+      this._tone = null;
+      this._frameWindow = null;
+    }
+    Sprite_Picture.prototype.picture = function () { return this._pic; };
+    Sprite_Picture.prototype.setColorTone = function (t) { this._tone = t; };
+    Sprite_Picture.prototype.removeFrameWindow = function () { this._frameWindow = null; };
+    Sprite_Picture.prototype.makeFrameWindow = function (w, h) {
+      frameWinCreated++;
+      this._frameWindow = { w, h };
+    };
+    Sprite_Picture.prototype.makeDynamicBitmap = function () {
+      dynBuilds++;
+      const txt = this.picture().getDText();
+      this.bitmap = new Bitmap(txt.length * 10 + 20, 36);
+      gVars[5] = this.bitmap.width;
+      gVars[6] = this.bitmap.height;
+      if (this.dTextInfo.windowFrame) {
+        this.makeFrameWindow(this.bitmap.width, this.bitmap.height);
+      }
+    };
+    function Scene_Base() {}
+    Scene_Base.prototype.terminate = function () {};
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Utils: { RPGMAKER_NAME: 'MZ' },
+      $plugins: [{ name: 'DTextPicture', status: true }],
+      PluginManager: { parameters: () => ({ widthVariable: '5', heightVariable: '6' }) },
+      $gameVariables: { value: (id) => gVars[id] || 0, setValue: (id, v) => { gVars[id] = v; } },
+      SceneManager: { _scene: { _spriteset: { _pictureContainer: { children: [] } } } },
+      Game_Picture,
+      Sprite_Picture,
+      Scene_Base,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + dtCode + '\n' + ftr, ctx);
+
+    const p1 = new Game_Picture();
+    p1.dTextInfo = { value: 'HP:\\V[1]', size: 24, windowFrame: true };
+    p1.show('');
+    const name1 = p1._name;
+    assert.ok(name1.startsWith('pmz_dt:HP:42'), 'MZ show() sets deterministic key with expanded text');
+
+    const sp1 = new Sprite_Picture(p1);
+    sp1.makeDynamicBitmap();
+    assert.strictEqual(dynBuilds, 1);
+    assert.strictEqual(gVars[5], 70);
+    assert.strictEqual(gVars[6], 36);
+    assert.deepStrictEqual(sp1._frameWindow, { w: 70, h: 36 });
+
+    // Second picture with identical rendered value hits cache, sets width/height vars, rebuilds frameWindow
+    gVars[5] = 0; gVars[6] = 0;
+    const p2 = new Game_Picture();
+    p2.dTextInfo = { value: 'HP:\\V[1]', size: 24, windowFrame: true };
+    p2.show('');
+    assert.strictEqual(p2._name, name1);
+    const sp2 = new Sprite_Picture(p2);
+    sp2.makeDynamicBitmap();
+    assert.strictEqual(dynBuilds, 1, 'MZ DTextPicture cache hit skips rebuild');
+    assert.strictEqual(sp2.bitmap, sp1.bitmap);
+    assert.strictEqual(gVars[5], 70);
+    assert.strictEqual(gVars[6], 36);
+    assert.strictEqual(frameWinCreated, 2);
+
+    // Variable changes -> updateDText() changes key -> cache miss & fresh build
+    gVars[1] = 1000;
+    p2.updateDText();
+    assert.ok(p2._name.startsWith('pmz_dt:HP:1000'));
+    sp2.makeDynamicBitmap();
+    assert.strictEqual(dynBuilds, 2);
+
+    // Scene_Base.terminate destroys cached bitmaps
+    new Scene_Base().terminate();
+    assert.strictEqual(bmpDestroys, 2);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -2384,4 +2735,5 @@ testMvWindowRefreshSameSizeReuse();
 testMvMessageFastTextBatching();
 testMvStorageManagerBackupCopy();
 testMvTextureGcMaxIdleOverride();
+testMzPluginFixesLlVariableTmNamePopAndDText();
 console.log('[test-p2-p22-p23] OK');

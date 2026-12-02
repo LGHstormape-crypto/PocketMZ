@@ -1,14 +1,18 @@
-    // ---- TMNamePop (MV: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
-    if (Utils.RPGMAKER_NAME === "MV" &&
-        String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
+    // ---- TMNamePop (MV & MZ: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("TMNamePop") && window.Sprite_Character &&
         Sprite_Character.prototype.updateNamePop && !Sprite_Character.prototype.updateNamePop._pmzNpFix) {
         const npCache = new Map();
         let npMapId = -1;
         const releaseNpBmp = b => {
+            if (!b) return;
             try {
-                if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
-                if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
+                if (typeof b.destroy === "function") {
+                    b.destroy();
+                } else {
+                    if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
+                    if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
+                }
             } catch (e) {}
         };
         const clearNpCache = () => {
