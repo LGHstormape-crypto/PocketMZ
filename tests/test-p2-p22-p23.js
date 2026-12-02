@@ -3633,6 +3633,165 @@ function testMzMapLightLosslessOptAndGradCache() {
   }
 }
 
+function testMzDarkPlasmaItemWithPartyTraitsCache() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const ptCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/23-party-traits-cache.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  function makeEnv({ withMeta = true, envVars = {} } = {}) {
+    let allItemsCalls = 0;
+    const $dataItems = [
+      null,
+      { id: 1, meta: {} },
+      { id: 2, meta: withMeta ? { partyTraits: 'weapon/1' } : {} },
+      { id: 3, meta: withMeta ? { partyTraits: 'state/2' } : {} },
+      { id: 4, meta: withMeta ? { partyTraits: 'invalid/9' } : {} },
+    ];
+    const $dataWeapons = [
+      null,
+      { id: 1, traits: [{ code: 22, dataId: 0, value: 0.1 }] },
+      { id: 2, meta: withMeta ? { partyTraits: 'armor/1' } : {}, traits: [] },
+    ];
+    const $dataArmors = [
+      null,
+      { id: 1, meta: withMeta ? { partyTraits: 'actor/1' } : {}, traits: [{ code: 21, dataId: 2, value: 1.2 }] },
+    ];
+    const $dataActors = [null, { id: 1, traits: [{ code: 21, dataId: 4, value: 1.1 }] }];
+    const $dataClasses = [null, { id: 1, traits: [{ code: 11, dataId: 1, value: 0.5 }] }];
+    const $dataStates = [null, null, { id: 2, traits: [{ code: 22, dataId: 1, value: 0.2 }] }];
+
+    function Game_Party() {
+      this._items = {};
+      this._weapons = {};
+      this._armors = {};
+    }
+    Game_Party.prototype.items = function () { return Object.keys(this._items).map(id => $dataItems[id]); };
+    Game_Party.prototype.weapons = function () { return Object.keys(this._weapons).map(id => $dataWeapons[id]); };
+    Game_Party.prototype.armors = function () { return Object.keys(this._armors).map(id => $dataArmors[id]); };
+    Game_Party.prototype.allItems = function () {
+      allItemsCalls++;
+      return this.items().concat(this.weapons()).concat(this.armors());
+    };
+    Game_Party.prototype.gainItem = function (item, amount) {
+      const box = item === $dataWeapons[item.id] ? this._weapons : (item === $dataArmors[item.id] ? this._armors : this._items);
+      const next = (box[item.id] || 0) + amount;
+      if (next > 0) box[item.id] = next;
+      else delete box[item.id];
+    };
+    Game_Party.prototype.loseItem = function (item, amount) { this.gainItem(item, -amount); };
+
+    // Exact DarkPlasma_ItemWithPartyTraits plugin behavior
+    Game_Party.prototype.itemsWithPartyTrait = function () {
+      return this.allItems().filter(item => item && item.meta.partyTraits);
+    };
+
+    const baseActorTrait = { id: 'actorBase', traits: [] };
+    function Game_Actor() {}
+    Game_Actor.prototype.traitObjects = function () { return [baseActorTrait]; };
+    const _origActorTraitObjects = Game_Actor.prototype.traitObjects;
+    Game_Actor.prototype.traitObjects = function () {
+      return _origActorTraitObjects.call(this).concat(this.traitObjectsByItem());
+    };
+    Game_Actor.prototype.traitObjectsByItem = function () {
+      return ctx.$gameParty.itemsWithPartyTrait().map(item => {
+        const t = String(item.meta.partyTraits).split('/');
+        switch (t[0]) {
+          case 'actor': return $dataActors[Number(t[1])];
+          case 'class': return $dataClasses[Number(t[1])];
+          case 'weapon': return $dataWeapons[Number(t[1])];
+          case 'armor': return $dataArmors[Number(t[1])];
+          case 'state': return $dataStates[Number(t[1])];
+          default: return undefined;
+        }
+      }).filter(object => !!object && 'traits' in object);
+    };
+
+    const DataManager = { onLoad() {} };
+    const $gameParty = new Game_Party();
+    const ctx = {
+      window: null,
+      process: { env: envVars },
+      $plugins: [{ name: 'DarkPlasma_ItemWithPartyTraits', status: true }],
+      $dataItems, $dataWeapons, $dataArmors, $dataActors, $dataClasses, $dataStates,
+      DataManager,
+      Game_Party,
+      Game_Actor,
+      $gameParty,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + ptCode + '\n' + ftr, ctx);
+    return { ctx, actor: new Game_Actor(), getAllItemsCalls: () => allItemsCalls, resetCalls: () => { allItemsCalls = 0; } };
+  }
+
+  // ① 无变化连续 20 次 traitObjects() 零调用 allItems()，且重复持有只算 1 次
+  {
+    const env = makeEnv({ withMeta: true });
+    const { ctx, actor } = env;
+    ctx.$gameParty.gainItem(ctx.$dataItems[1], 10); // 无 partyTraits
+    ctx.$gameParty.gainItem(ctx.$dataItems[2], 5);  // weapon/1 (重复持有5个仅算1次)
+    ctx.$gameParty.gainItem(ctx.$dataArmors[1], 2); // actor/1
+    ctx.$gameParty.gainItem(ctx.$dataItems[4], 1);  // invalid -> filtered out
+
+    env.resetCalls();
+    for (let i = 0; i < 20; i++) {
+      const tr = actor.traitObjects();
+      assert.strictEqual(tr.length, 3, 'actorBase + weapon/1 + actor/1');
+      assert.strictEqual(tr[1], ctx.$dataWeapons[1]);
+      assert.strictEqual(tr[2], ctx.$dataActors[1]);
+    }
+    assert.strictEqual(env.getAllItemsCalls(), 0, 'steady 20 traitObjects() calls must never call allItems()');
+
+    // ② gainItem / loseItem 及直接篡改 _items[id] 立即失效刷新
+    ctx.$gameParty.gainItem(ctx.$dataItems[3], 1); // state/2 (在 armors[1] 之前)
+    assert.strictEqual(actor.traitObjects().length, 4);
+    assert.strictEqual(actor.traitObjects()[2], ctx.$dataStates[2]);
+    assert.strictEqual(actor.traitObjects()[3], ctx.$dataActors[1]);
+    ctx.$gameParty.loseItem(ctx.$dataItems[2], 5); // lose weapon/1
+    assert.strictEqual(actor.traitObjects().length, 3);
+    // 绕过 gainItem 直接改 _items[2]
+    ctx.$gameParty._items[2] = 1;
+    assert.strictEqual(actor.traitObjects().length, 4);
+    delete ctx.$gameParty._items[2];
+    assert.strictEqual(actor.traitObjects().length, 3);
+    assert.strictEqual(env.getAllItemsCalls(), 0);
+
+    // ③ 外部 .push() 篡改不污染缓存
+    const t1 = actor.traitObjects();
+    const b1 = actor.traitObjectsByItem();
+    const i1 = ctx.$gameParty.itemsWithPartyTrait();
+    t1.push({ polluted: true });
+    b1.push({ polluted: true });
+    i1.push({ polluted: true });
+    assert.strictEqual(actor.traitObjects().length, 3);
+    assert.strictEqual(actor.traitObjectsByItem().length, 2);
+    assert.strictEqual(ctx.$gameParty.itemsWithPartyTrait().length, 3); // items[3], items[4](invalid target), armors[1]
+
+    // ⑤ 外部覆盖 itemsWithPartyTrait 时安全回退原 traitObjectsByItem
+    let customCalled = 0;
+    ctx.$gameParty.itemsWithPartyTrait = function () {
+      customCalled++;
+      return [ctx.$dataItems[2]];
+    };
+    const fb = actor.traitObjects();
+    assert.strictEqual(customCalled, 1);
+    assert.strictEqual(fb.length, 2);
+    assert.strictEqual(fb[1], ctx.$dataWeapons[1]);
+  }
+
+  // ④ 数据库无任何 partyTraits 物品时快速返回空，零调用 allItems()
+  {
+    const env = makeEnv({ withMeta: false });
+    const { ctx, actor } = env;
+    ctx.$gameParty.gainItem(ctx.$dataItems[1], 3);
+    ctx.$gameParty.gainItem(ctx.$dataItems[2], 2);
+    for (let i = 0; i < 10; i++) {
+      assert.strictEqual(actor.traitObjects().length, 1);
+      assert.strictEqual(ctx.$gameParty.itemsWithPartyTrait().length, 0);
+    }
+    assert.strictEqual(env.getAllItemsCalls(), 0);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -3647,4 +3806,5 @@ testMzPluginFixesLlVariableTmNamePopAndDText();
 testMzNuunPassiveSkillCache();
 testMzFilterControllerAndIbsDirtyOpt();
 testMzMapLightLosslessOptAndGradCache();
+testMzDarkPlasmaItemWithPartyTraitsCache();
 console.log('[test-p2-p22-p23] OK');

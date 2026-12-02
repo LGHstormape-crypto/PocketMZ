@@ -73,6 +73,7 @@ const TARGETS = [
       'patches/src/fixes/20-mog-party-hud.js',
       'patches/src/fixes/21-filter-opt.js',
       'patches/src/fixes/22-filtercontroller-ibs.js',
+      'patches/src/fixes/23-party-traits-cache.js',
       'patches/src/fixes/99-footer.js',
     ],
   },
