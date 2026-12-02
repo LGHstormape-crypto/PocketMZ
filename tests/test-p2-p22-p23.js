@@ -2317,6 +2317,63 @@ function testMvStorageManagerBackupCopy() {
   }
 }
 
+function testMvTextureGcMaxIdleOverride() {
+  const gcCode = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/30-windows-gc.js'), 'utf8');
+
+  // 1. Existing _renderer.textureGC (maxIdle=1) fixed at load time, and late _createRenderer fixed too
+  {
+    const Graphics = {
+      _renderer: { textureGC: { maxIdle: 1, checkCountMax: 600 } },
+      _createRenderer() {
+        this._renderer = { textureGC: { maxIdle: 1, checkCountMax: 600 } };
+      },
+    };
+    const PIXI = { settings: { GC_MAX_IDLE: 3600, GC_MAX_CHECK_COUNT: 600 } };
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Graphics,
+      PIXI,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext('(function(){\n' + gcCode + '\n})();', ctx);
+
+    assert.strictEqual(PIXI.settings.GC_MAX_IDLE, 900);
+    assert.strictEqual(PIXI.settings.GC_MAX_CHECK_COUNT, 300);
+    assert.strictEqual(Graphics._renderer.textureGC.maxIdle, 900);
+    assert.strictEqual(Graphics._renderer.textureGC.checkCountMax, 300);
+
+    // Simulate MV 1.6 Graphics._createRenderer resetting maxIdle back to 1 on renderer creation
+    Graphics._createRenderer();
+    assert.strictEqual(Graphics._createRenderer._pmzTexGc, true);
+    assert.strictEqual(Graphics._renderer.textureGC.maxIdle, 900);
+    assert.strictEqual(Graphics._renderer.textureGC.checkCountMax, 300);
+  }
+
+  // 2. POCKETMZ_TEX_GC_IDLE env override respected in both paths
+  {
+    const Graphics = {
+      _renderer: null,
+      _createRenderer() {
+        this._renderer = { textureGC: { maxIdle: 1, checkCountMax: 600 } };
+      },
+    };
+    const PIXI = { settings: { GC_MAX_IDLE: 3600, GC_MAX_CHECK_COUNT: 600 } };
+    const ctx = {
+      window: null,
+      process: { env: { POCKETMZ_TEX_GC_IDLE: '600' } },
+      Graphics,
+      PIXI,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext('(function(){\n' + gcCode + '\n})();', ctx);
+    assert.strictEqual(PIXI.settings.GC_MAX_IDLE, 600);
+    Graphics._createRenderer();
+    assert.strictEqual(Graphics._renderer.textureGC.maxIdle, 600);
+    assert.strictEqual(Graphics._renderer.textureGC.checkCountMax, 300);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -2326,4 +2383,5 @@ testMvImgScaleDiskCachePassthrough();
 testMvWindowRefreshSameSizeReuse();
 testMvMessageFastTextBatching();
 testMvStorageManagerBackupCopy();
+testMvTextureGcMaxIdleOverride();
 console.log('[test-p2-p22-p23] OK');

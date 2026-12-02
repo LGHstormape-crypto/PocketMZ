@@ -93,11 +93,38 @@
     // 8. PIXI texture GC sooner (same as PocketMZ_Handheld.js section 5). GPU memory is system
     //    RAM here (panfrost buffers count as shared memory of the game); PIXI v4 keeps the texture
     //    of a bitmap nobody draws any more for 3600 frames. Old windows, menu backgrounds and
-    //    pictures of the previous scenes. (MV 1.6 itself sets maxIdle = 1 on its renderer after
-    //    creating it, which stays; this covers older MV cores.)
-    if (window.PIXI && PIXI.settings && "GC_MAX_IDLE" in PIXI.settings) {
-        PIXI.settings.GC_MAX_IDLE = 900;           // frames (~15 s)
-        PIXI.settings.GC_MAX_CHECK_COUNT = 300;
-        const gc = Graphics._renderer && Graphics._renderer.textureGC;   // renderer made already?
-        if (gc) { gc.maxIdle = 900; gc.checkCountMax = 300; }
+    //    pictures of the previous scenes. MV 1.6 Graphics._createRenderer overwrites maxIdle = 1
+    //    after creating _renderer, which evicts any texture idle >= 2 frames every 301 frames and
+    //    triggers cyclic texImage2D re-upload spikes; keep it at TEX_GC_MAX_IDLE (~15 s) instead.
+    {
+        const _texGcRaw = window.process && process.env && process.env.POCKETMZ_TEX_GC_IDLE;
+        const _texGcParsed = (_texGcRaw !== undefined && _texGcRaw !== "") ? parseInt(_texGcRaw, 10) : 900;
+        const TEX_GC_MAX_IDLE = (Number.isFinite(_texGcParsed) && _texGcParsed >= 0) ? _texGcParsed : 900;
+        const TEX_GC_CHECK_COUNT = 300;
+        if (window.PIXI && PIXI.settings && "GC_MAX_IDLE" in PIXI.settings) {
+            PIXI.settings.GC_MAX_IDLE = TEX_GC_MAX_IDLE;           // frames (~15 s)
+            PIXI.settings.GC_MAX_CHECK_COUNT = TEX_GC_CHECK_COUNT;
+        }
+        const applyTexGcSettings = function(renderer) {
+            const gc = renderer && renderer.textureGC;
+            if (gc) {
+                gc.maxIdle = TEX_GC_MAX_IDLE;
+                gc.checkCountMax = TEX_GC_CHECK_COUNT;
+            }
+        };
+        if (window.Graphics) {
+            if (Graphics._renderer) {
+                applyTexGcSettings(Graphics._renderer);
+            }
+            if (typeof Graphics._createRenderer === "function" && !Graphics._createRenderer._pmzTexGc) {
+                const _origCreateRenderer = Graphics._createRenderer;
+                const wrappedCreateRenderer = function() {
+                    const r = _origCreateRenderer.apply(this, arguments);
+                    applyTexGcSettings((this && this._renderer) || r);
+                    return r;
+                };
+                wrappedCreateRenderer._pmzTexGc = true;
+                Graphics._createRenderer = wrappedCreateRenderer;
+            }
+        }
     }
