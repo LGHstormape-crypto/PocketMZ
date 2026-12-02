@@ -9,6 +9,37 @@ function parseMemInfo(text) {
   };
 }
 
+function parseProcStatusSwapMB(text) {
+  const m = /^VmSwap:\s+(\d+)/m.exec(String(text || ''));
+  return m ? Number(m[1]) / 1024 : null;
+}
+
+function readProcessSwapMB(fsMod) {
+  if (!fsMod || typeof fsMod.readFileSync !== 'function') return null;
+  try {
+    const cg = fsMod.readFileSync('/proc/self/cgroup', 'utf8');
+    const m = /^0::(.+)$/m.exec(cg);
+    if (m) {
+      const rel = m[1].trim();
+      if (rel && rel !== '/') {
+        const bases = ['/sys/fs/cgroup/unified', '/sys/fs/cgroup'];
+        for (let i = 0; i < bases.length; i++) {
+          const p = bases[i] + rel + '/memory.swap.current';
+          try {
+            const raw = String(fsMod.readFileSync(p, 'utf8')).trim();
+            if (/^\d+$/.test(raw)) return Number(raw) / 1048576;
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+  try {
+    return parseProcStatusSwapMB(fsMod.readFileSync('/proc/self/status', 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
 function atomicWriteFileSync(fsMod, filePath, data, encoding) {
   const tmp = filePath + '.pmz.tmp';
   try {
@@ -23,21 +54,26 @@ function atomicWriteFileSync(fsMod, filePath, data, encoding) {
 }
 
 function createMemGuard(opts) {
-  const softMB = opts.softMB !== undefined ? Number(opts.softMB) : 160;
+  const softMB = opts.softMB !== undefined ? Number(opts.softMB) : 240;
   const hardMB = opts.hardMB !== undefined ? Number(opts.hardMB) : 120;
   const swapHardMB = opts.swapHardMB !== undefined ? Number(opts.swapHardMB) : 120;
   const critMB = opts.critMB !== undefined ? Number(opts.critMB) : 80;
   const hardStreak = opts.hardStreak !== undefined ? Math.max(1, Number(opts.hardStreak)) : 3;
-  const shrinkCooldownMs = opts.shrinkCooldownMs !== undefined ? Number(opts.shrinkCooldownMs) : 8000;
+  const shrinkCooldownMs = opts.shrinkCooldownMs !== undefined ? Number(opts.shrinkCooldownMs) : 25000;
   const saveGraceMs = opts.saveGraceMs !== undefined ? Number(opts.saveGraceMs) : 3000;
+  const swapSoftInitMB = opts.swapSoftInitMB !== undefined ? Number(opts.swapSoftInitMB) : 80;
+  const swapSoftStepMB = opts.swapSoftStepMB !== undefined ? Number(opts.swapSoftStepMB) : 32;
+  const swapSoftResetMB = opts.swapSoftResetMB !== undefined ? Number(opts.swapSoftResetMB) : 64;
   const now = opts.now || (() => Date.now());
   const readMemInfo = opts.readMemInfo;
+  const readProcSwapMB = opts.readProcSwapMB;
   const onShrink = opts.onShrink || (() => {});
   const getPendingSaves = opts.getPendingSaves || (() => 0);
   const onTerminate = opts.onTerminate || (() => {});
   const log = opts.log || (() => {});
 
   let lastShrinkAt = -Infinity;
+  let swapWatermarkMB = swapSoftInitMB;
   let streak = 0;
   let graceStartAt = null;
   let terminated = false;
@@ -48,12 +84,26 @@ function createMemGuard(opts) {
     if (!info || info.memAvailableKB === null) return 'unknown';
     const availMB = info.memAvailableKB / 1024;
     const swapMB = info.swapFreeKB === null ? Infinity : info.swapFreeKB / 1024;
-    const t = now();
+    const procSwapMB = typeof readProcSwapMB === 'function' ? readProcSwapMB() : null;
+    const hasSwap = procSwapMB !== null && Number.isFinite(procSwapMB);
+    if (hasSwap && procSwapMB < swapSoftResetMB) {
+      swapWatermarkMB = swapSoftInitMB;
+    }
 
-    if (availMB < softMB && (t - lastShrinkAt) >= shrinkCooldownMs) {
+    const t = now();
+    const lowAvail = availMB < softMB;
+    const highSwap = hasSwap && procSwapMB >= swapWatermarkMB;
+    const isSoft = lowAvail || highSwap;
+
+    if (isSoft && (t - lastShrinkAt) >= shrinkCooldownMs) {
       lastShrinkAt = t;
+      const prevWatermarkMB = swapWatermarkMB;
+      if (highSwap) {
+        swapWatermarkMB = procSwapMB + swapSoftStepMB;
+      }
+      const reason = (lowAvail && highSwap) ? 'avail+swap' : (highSwap ? 'swap' : 'avail');
       try {
-        onShrink({ availMB, swapMB, info });
+        onShrink({ availMB, swapMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, info });
       } catch (e) {
         log('MEMGUARD shrink error:', e && e.message);
       }
@@ -63,7 +113,7 @@ function createMemGuard(opts) {
     if (!isHard) {
       streak = 0;
       graceStartAt = null;
-      return availMB < softMB ? 'soft' : 'ok';
+      return isSoft ? 'soft' : 'ok';
     }
 
     streak += 1;
@@ -85,10 +135,13 @@ function createMemGuard(opts) {
 
   return {
     tick,
+    resetSwapWatermark() {
+      swapWatermarkMB = swapSoftInitMB;
+    },
     getState() {
-      return { streak, graceStartAt, terminated, lastShrinkAt };
+      return { streak, graceStartAt, terminated, lastShrinkAt, swapWatermarkMB };
     },
   };
 }
 
-module.exports = { parseMemInfo, atomicWriteFileSync, createMemGuard };
+module.exports = { parseMemInfo, parseProcStatusSwapMB, readProcessSwapMB, atomicWriteFileSync, createMemGuard };

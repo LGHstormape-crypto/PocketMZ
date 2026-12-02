@@ -37,7 +37,7 @@ function createMainGL(canvas, attrs, probe) {
   return mainGL;
 }
 // one frame: SDL events, requestAnimationFrame callbacks (engine tick + PIXI render), swap (blocks until vblank)
-let _spkUpdDepth = 0, _spkRenderDepth = 0;
+let _spkUpdDepth = 0, _spkRenderDepth = 0, _pmzLoopInFrame = false, _pmzLastMemScene = null;
 function frameLoop() {
   const tStart = nowMs();
   if (wa) wa.pump();   // onended of finished audio sources
@@ -52,84 +52,95 @@ function frameLoop() {
   stepVirtualMouse(tStart);
   const fsVid = visibleFullscreenVideo();
   if (rafPending.size || fsVid) {
-    if (_spk) {
-      _spk.begin(performance.now());
-      if (typeof SceneManager !== 'undefined' && SceneManager.updateMain && !SceneManager.updateMain._pmzSpk) {
-        const origUm = SceneManager.updateMain;
-        SceneManager.updateMain = function () {
-          if (_spkUpdDepth++ > 0) {
-            try { return origUm.apply(this, arguments); } finally { _spkUpdDepth--; }
-          }
-          const t = nowMs();
-          try { return origUm.apply(this, arguments); }
-          finally { _spkUpdDepth--; _spk.updN++; _spk.updMs += nowMs() - t; }
-        };
-        SceneManager.updateMain._pmzSpk = true;
-      }
-      if (typeof Graphics !== 'undefined') {
-        const R = MV ? Graphics._renderer : (Graphics.app && Graphics.app.renderer);
-        if (R && typeof R.render === 'function' && !R.render._pmzSpk) {
-          const origRr = R.render;
-          R.render = function () {
-            if (_spkRenderDepth++ > 0) {
-              try { return origRr.apply(this, arguments); } finally { _spkRenderDepth--; }
+    _pmzLoopInFrame = true;
+    let vsyncLocked = false, tEnd = tStart;
+    try {
+      if (_spk) {
+        _spk.begin(performance.now());
+        if (typeof SceneManager !== 'undefined' && SceneManager.updateMain && !SceneManager.updateMain._pmzSpk) {
+          const origUm = SceneManager.updateMain;
+          SceneManager.updateMain = function () {
+            if (_spkUpdDepth++ > 0) {
+              try { return origUm.apply(this, arguments); } finally { _spkUpdDepth--; }
             }
             const t = nowMs();
-            try { return origRr.apply(this, arguments); }
-            finally { _spkRenderDepth--; _spk.renderMs += nowMs() - t; }
+            try { return origUm.apply(this, arguments); }
+            finally { _spkUpdDepth--; _spk.updN++; _spk.updMs += nowMs() - t; }
           };
-          R.render._pmzSpk = true;
+          SceneManager.updateMain._pmzSpk = true;
+        }
+        if (typeof Graphics !== 'undefined') {
+          const R = MV ? Graphics._renderer : (Graphics.app && Graphics.app.renderer);
+          if (R && typeof R.render === 'function' && !R.render._pmzSpk) {
+            const origRr = R.render;
+            R.render = function () {
+              if (_spkRenderDepth++ > 0) {
+                try { return origRr.apply(this, arguments); } finally { _spkRenderDepth--; }
+              }
+              const t = nowMs();
+              try { return origRr.apply(this, arguments); }
+              finally { _spkRenderDepth--; _spk.renderMs += nowMs() - t; }
+            };
+            R.render._pmzSpk = true;
+          }
+        }
+        if (typeof ImageManager !== 'undefined' && ImageManager.gkdTrimCache && !ImageManager.gkdTrimCache._pmzSpk) {
+          const origTrim = ImageManager.gkdTrimCache;
+          ImageManager.gkdTrimCache = function () {
+            if (typeof _spk.markTrim === 'function') _spk.markTrim();
+            else _spk.hitTrim = true;
+            return origTrim.apply(this, arguments);
+          };
+          ImageManager.gkdTrimCache._pmzSpk = true;
         }
       }
-      if (typeof ImageManager !== 'undefined' && ImageManager.gkdTrimCache && !ImageManager.gkdTrimCache._pmzSpk) {
-        const origTrim = ImageManager.gkdTrimCache;
-        ImageManager.gkdTrimCache = function () {
-          _spk.hitTrim = true;
-          return origTrim.apply(this, arguments);
-        };
-        ImageManager.gkdTrimCache._pmzSpk = true;
+      if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
+      nextTickAt += 1000 / 60;
+      if (pp && pp.active) pp.beginFrame();
+      if (mainGL) mainGL._defaultFbDirty = false;
+      const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();
+      for (const f of cbs) { try { f(ts); } catch (e) { otherErrors.push('raf: ' + e.stack); log('RAF ERROR', e && e.stack); } }
+      let drew = !!(mainGL && mainGL._defaultFbDirty);
+      if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
+      if (drew) lastGameDrewAt = tStart;
+      let ovSwapped = false;
+      try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+      const tJs = nowMs();
+      tEnd = tJs;
+      if (drew || ovSwapped) {
+        if (pp && pp.active) pp.present();
+        if (shotPending) takeShot();
+        pmz.swap();
+        tEnd = nowMs();
+        if (PLAY && frames.length > 4000) frames.splice(0, 2000);   // play mode runs for hours
+        const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
+        const fjs = tJs - tStart, fsw = tEnd - tJs;
+        vsyncLocked = fsw >= 1.5;
+        frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
+        if (_spk) {
+          const st = probeCurState();
+          _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId, st.changing, st.loading);
+        }
+        if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
+        if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
+        lastFrameStart = tStart;
+      } else {
+        if (_spk) {
+          const st = probeCurState();
+          _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId, st.changing, st.loading);
+        }
+        if (PROBE_FILE && tJs - tStart >= 100) {
+          probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
+        }
       }
-    }
-    if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
-    nextTickAt += 1000 / 60;
-    if (pp && pp.active) pp.beginFrame();
-    if (mainGL) mainGL._defaultFbDirty = false;
-    const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();
-    for (const f of cbs) { try { f(ts); } catch (e) { otherErrors.push('raf: ' + e.stack); log('RAF ERROR', e && e.stack); } }
-    let drew = !!(mainGL && mainGL._defaultFbDirty);
-    if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
-    if (drew) lastGameDrewAt = tStart;
-    let ovSwapped = false;
-    try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
-    const tJs = nowMs();
-    let tEnd = tJs;
-    let vsyncLocked = false;
-    if (drew || ovSwapped) {
-      if (pp && pp.active) pp.present();
-      if (shotPending) takeShot();
-      pmz.swap();
-      tEnd = nowMs();
-      if (PLAY && frames.length > 4000) frames.splice(0, 2000);   // play mode runs for hours
-      const fdt = lastFrameStart ? tStart - lastFrameStart : 0;
-      const fjs = tJs - tStart, fsw = tEnd - tJs;
-      vsyncLocked = fsw >= 1.5;
-      frames.push({ t: tEnd, dt: fdt, js: fjs, swap: fsw });
-      if (_spk) {
-        const st = probeCurState();
-        _spk.end(performance.now(), true, tEnd - tStart, fdt, fsw, st.scene, st.mapId, st.changing, st.loading);
+      const _curMemSc = typeof SceneManager !== 'undefined' ? SceneManager._scene : null;
+      if (_curMemSc && _curMemSc !== _pmzLastMemScene) {
+        _pmzLastMemScene = _curMemSc;
+        if (typeof memGuard !== 'undefined' && memGuard && typeof memGuard.resetSwapWatermark === 'function') {
+          memGuard.resetSwapWatermark();
+        }
       }
-      if (PROBE_FILE && frames.length > 1) probeOnFrame(fdt, fjs, fsw, false);
-      if (frames.length === 1) { timings.firstFrameAt = proc.uptime(); log('first frame'); }
-      lastFrameStart = tStart;
-    } else {
-      if (_spk) {
-        const st = probeCurState();
-        _spk.end(performance.now(), false, tJs - tStart, 0, 0, st.scene, st.mapId, st.changing, st.loading);
-      }
-      if (PROBE_FILE && tJs - tStart >= 100) {
-        probeOnFrame(tJs - tStart, tJs - tStart, 0, true);
-      }
-    }
+    } finally { _pmzLoopInFrame = false; }
     if (vsyncLocked) {
       nextTickAt = tEnd;
       setImmediate(frameLoop);

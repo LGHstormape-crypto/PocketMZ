@@ -1531,6 +1531,171 @@ function testSpikeProbeFixes() {
   assert.strictEqual(spikes[3].ovRenderMs, 0);
 }
 
+function testMemGuardSwapWatermarkAndShrinkCaches() {
+  const memguardSrc = fs.readFileSync(path.join(REPO, 'beta/pmzrt/memguard.js'), 'utf8');
+  const memguardMod = require(path.join(REPO, 'beta/pmzrt/memguard.js'));
+  const cfgCode = fs.readFileSync(path.join(REPO, 'beta/src/00-config-mem.js'), 'utf8');
+  const spkHead = cfgCode.slice(0, cfgCode.indexOf('const vfs = require('));
+  const mgStart = cfgCode.indexOf('// memory guard (soft shrink');
+  const mgEnd = cfgCode.indexOf("proc.on('uncaughtException'");
+  assert.ok(mgStart > 0 && mgEnd > mgStart);
+  const mgBlock = cfgCode.slice(mgStart, mgEnd);
+
+  // 1. readProcessSwapMB: prefers cgroup memory.swap.current, falls back to /proc/self/status VmSwap
+  const swapCgroup = memguardMod.readProcessSwapMB({
+    readFileSync: (p) => {
+      if (p === '/proc/self/cgroup') return '0::/pocketmz\n';
+      if (p === '/sys/fs/cgroup/unified/pocketmz/memory.swap.current') return String(96 * 1048576) + '\n';
+      throw new Error('unexpected ' + p);
+    },
+  });
+  assert.strictEqual(swapCgroup, 96);
+  const swapFallback = memguardMod.readProcessSwapMB({
+    readFileSync: (p) => {
+      if (p === '/proc/self/status') return 'VmRSS:\t120000 kB\nVmSwap:\t73728 kB\n';
+      throw new Error('no cgroup ' + p);
+    },
+  });
+  assert.strictEqual(swapFallback, 72);
+
+  // 2. Wire real memguard.js + 00-config-mem.js memGuard + shrinkCaches + _spk in isolated vm
+  let nowMs = 100000;
+  let availMB = 400;
+  let swapFreeMB = 300;
+  let cgroupSwapMB = 0;
+  let heapUsedMB = 70;
+  let csCalls = 0, mzPoolClears = 0, gkdTrimCalls = 0, gcCalls = 0;
+  const logs = [];
+  const fakeFs = {
+    readFileSync: (p) => {
+      if (p === '/proc/meminfo') return `MemTotal: 981800 kB\nMemAvailable: ${Math.round(availMB * 1024)} kB\nSwapFree: ${Math.round(swapFreeMB * 1024)} kB\n`;
+      if (p === '/proc/self/cgroup') return '0::/pocketmz\n';
+      if (p === '/sys/fs/cgroup/unified/pocketmz/memory.swap.current') return String(Math.round(cgroupSwapMB * 1048576));
+      throw new Error('ENOENT ' + p);
+    },
+    existsSync: () => false,
+  };
+  const ctx = {
+    __dirname: REPO,
+    process: {
+      pid: 999,
+      env: { PMZ_SPIKE_MS: '20' },
+      hrtime: process.hrtime,
+      memoryUsage: () => ({ heapUsed: Math.round(heapUsedMB * 1048576), heapTotal: 100 * 1048576, rss: 180 * 1048576, external: 20 * 1048576, arrayBuffers: 5 * 1048576 }),
+      kill: () => { throw new Error('must not hard-kill during soft tests'); },
+      exit: () => { throw new Error('must not exit during soft tests'); },
+    },
+    require: (m) => (m === 'fs' ? fakeFs : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? require('perf_hooks') : {}),
+    c2d: { trimImageSurfaces: () => { csCalls++; return 4 * 1048576; } },
+    Graphics: { app: { renderer: { filter: { texturePool: { clear: (arg) => { assert.strictEqual(arg, true); mzPoolClears++; } } } } } },
+    ImageManager: { gkdTrimCache: () => { gkdTrimCalls++; return 2; } },
+    MV: false,
+    _pmzLoopInFrame: false,
+    pendingSaves: 0,
+    activeSaveWrites: 0,
+    pmz: { shutdown: () => {} },
+    global: { gc: () => { gcCalls++; } },
+    console: { log: (s) => logs.push(String(s)) },
+    log: (s) => logs.push(String(s)),
+    Date: { now: () => nowMs },
+    performance,
+    setTimeout,
+    setInterval: () => ({ unref: () => {} }),
+  };
+  ctx.proc = ctx.process;
+  ctx.globalThis = ctx;
+  const mgLoader = 'const memguard = (() => { const module = { exports: {} }; const exports = module.exports;\n' + memguardSrc + '\nreturn module.exports; })();\n';
+  vm.runInNewContext(
+    mgLoader + spkHead + '\nvar T0 = nowMs;\n' + mgBlock + '\nthis.__mg = memGuard; this.__spk = _spk;',
+    ctx
+  );
+
+  // Healthy state (avail=400 >= 240, swap=0 < 80): no shrink
+  assert.strictEqual(ctx.__mg.tick(), 'ok');
+  assert.strictEqual(csCalls, 0);
+
+  // Swap reaches 85MB (>= 80MB), low heap (70MB), high avail (400MB): shrinks caches ONCE, NO global.gc()
+  cgroupSwapMB = 85;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 1);
+  assert.strictEqual(mzPoolClears, 1);
+  assert.strictEqual(gkdTrimCalls, 1);
+  assert.strictEqual(gcCalls, 0, 'low heapUsed + high MemAvailable must not call global.gc()');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 117, 'watermark raised to 85 + 32 = 117MB');
+
+  // Verify between-frame shrink marks next frame SPIKE hitTrim = 1
+  ctx.__spk.begin(100);
+  ctx.__spk.end(130, true, 30, 32, 1, 'Scene_Map', 1, false, false);
+  ctx.__spk.flushAll();
+  const spkAfterTrim = logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
+  assert.strictEqual(spkAfterTrim[0].hitTrim, 1, 'between-frame shrink must mark next SPIKE hitTrim=1');
+
+  // Constant swap=85MB even after 30s cooldown (> 25s): must NOT loop/shrink again
+  nowMs += 30000;
+  assert.strictEqual(ctx.__mg.tick(), 'ok');
+  assert.strictEqual(csCalls, 1, 'constant swap below 117MB must not re-trigger shrink');
+
+  // Climb to 120MB (>= 117MB) with high heapUsed (130MB > 120MB): triggers shrink + global.gc()
+  cgroupSwapMB = 120;
+  heapUsedMB = 130;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 2);
+  assert.strictEqual(gcCalls, 1, 'heapUsed > 120MB must invoke global.gc()');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 152);
+
+  // Drop below 64MB resets watermark to 80MB; next climb to 82MB triggers again
+  cgroupSwapMB = 60;
+  assert.strictEqual(ctx.__mg.tick(), 'ok');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 80, 'swap < 64MB must reset watermark to 80MB');
+  nowMs += 30000;
+  cgroupSwapMB = 82;
+  heapUsedMB = 70;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 3);
+  assert.strictEqual(gcCalls, 1, 'heapUsed back at 70MB so no gc()');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 114);
+
+  // Scene change resets watermark back to 80MB
+  ctx.__mg.resetSwapWatermark();
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 80, 'scene change must reset watermark to 80MB');
+
+  // Default PMZ_MEM_SOFT_MB=240MB boundary check (245MB ok, 235MB soft without gc since avail>=180 && heap<=120)
+  nowMs += 30000;
+  cgroupSwapMB = 10;
+  availMB = 245;
+  assert.strictEqual(ctx.__mg.tick(), 'ok');
+  assert.strictEqual(csCalls, 3);
+  availMB = 235;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 4);
+  assert.strictEqual(gcCalls, 1, 'avail=235 (>=180) and heap=70 (<=120) must not call global.gc()');
+
+  // Low MemAvailable (< 180MB) also invokes global.gc()
+  nowMs += 30000;
+  cgroupSwapMB = 10;
+  availMB = 170;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 5);
+  assert.strictEqual(gcCalls, 2, 'MemAvailable < 180MB must invoke global.gc()');
+
+  // 3. __pmzShrinkCaches safety: skipped mid-frame, and works cleanly under MV (filterManager.emptyPool, no gkdTrimCache)
+  ctx._pmzLoopInFrame = true;
+  const skipped = ctx.__pmzShrinkCaches();
+  assert.strictEqual(skipped.skipped, 'inFrame');
+  assert.strictEqual(csCalls, 5, 'mid-frame shrink must not touch caches');
+  ctx._pmzLoopInFrame = false;
+
+  let mvPoolClears = 0;
+  ctx.MV = true;
+  ctx.Graphics = { _renderer: { filterManager: { emptyPool: () => { mvPoolClears++; } } } };
+  ctx.ImageManager = {};
+  const mvRes = ctx.__pmzShrinkCaches({ reason: 'mv-test', runGc: false });
+  assert.strictEqual(mvRes.skipped, null);
+  assert.strictEqual(mvRes.poolCleared, true);
+  assert.strictEqual(mvPoolClears, 1);
+  assert.ok(logs.some((l) => l.includes('MEMGUARD shrink[') && l.includes('avail=') && l.includes('swap=') && l.includes('heap=')));
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -1552,4 +1717,5 @@ testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
 testSpikeProbeFixes();
+testMemGuardSwapWatermarkAndShrinkCaches();
 console.log('[test-p2-p22-p23] OK');
