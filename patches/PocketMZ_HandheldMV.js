@@ -293,7 +293,10 @@
                 try {
                     if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
                     const im = b._image;
-                    if (im && im.tagName === "CANVAS") im.width = im.height = 0;
+                    if (im) {
+                        if (im.tagName === "IMG") im.src = "";
+                        if (im.tagName === "CANVAS" || im.tagName === "IMG") im.width = im.height = 0;
+                    }
                     b._image = null;
                     if (b.__canvas) { b.__canvas.width = b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
                 } catch (e) { /* gone anyway */ }
@@ -650,23 +653,18 @@
             const st = this._loadingState, img = this._image, hit = this._pmzHit;
             if (hit && st === "requestCompleted" && img && img.tagName === "IMG") {
                 this._pmzHit = null;
-                let c = null;
-                if (!this.__canvas && img.width === hit.sw && img.height === hit.sh) {
-                    try { c = drawSmall(img, hit.sw, hit.sh); } catch (e) { c = null; }
-                }
-                // our <img> is dropped, not recycled: clearing src queues an "error" event that
-                // would reach the listeners of the next bitmap taking it from _reuseImages
                 if (this._pmzBadListener) img.removeEventListener("error", this._pmzBadListener);
                 this._pmzBadListener = null;
                 img.onload = img.onerror = null;
-                if (!c) {                              // not what the name says: back to the original
+                if (this.__canvas || img.width !== hit.sw || img.height !== hit.sh) {
+                    img.src = "";
                     IMG_CACHE.bad.add(this._url);
                     this._image = null;
                     this._loadingState = "purged";
                     this._decodeAfterRequest = true;
                     return this._requestImage(this._url);
                 }
-                adopt(this, c, hit.W, hit.H);
+                adopt(this, img, hit.W, hit.H);
                 PMZ_IMG.cacheHits++;
                 return;
             }
@@ -694,7 +692,7 @@
                 configurable: true
             });
         }
-        // something draws into the bitmap: a full-size canvas again (upscaled from the small one)
+        // something draws into the bitmap: a full-size canvas again (upscaled from the small one, no second downscale)
         const _createCanvas = B._createCanvas;
         B._createCanvas = function(width, height) {
             if (!small(this)) return _createCanvas.apply(this, arguments);
@@ -705,8 +703,19 @@
             this.__canvas.width = w; this.__canvas.height = h;
             this.__context.imageSmoothingEnabled = true;
             this.__context.drawImage(c, 0, 0, w, h);
+            if (c.tagName === "IMG") { c.onload = c.onerror = null; c.src = ""; }
             c.width = c.height = 0;
-            this._createBaseTexture(this.__canvas);
+            const bt = this.__baseTexture;
+            if (bt) {
+                bt.source = this.__canvas;
+                bt.resolution = 1;
+                bt.realWidth = w;
+                bt.realHeight = h;
+                if (bt._updateDimensions) bt._updateDimensions();
+                else { bt.width = w; bt.height = h; }
+            } else {
+                this._createBaseTexture(this.__canvas);
+            }
             PMZ_IMG.upscaled++;
             this._setDirty();
         };
@@ -723,8 +732,21 @@
         };
         B.blt = mapBlt(B.blt);
         if (B.bltImage) B.bltImage = mapBlt(B.bltImage);
-        const pixel = (b, x, y) => b._image.getContext("2d").getImageData(
-            Math.min(b._image.width - 1, Math.floor(x * b._pmzScale)), Math.min(b._image.height - 1, Math.floor(y * b._pmzScale)), 1, 1).data;
+        const pixel = (b, x, y) => {
+            const im = b._image;
+            const px = Math.max(0, Math.min(im.width - 1, Math.floor(x * b._pmzScale)));
+            const py = Math.max(0, Math.min(im.height - 1, Math.floor(y * b._pmzScale)));
+            if (typeof im.getContext === "function") return im.getContext("2d").getImageData(px, py, 1, 1).data;
+            if (im._pix && im._pix.data) {
+                const i = (py * im._pix.width + px) * 4;
+                return im._pix.data.subarray(i, i + 4);
+            }
+            const tc = document.createElement("canvas");
+            tc.width = 1; tc.height = 1;
+            const tctx = tc.getContext("2d");
+            tctx.drawImage(im, px, py, 1, 1, 0, 0, 1, 1);
+            return tctx.getImageData(0, 0, 1, 1).data;
+        };
         const _getPixel = B.getPixel, _getAlpha = B.getAlphaPixel;
         B.getPixel = function(x, y) {
             if (!small(this)) return _getPixel.apply(this, arguments);
@@ -746,8 +768,12 @@
             try {
                 if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
                 if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
-                // a downscaled snapshot (section 6) keeps its pixels in a small canvas as _image
-                if (b._pmzScale && b._image && b._image.tagName === "CANVAS") { b._image.width = 0; b._image.height = 0; b._image = null; }
+                // a downscaled snapshot (section 6) keeps its pixels in a small canvas or IMG as _image
+                if (b._pmzScale && b._image) {
+                    if (b._image.tagName === "IMG") b._image.src = "";
+                    if (b._image.tagName === "CANVAS" || b._image.tagName === "IMG") { b._image.width = 0; b._image.height = 0; }
+                    b._image = null;
+                }
             } catch (e) { /* the window keeps working with its new contents */ }
         };
         // Window#_refreshBack / _refreshFrame make a new window-sized Bitmap for the back and the
@@ -1773,16 +1799,98 @@
                     configurable: true
                 });
             }
+            const canReuseWinBmp = (b, w, h) => !!(
+                w > 0 && h > 0 && b && b instanceof Bitmap && !b._url && b.__canvas &&
+                (!b.__baseTexture || !b.__baseTexture._destroyed) &&
+                b.width === w && b.height === h
+            );
+            const _reuseDrawers = {
+                _refreshBack: function(old) {
+                    const m = this._margin;
+                    const w = this._width - m * 2;
+                    const h = this._height - m * 2;
+                    if (!canReuseWinBmp(old, w, h)) return false;
+                    const spr = this._windowBackSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w, h);
+                    spr.move(m, m);
+                    if (this._windowskin) {
+                        const p = 96;
+                        old.blt(this._windowskin, 0, 0, p, p, 0, 0, w, h);
+                        for (let y = 0; y < h; y += p) {
+                            for (let x = 0; x < w; x += p) {
+                                old.blt(this._windowskin, 0, p, p, p, x, y, p, p);
+                            }
+                        }
+                        const tone = this._colorTone;
+                        if (tone) old.adjustTone(tone[0], tone[1], tone[2]);
+                    }
+                    return true;
+                },
+                _refreshFrame: function(old) {
+                    const w = this._width;
+                    const h = this._height;
+                    if (!canReuseWinBmp(old, w, h)) return false;
+                    const spr = this._windowFrameSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w, h);
+                    if (this._windowskin) {
+                        const m = 24, skin = this._windowskin, p = 96, q = 96;
+                        old.blt(skin, p + m, 0, p - m * 2, m, m, 0, w - m * 2, m);
+                        old.blt(skin, p + m, q - m, p - m * 2, m, m, h - m, w - m * 2, m);
+                        old.blt(skin, p, m, m, p - m * 2, 0, m, m, h - m * 2);
+                        old.blt(skin, p + q - m, m, m, p - m * 2, w - m, m, m, h - m * 2);
+                        old.blt(skin, p, 0, m, m, 0, 0, m, m);
+                        old.blt(skin, p + q - m, 0, m, m, w - m, 0, m, m);
+                        old.blt(skin, p, q - m, m, m, 0, h - m, m, m);
+                        old.blt(skin, p + q - m, q - m, m, m, w - m, h - m, m, m);
+                    }
+                    return true;
+                },
+                _refreshCursor: function(old) {
+                    const pad = this._padding;
+                    const x = this._cursorRect.x + pad - this.origin.x;
+                    const y = this._cursorRect.y + pad - this.origin.y;
+                    const w = this._cursorRect.width;
+                    const h = this._cursorRect.height;
+                    const x2 = Math.max(x, pad);
+                    const y2 = Math.max(y, pad);
+                    const ox = x - x2;
+                    const oy = y - y2;
+                    const w2 = Math.min(w, this._width - pad - x2);
+                    const h2 = Math.min(h, this._height - pad - y2);
+                    if (!canReuseWinBmp(old, w2, h2)) return false;
+                    const spr = this._windowCursorSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w2, h2);
+                    spr.move(x2, y2);
+                    if (w > 0 && h > 0 && this._windowskin) {
+                        const m = 4, skin = this._windowskin, p = 96, q = 48;
+                        old.blt(skin, p + m, p + m, q - m * 2, q - m * 2, ox + m, oy + m, w - m * 2, h - m * 2);
+                        old.blt(skin, p + m, p, q - m * 2, m, ox + m, oy, w - m * 2, m);
+                        old.blt(skin, p + m, p + q - m, q - m * 2, m, ox + m, oy + h - m, w - m * 2, m);
+                        old.blt(skin, p, p + m, m, q - m * 2, ox, oy + m, m, h - m * 2);
+                        old.blt(skin, p + q - m, p + m, m, q - m * 2, ox + w - m, oy + m, m, h - m * 2);
+                        old.blt(skin, p, p, m, m, ox, oy, m, m);
+                        old.blt(skin, p + q - m, p, m, m, ox + w - m, oy, m, m);
+                        old.blt(skin, p, p + q - m, m, m, ox, oy + h - m, m, m);
+                        old.blt(skin, p + q - m, p + q - m, m, m, ox + w - m, oy + h - m, m, m);
+                    }
+                    return true;
+                }
+            };
             for (const [fn, sprKey] of [
                 ["_refreshBack", "_windowBackSprite"],
                 ["_refreshFrame", "_windowFrameSprite"],
                 ["_refreshCursor", "_windowCursorSprite"]
             ]) {
                 const orig = WP[fn];
+                const reuseDraw = _reuseDrawers[fn];
                 if (!orig) continue;
                 WP[fn] = function() {
                     const spr = this[sprKey];
                     const old = spr && spr.bitmap;
+                    if (reuseDraw && reuseDraw.call(this, old)) return;
                     const r = orig.apply(this, arguments);
                     const cur = spr && spr.bitmap;
                     if (old && old !== cur) releaseOwnBmp(old);

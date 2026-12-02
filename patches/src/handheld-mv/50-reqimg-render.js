@@ -158,16 +158,98 @@
                     configurable: true
                 });
             }
+            const canReuseWinBmp = (b, w, h) => !!(
+                w > 0 && h > 0 && b && b instanceof Bitmap && !b._url && b.__canvas &&
+                (!b.__baseTexture || !b.__baseTexture._destroyed) &&
+                b.width === w && b.height === h
+            );
+            const _reuseDrawers = {
+                _refreshBack: function(old) {
+                    const m = this._margin;
+                    const w = this._width - m * 2;
+                    const h = this._height - m * 2;
+                    if (!canReuseWinBmp(old, w, h)) return false;
+                    const spr = this._windowBackSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w, h);
+                    spr.move(m, m);
+                    if (this._windowskin) {
+                        const p = 96;
+                        old.blt(this._windowskin, 0, 0, p, p, 0, 0, w, h);
+                        for (let y = 0; y < h; y += p) {
+                            for (let x = 0; x < w; x += p) {
+                                old.blt(this._windowskin, 0, p, p, p, x, y, p, p);
+                            }
+                        }
+                        const tone = this._colorTone;
+                        if (tone) old.adjustTone(tone[0], tone[1], tone[2]);
+                    }
+                    return true;
+                },
+                _refreshFrame: function(old) {
+                    const w = this._width;
+                    const h = this._height;
+                    if (!canReuseWinBmp(old, w, h)) return false;
+                    const spr = this._windowFrameSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w, h);
+                    if (this._windowskin) {
+                        const m = 24, skin = this._windowskin, p = 96, q = 96;
+                        old.blt(skin, p + m, 0, p - m * 2, m, m, 0, w - m * 2, m);
+                        old.blt(skin, p + m, q - m, p - m * 2, m, m, h - m, w - m * 2, m);
+                        old.blt(skin, p, m, m, p - m * 2, 0, m, m, h - m * 2);
+                        old.blt(skin, p + q - m, m, m, p - m * 2, w - m, m, m, h - m * 2);
+                        old.blt(skin, p, 0, m, m, 0, 0, m, m);
+                        old.blt(skin, p + q - m, 0, m, m, w - m, 0, m, m);
+                        old.blt(skin, p, q - m, m, m, 0, h - m, m, m);
+                        old.blt(skin, p + q - m, q - m, m, m, w - m, h - m, m, m);
+                    }
+                    return true;
+                },
+                _refreshCursor: function(old) {
+                    const pad = this._padding;
+                    const x = this._cursorRect.x + pad - this.origin.x;
+                    const y = this._cursorRect.y + pad - this.origin.y;
+                    const w = this._cursorRect.width;
+                    const h = this._cursorRect.height;
+                    const x2 = Math.max(x, pad);
+                    const y2 = Math.max(y, pad);
+                    const ox = x - x2;
+                    const oy = y - y2;
+                    const w2 = Math.min(w, this._width - pad - x2);
+                    const h2 = Math.min(h, this._height - pad - y2);
+                    if (!canReuseWinBmp(old, w2, h2)) return false;
+                    const spr = this._windowCursorSprite;
+                    old.clear();
+                    spr.setFrame(0, 0, w2, h2);
+                    spr.move(x2, y2);
+                    if (w > 0 && h > 0 && this._windowskin) {
+                        const m = 4, skin = this._windowskin, p = 96, q = 48;
+                        old.blt(skin, p + m, p + m, q - m * 2, q - m * 2, ox + m, oy + m, w - m * 2, h - m * 2);
+                        old.blt(skin, p + m, p, q - m * 2, m, ox + m, oy, w - m * 2, m);
+                        old.blt(skin, p + m, p + q - m, q - m * 2, m, ox + m, oy + h - m, w - m * 2, m);
+                        old.blt(skin, p, p + m, m, q - m * 2, ox, oy + m, m, h - m * 2);
+                        old.blt(skin, p + q - m, p + m, m, q - m * 2, ox + w - m, oy + m, m, h - m * 2);
+                        old.blt(skin, p, p, m, m, ox, oy, m, m);
+                        old.blt(skin, p + q - m, p, m, m, ox + w - m, oy, m, m);
+                        old.blt(skin, p, p + q - m, m, m, ox, oy + h - m, m, m);
+                        old.blt(skin, p + q - m, p + q - m, m, m, ox + w - m, oy + h - m, m, m);
+                    }
+                    return true;
+                }
+            };
             for (const [fn, sprKey] of [
                 ["_refreshBack", "_windowBackSprite"],
                 ["_refreshFrame", "_windowFrameSprite"],
                 ["_refreshCursor", "_windowCursorSprite"]
             ]) {
                 const orig = WP[fn];
+                const reuseDraw = _reuseDrawers[fn];
                 if (!orig) continue;
                 WP[fn] = function() {
                     const spr = this[sprKey];
                     const old = spr && spr.bitmap;
+                    if (reuseDraw && reuseDraw.call(this, old)) return;
                     const r = orig.apply(this, arguments);
                     const cur = spr && spr.bitmap;
                     if (old && old !== cur) releaseOwnBmp(old);

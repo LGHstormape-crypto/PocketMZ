@@ -29,7 +29,10 @@
                 try {
                     if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
                     const im = b._image;
-                    if (im && im.tagName === "CANVAS") im.width = im.height = 0;
+                    if (im) {
+                        if (im.tagName === "IMG") im.src = "";
+                        if (im.tagName === "CANVAS" || im.tagName === "IMG") im.width = im.height = 0;
+                    }
                     b._image = null;
                     if (b.__canvas) { b.__canvas.width = b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
                 } catch (e) { /* gone anyway */ }
@@ -386,23 +389,18 @@
             const st = this._loadingState, img = this._image, hit = this._pmzHit;
             if (hit && st === "requestCompleted" && img && img.tagName === "IMG") {
                 this._pmzHit = null;
-                let c = null;
-                if (!this.__canvas && img.width === hit.sw && img.height === hit.sh) {
-                    try { c = drawSmall(img, hit.sw, hit.sh); } catch (e) { c = null; }
-                }
-                // our <img> is dropped, not recycled: clearing src queues an "error" event that
-                // would reach the listeners of the next bitmap taking it from _reuseImages
                 if (this._pmzBadListener) img.removeEventListener("error", this._pmzBadListener);
                 this._pmzBadListener = null;
                 img.onload = img.onerror = null;
-                if (!c) {                              // not what the name says: back to the original
+                if (this.__canvas || img.width !== hit.sw || img.height !== hit.sh) {
+                    img.src = "";
                     IMG_CACHE.bad.add(this._url);
                     this._image = null;
                     this._loadingState = "purged";
                     this._decodeAfterRequest = true;
                     return this._requestImage(this._url);
                 }
-                adopt(this, c, hit.W, hit.H);
+                adopt(this, img, hit.W, hit.H);
                 PMZ_IMG.cacheHits++;
                 return;
             }
@@ -430,7 +428,7 @@
                 configurable: true
             });
         }
-        // something draws into the bitmap: a full-size canvas again (upscaled from the small one)
+        // something draws into the bitmap: a full-size canvas again (upscaled from the small one, no second downscale)
         const _createCanvas = B._createCanvas;
         B._createCanvas = function(width, height) {
             if (!small(this)) return _createCanvas.apply(this, arguments);
@@ -441,8 +439,19 @@
             this.__canvas.width = w; this.__canvas.height = h;
             this.__context.imageSmoothingEnabled = true;
             this.__context.drawImage(c, 0, 0, w, h);
+            if (c.tagName === "IMG") { c.onload = c.onerror = null; c.src = ""; }
             c.width = c.height = 0;
-            this._createBaseTexture(this.__canvas);
+            const bt = this.__baseTexture;
+            if (bt) {
+                bt.source = this.__canvas;
+                bt.resolution = 1;
+                bt.realWidth = w;
+                bt.realHeight = h;
+                if (bt._updateDimensions) bt._updateDimensions();
+                else { bt.width = w; bt.height = h; }
+            } else {
+                this._createBaseTexture(this.__canvas);
+            }
             PMZ_IMG.upscaled++;
             this._setDirty();
         };
@@ -459,8 +468,21 @@
         };
         B.blt = mapBlt(B.blt);
         if (B.bltImage) B.bltImage = mapBlt(B.bltImage);
-        const pixel = (b, x, y) => b._image.getContext("2d").getImageData(
-            Math.min(b._image.width - 1, Math.floor(x * b._pmzScale)), Math.min(b._image.height - 1, Math.floor(y * b._pmzScale)), 1, 1).data;
+        const pixel = (b, x, y) => {
+            const im = b._image;
+            const px = Math.max(0, Math.min(im.width - 1, Math.floor(x * b._pmzScale)));
+            const py = Math.max(0, Math.min(im.height - 1, Math.floor(y * b._pmzScale)));
+            if (typeof im.getContext === "function") return im.getContext("2d").getImageData(px, py, 1, 1).data;
+            if (im._pix && im._pix.data) {
+                const i = (py * im._pix.width + px) * 4;
+                return im._pix.data.subarray(i, i + 4);
+            }
+            const tc = document.createElement("canvas");
+            tc.width = 1; tc.height = 1;
+            const tctx = tc.getContext("2d");
+            tctx.drawImage(im, px, py, 1, 1, 0, 0, 1, 1);
+            return tctx.getImageData(0, 0, 1, 1).data;
+        };
         const _getPixel = B.getPixel, _getAlpha = B.getAlphaPixel;
         B.getPixel = function(x, y) {
             if (!small(this)) return _getPixel.apply(this, arguments);

@@ -1726,6 +1726,309 @@ function testMemGuardSwapWatermarkAndShrinkCaches() {
   assert.ok(logs.some((l) => l.includes('MEMGUARD shrink[') && l.includes('avail=') && l.includes('swap=') && l.includes('heap=')));
 }
 
+function testMvImgScaleDiskCachePassthrough() {
+  const code = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/20-img-scale.js'), 'utf8');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-imgscale-'));
+  try {
+    const picDir = path.join(tmpDir, 'img', 'pictures');
+    const cacheDir = path.join(tmpDir, 'pmz-cache', 'img', 'pictures');
+    fs.mkdirSync(picDir, { recursive: true });
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const origPath = path.join(picDir, 'hero.png');
+    fs.writeFileSync(origPath, Buffer.alloc(1234));
+    const st = fs.statSync(origPath);
+    const cacheName = `hero.png.pmz-800x600-600x450-${st.size}-${Math.round(st.mtimeMs)}.png`;
+    fs.writeFileSync(path.join(cacheDir, cacheName), Buffer.from('fake'));
+
+    let canvasCreations = 0;
+    const drawImageCalls = [];
+    const createdImages = [];
+
+    class FakeBaseTexture {
+      constructor(src, scaleMode, resolution) {
+        this.source = src;
+        this.scaleMode = scaleMode;
+        this.resolution = resolution || 1;
+        this.realWidth = src ? src.width : 0;
+        this.realHeight = src ? src.height : 0;
+        this._destroyed = false;
+        this._updateDimensions();
+      }
+      _updateDimensions() {
+        this.width = this.realWidth / this.resolution;
+        this.height = this.realHeight / this.resolution;
+      }
+      destroy() { this._destroyed = true; }
+    }
+    class FakeImage {
+      constructor() {
+        this.tagName = 'IMG';
+        this._src = '';
+        this.width = 0;
+        this.height = 0;
+        this.complete = false;
+        this._pix = null;
+        this._ls = {};
+        createdImages.push(this);
+      }
+      set src(v) {
+        this._src = String(v);
+        if (!this._src) this._pix = null;
+      }
+      get src() { return this._src; }
+      addEventListener(t, f) { (this._ls[t] || (this._ls[t] = [])).push(f); }
+      removeEventListener(t, f) { const a = this._ls[t]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } }
+    }
+    function makeCanvas() {
+      canvasCreations++;
+      const c = { tagName: 'CANVAS', width: 300, height: 150 };
+      const cctx = {
+        imageSmoothingEnabled: false,
+        imageSmoothingQuality: '',
+        globalCompositeOperation: 'source-over',
+        drawImage: (...args) => { drawImageCalls.push(args); },
+      };
+      c.getContext = () => cctx;
+      return c;
+    }
+    function Bitmap(w, h) {
+      this.__canvas = null;
+      this.__context = null;
+      this.__baseTexture = null;
+      this._image = null;
+      this._loadingState = 'none';
+      this._loadListeners = [];
+      this._smooth = false;
+      this._dirty = false;
+    }
+    Object.defineProperties(Bitmap.prototype, {
+      width: { get() { return this.__canvas ? this.__canvas.width : 0; }, configurable: true },
+      height: { get() { return this.__canvas ? this.__canvas.height : 0; }, configurable: true },
+    });
+    Bitmap.prototype._createCanvas = function (w, h) {
+      this.__canvas = makeCanvas();
+      this.__canvas.width = w || 1;
+      this.__canvas.height = h || 1;
+      this.__context = this.__canvas.getContext('2d');
+      this._createBaseTexture(this.__canvas);
+    };
+    Bitmap.prototype._createBaseTexture = function (src) { this.__baseTexture = new FakeBaseTexture(src); };
+    Bitmap.prototype._setDirty = function () { this._dirty = true; };
+    Bitmap.prototype._callLoadListeners = function () {};
+    Bitmap.prototype._onLoad = function () {};
+    Bitmap.prototype._onError = function () {};
+    Bitmap.prototype._requestImage = function () { throw new Error('must not fallback to original on valid cache hit'); };
+    Bitmap.prototype.decode = function () { throw new Error('base decode should not run on cache hit'); };
+    Bitmap.prototype.blt = function () {};
+    Bitmap.prototype.getPixel = function () { return '#000000'; };
+    Bitmap.prototype.getAlphaPixel = function () { return 0; };
+    Bitmap._reuseImages = [];
+
+    const ctx = {
+      RS_ENV: 'auto',
+      Graphics: { _realScale: 0.75 },
+      Bitmap,
+      Image: FakeImage,
+      PIXI: { BaseTexture: FakeBaseTexture, SCALE_MODES: { LINEAR: 1, NEAREST: 0 } },
+      document: { createElement: (t) => (t === 'canvas' ? makeCanvas() : {}) },
+      process: { env: {}, mainModule: { filename: path.join(tmpDir, 'index.html') } },
+      require: (m) => (m === 'fs' ? fs : m === 'path' ? path : {}),
+      setTimeout,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext('String.prototype.padZero = function(len){ return this.padStart(len, "0"); };\n' + code, ctx);
+
+    const bmp = new Bitmap();
+    bmp._requestImage('img/pictures/hero.png');
+    assert.strictEqual(createdImages.length, 1);
+    const img = createdImages[0];
+    assert.ok(img.src.startsWith('pmz-cache/img/pictures/'));
+
+    const pixData = new Uint8Array(600 * 450 * 4);
+    const py = Math.floor(300 * 0.75), px = Math.floor(400 * 0.75);
+    const idx = (py * 600 + px) * 4;
+    pixData[idx] = 0x12; pixData[idx + 1] = 0xab; pixData[idx + 2] = 0xcd; pixData[idx + 3] = 0xef;
+    img.width = 600;
+    img.height = 450;
+    img.complete = true;
+    img._pix = { width: 600, height: 450, data: pixData };
+    bmp._loadingState = 'requestCompleted';
+    bmp.decode();
+
+    assert.strictEqual(canvasCreations, 0, 'disk cache hit must not allocate a canvas or call drawSmall');
+    assert.strictEqual(ctx.PMZ_IMG.cacheHits, 1);
+    assert.strictEqual(bmp._image, img);
+    assert.strictEqual(bmp._pmzScale, 0.75);
+    assert.strictEqual(bmp.width, 800);
+    assert.strictEqual(bmp.height, 600);
+    assert.strictEqual(bmp.__baseTexture.source, img);
+    assert.strictEqual(bmp.__baseTexture.realWidth, 600);
+    assert.strictEqual(bmp.__baseTexture.realHeight, 450);
+    assert.strictEqual(bmp.__baseTexture.width, 800);
+    assert.strictEqual(bmp.__baseTexture.height, 600);
+    bmp.__baseTexture._updateDimensions();
+    assert.strictEqual(bmp.__baseTexture.width, 800, '_updateDimensions must preserve logical width');
+    assert.strictEqual(bmp.__baseTexture.height, 600, '_updateDimensions must preserve logical height');
+
+    // getPixel / getAlphaPixel work directly on IMG without allocating canvas
+    assert.strictEqual(bmp.getPixel(400, 300), '#12abcd');
+    assert.strictEqual(bmp.getAlphaPixel(400, 300), 0xef);
+    assert.strictEqual(canvasCreations, 0);
+
+    // Lazy _createCanvas() upscales img 1:1 to logical 800x600 without double downscaling
+    bmp._createCanvas();
+    assert.strictEqual(canvasCreations, 1);
+    assert.strictEqual(bmp.__canvas.width, 800);
+    assert.strictEqual(bmp.__canvas.height, 600);
+    assert.strictEqual(drawImageCalls.length, 1);
+    assert.deepStrictEqual(drawImageCalls[0], [img, 0, 0, 800, 600]);
+    assert.strictEqual(bmp._pmzScale, 0);
+    assert.strictEqual(img.src, '', 'IMG source pixels must be released after lazy canvas promotion');
+    assert.strictEqual(bmp.__baseTexture.source, bmp.__canvas);
+    assert.strictEqual(bmp.__baseTexture.resolution, 1);
+    assert.strictEqual(bmp.__baseTexture.width, 800);
+    assert.strictEqual(bmp.__baseTexture.height, 600);
+    assert.strictEqual(ctx.PMZ_IMG.upscaled, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function testMvWindowRefreshSameSizeReuse() {
+  const gcCode = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/30-windows-gc.js'), 'utf8');
+  const reqCode = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/50-reqimg-render.js'), 'utf8');
+
+  let bitmapNewCount = 0;
+  let texDestroyed = 0;
+
+  class FakeBaseTex {
+    constructor() { this._destroyed = false; }
+    destroy() { this._destroyed = true; texDestroyed++; }
+  }
+  class Bitmap {
+    constructor(w, h) {
+      bitmapNewCount++;
+      this.width = Math.max(w || 0, 1);
+      this.height = Math.max(h || 0, 1);
+      this.__canvas = { width: this.width, height: this.height };
+      this.__context = {};
+      this.__baseTexture = new FakeBaseTex();
+      this.clears = 0;
+      this.blts = 0;
+      this.tones = 0;
+    }
+    clear() { this.clears++; }
+    blt() { this.blts++; }
+    adjustTone() { this.tones++; }
+  }
+  function makeSpr() {
+    return {
+      bitmap: null, frame: null, x: 0, y: 0,
+      setFrame(x, y, w, h) { this.frame = [x, y, w, h]; },
+      move(x, y) { this.x = x; this.y = y; },
+    };
+  }
+  function Window() {
+    this._width = 400;
+    this._height = 300;
+    this._margin = 4;
+    this._padding = 18;
+    this._colorTone = [0, 0, 0];
+    this._windowskin = { width: 192, height: 192 };
+    this._cursorRect = { x: 0, y: 0, width: 120, height: 36 };
+    this.origin = { x: 0, y: 0 };
+    this._windowBackSprite = makeSpr();
+    this._windowFrameSprite = makeSpr();
+    this._windowCursorSprite = makeSpr();
+  }
+  Window.prototype._refreshBack = function () {
+    const m = this._margin, w = this._width - m * 2, h = this._height - m * 2;
+    const b = new Bitmap(w, h);
+    this._windowBackSprite.bitmap = b;
+    this._windowBackSprite.setFrame(0, 0, w, h);
+    this._windowBackSprite.move(m, m);
+  };
+  Window.prototype._refreshFrame = function () {
+    const w = this._width, h = this._height;
+    const b = new Bitmap(w, h);
+    this._windowFrameSprite.bitmap = b;
+    this._windowFrameSprite.setFrame(0, 0, w, h);
+  };
+  Window.prototype._refreshCursor = function () {
+    const pad = this._padding, w2 = this._cursorRect.width, h2 = this._cursorRect.height;
+    const b = new Bitmap(w2, h2);
+    this._windowCursorSprite.bitmap = b;
+    this._windowCursorSprite.setFrame(0, 0, w2, h2);
+    this._windowCursorSprite.move(this._cursorRect.x + pad, this._cursorRect.y + pad);
+  };
+  Object.defineProperties(Window.prototype, {
+    width: { get() { return this._width; }, set(v) { this._width = v; }, configurable: true },
+    height: { get() { return this._height; }, set(v) { this._height = v; }, configurable: true },
+    padding: { get() { return this._padding; }, set(v) { this._padding = v; }, configurable: true },
+  });
+  function Window_Base() {}
+  Window_Base.prototype.createContents = function () {};
+  function Scene_Base() {}
+  Scene_Base.prototype.create = function () {};
+  Scene_Base.prototype.terminate = function () {};
+
+  const ctx = {
+    process: { env: {} },
+    Bitmap,
+    Window,
+    Window_Base,
+    Scene_Base,
+    SceneManager: {},
+    Graphics: {},
+    PIXI: {},
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(gcCode + '\n' + reqCode, ctx);
+
+  const win = new Window();
+  win._refreshBack();
+  win._refreshFrame();
+  win._refreshCursor();
+  assert.strictEqual(bitmapNewCount, 3);
+  const back1 = win._windowBackSprite.bitmap;
+  const frame1 = win._windowFrameSprite.bitmap;
+  const cursor1 = win._windowCursorSprite.bitmap;
+
+  // Same dimensions: cursor moves down, back/frame refresh again -> REUSE existing Bitmaps!
+  win._cursorRect = { x: 0, y: 36, width: 120, height: 36 };
+  win._refreshBack();
+  win._refreshFrame();
+  win._refreshCursor();
+
+  assert.strictEqual(bitmapNewCount, 3, 'same-size refresh must not allocate new Bitmaps');
+  assert.strictEqual(texDestroyed, 0, 'reused Bitmaps must not be released/destroyed');
+  assert.strictEqual(win._windowBackSprite.bitmap, back1);
+  assert.strictEqual(win._windowFrameSprite.bitmap, frame1);
+  assert.strictEqual(win._windowCursorSprite.bitmap, cursor1);
+  assert.strictEqual(back1.clears, 1);
+  assert.strictEqual(frame1.clears, 1);
+  assert.strictEqual(cursor1.clears, 1);
+  assert.strictEqual(cursor1.blts, 9);
+  assert.strictEqual(win._windowCursorSprite.y, 18 + 36);
+
+  // Changed dimensions -> rebuild new Bitmaps and immediately release old ones
+  win._width = 500;
+  win._cursorRect = { x: 0, y: 0, width: 200, height: 48 };
+  win._refreshBack();
+  win._refreshFrame();
+  win._refreshCursor();
+
+  assert.strictEqual(bitmapNewCount, 6);
+  assert.strictEqual(texDestroyed, 3, 'old Bitmaps must be released when rebuilt with new dimensions');
+  assert.notStrictEqual(win._windowBackSprite.bitmap, back1);
+  assert.notStrictEqual(win._windowFrameSprite.bitmap, frame1);
+  assert.notStrictEqual(win._windowCursorSprite.bitmap, cursor1);
+  assert.strictEqual(back1.__canvas, null);
+  assert.strictEqual(frame1.__canvas, null);
+  assert.strictEqual(cursor1.__canvas, null);
+  assert.strictEqual(back1.__baseTexture, null);
+}
+
 testGenericIme();
 testOverlayDom();
 testMvMenuBackupAndToggles();
@@ -1748,4 +2051,6 @@ testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
 testSpikeProbeFixes();
 testMemGuardSwapWatermarkAndShrinkCaches();
+testMvImgScaleDiskCachePassthrough();
+testMvWindowRefreshSameSizeReuse();
 console.log('[test-p2-p22-p23] OK');

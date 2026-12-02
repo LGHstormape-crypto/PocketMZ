@@ -8,8 +8,12 @@
             try {
                 if (b.__baseTexture) { b.__baseTexture.destroy(); b.__baseTexture = null; }
                 if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
-                // a downscaled snapshot (section 6) keeps its pixels in a small canvas as _image
-                if (b._pmzScale && b._image && b._image.tagName === "CANVAS") { b._image.width = 0; b._image.height = 0; b._image = null; }
+                // a downscaled snapshot (section 6) keeps its pixels in a small canvas or IMG as _image
+                if (b._pmzScale && b._image) {
+                    if (b._image.tagName === "IMG") b._image.src = "";
+                    if (b._image.tagName === "CANVAS" || b._image.tagName === "IMG") { b._image.width = 0; b._image.height = 0; }
+                    b._image = null;
+                }
             } catch (e) { /* the window keeps working with its new contents */ }
         };
         // Window#_refreshBack / _refreshFrame make a new window-sized Bitmap for the back and the
