@@ -3054,6 +3054,194 @@ function testMzNuunPassiveSkillCache() {
   }
 }
 
+function testMzFilterControllerAndIbsDirtyOpt() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const fcIbsCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/22-filtercontroller-ibs.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  // 1. FilterControllerMZ: Tilemap.Layer batch render restore + updateTKMfilters early exit
+  {
+    let nativeRenderCalls = 0;
+    let containerRenderCalls = 0;
+    let mapTkmCalls = 0;
+    let battleTkmCalls = 0;
+
+    function Layer() {
+      this.visible = true;
+      this.worldAlpha = 1;
+      this.renderable = true;
+      this.filters = null;
+      this._mask = null;
+      this.children = [];
+    }
+    Layer.prototype._render = function () { nativeRenderCalls++; };
+    Layer.prototype.render = function () { containerRenderCalls++; };
+
+    const Tilemap = { Layer };
+    function Scene_Map() { this._TKMFilters = []; }
+    Scene_Map.prototype.updateTKMfilters = function () { mapTkmCalls++; };
+    function Scene_Battle() { this._TKMFilters = []; }
+    Scene_Battle.prototype.updateTKMfilters = function () { battleTkmCalls++; };
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      $plugins: [{ name: 'FilterControllerMZ', status: true }],
+      $gameMap: { _filterConArr: [] },
+      Tilemap,
+      Scene_Map,
+      Scene_Battle,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + fcIbsCode + '\n' + ftr, ctx);
+
+    const layer = new Layer();
+    // No filters -> uses native _render directly
+    layer.render({});
+    assert.strictEqual(nativeRenderCalls, 1);
+    assert.strictEqual(containerRenderCalls, 0);
+
+    // Empty filters array (left by removeTKMFilterFromTarget) -> uses native _render directly
+    layer.filters = [];
+    layer.render({});
+    assert.strictEqual(nativeRenderCalls, 2);
+    assert.strictEqual(containerRenderCalls, 0);
+
+    // Invisible / zero alpha / non-renderable -> early return (no draw)
+    layer.visible = false;
+    layer.render({});
+    layer.visible = true;
+    layer.worldAlpha = 0;
+    layer.render({});
+    layer.worldAlpha = 1;
+    layer.renderable = false;
+    layer.render({});
+    layer.renderable = true;
+    assert.strictEqual(nativeRenderCalls, 2);
+    assert.strictEqual(containerRenderCalls, 0);
+
+    // Active filter / mask / children -> falls back to FilterControllerMZ Container.render
+    layer.filters = [{ enabled: true }];
+    layer.render({});
+    assert.strictEqual(containerRenderCalls, 1);
+    layer.filters = [];
+    layer._mask = {};
+    layer.render({});
+    assert.strictEqual(containerRenderCalls, 2);
+    layer._mask = null;
+    layer.children = [{}];
+    layer.render({});
+    assert.strictEqual(containerRenderCalls, 3);
+    assert.strictEqual(nativeRenderCalls, 2);
+
+    // Empty updateTKMfilters skips cleanly on Scene_Map & Scene_Battle
+    const sm = new Scene_Map();
+    const sb = new Scene_Battle();
+    sm.updateTKMfilters();
+    sb.updateTKMfilters();
+    assert.strictEqual(mapTkmCalls, 0);
+    assert.strictEqual(battleTkmCalls, 0);
+
+    // Non-empty _filterConArr or _TKMFilters runs original updateTKMfilters
+    ctx.$gameMap._filterConArr.push({ id: 1 });
+    sm.updateTKMfilters();
+    assert.strictEqual(mapTkmCalls, 1);
+    ctx.$gameMap._filterConArr.length = 0;
+    sb._TKMFilters.push({ id: 2 });
+    sb.updateTKMfilters();
+    assert.strictEqual(battleTkmCalls, 1);
+  }
+
+  // 2. InterventionBattleSystem: closure-scoped Sprite_CmdGauge & Window_CmdHeader dirty checks
+  {
+    let gaugeRedrawCalls = 0;
+    let hdrRefreshCalls = 0;
+
+    function Scene_Battle() {}
+    Scene_Battle.prototype.create = function () {};
+    const BattleManager = { _cmdGauge: 0, _cmdActive: false };
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      $plugins: [{ name: 'InterventionBattleSystem', status: true }],
+      Scene_Battle,
+      BattleManager,
+    };
+    ctx.window = ctx;
+
+    // Simulate InterventionBattleSystem.js closure defining Sprite_CmdGauge & Window_CmdHeader
+    vm.runInNewContext(`(() => {
+      class Sprite_CmdGauge {
+        constructor() { this.bitmap = { id: 'bmp1' }; this.visible = true; }
+        update() { if (this.visible) this._redraw(); }
+        _redraw() { gaugeRedrawCalls_inc(); }
+      }
+      class Window_CmdHeader {
+        constructor() { this.contents = { id: 'cnt1' }; this.visible = true; }
+        update() { if (this.visible) this.refresh(); }
+        refresh() { hdrRefreshCalls_inc(); }
+      }
+      const _prevCreate = Scene_Battle.prototype.create;
+      Scene_Battle.prototype.create = function() {
+        _prevCreate.call(this);
+        this._cmdGaugeSprite = new Sprite_CmdGauge();
+        this._cmdHeader = new Window_CmdHeader();
+      };
+    })();`, Object.assign(ctx, {
+      gaugeRedrawCalls_inc: () => { gaugeRedrawCalls++; },
+      hdrRefreshCalls_inc: () => { hdrRefreshCalls++; },
+    }));
+
+    vm.runInNewContext(hdr + '\n' + fcIbsCode + '\n' + ftr, ctx);
+    assert.strictEqual(ctx.Sprite_CmdGauge, undefined, 'classes remain closure-local');
+
+    const sb = new Scene_Battle();
+    sb.create();
+    const gauge = sb._cmdGaugeSprite;
+    const header = sb._cmdHeader;
+
+    // 10 steady frames -> only 1 redraw each
+    for (let i = 0; i < 10; i++) {
+      gauge.update();
+      header.update();
+    }
+    assert.strictEqual(gaugeRedrawCalls, 1);
+    assert.strictEqual(hdrRefreshCalls, 1);
+
+    // _cmdGauge changes -> both redraw once, then stay quiet
+    BattleManager._cmdGauge = 50;
+    for (let i = 0; i < 5; i++) {
+      gauge.update();
+      header.update();
+    }
+    assert.strictEqual(gaugeRedrawCalls, 2);
+    assert.strictEqual(hdrRefreshCalls, 2);
+
+    // _cmdActive flips -> Sprite_CmdGauge redraws once, Window_CmdHeader unchanged
+    BattleManager._cmdActive = true;
+    gauge.update();
+    gauge.update();
+    header.update();
+    assert.strictEqual(gaugeRedrawCalls, 3);
+    assert.strictEqual(hdrRefreshCalls, 2);
+
+    // bitmap / contents replacement triggers immediate redraw
+    gauge.bitmap = { id: 'bmp2' };
+    header.contents = { id: 'cnt2' };
+    gauge.update();
+    header.update();
+    assert.strictEqual(gaugeRedrawCalls, 4);
+    assert.strictEqual(hdrRefreshCalls, 3);
+
+    // Explicit external header.refresh() (like _afterCmdApply) always runs
+    header.refresh();
+    assert.strictEqual(hdrRefreshCalls, 4);
+    header.update(); // immediately following update skips redundant redraw
+    assert.strictEqual(hdrRefreshCalls, 4);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -3066,4 +3254,5 @@ testMvStorageManagerBackupCopy();
 testMvTextureGcMaxIdleOverride();
 testMzPluginFixesLlVariableTmNamePopAndDText();
 testMzNuunPassiveSkillCache();
+testMzFilterControllerAndIbsDirtyOpt();
 console.log('[test-p2-p22-p23] OK');
