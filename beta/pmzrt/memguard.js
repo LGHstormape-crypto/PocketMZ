@@ -54,16 +54,17 @@ function atomicWriteFileSync(fsMod, filePath, data, encoding) {
 }
 
 function createMemGuard(opts) {
-  const softMB = opts.softMB !== undefined ? Number(opts.softMB) : 240;
+  const softMB = opts.softMB !== undefined ? Number(opts.softMB) : 200;
   const hardMB = opts.hardMB !== undefined ? Number(opts.hardMB) : 120;
   const swapHardMB = opts.swapHardMB !== undefined ? Number(opts.swapHardMB) : 120;
   const critMB = opts.critMB !== undefined ? Number(opts.critMB) : 80;
   const hardStreak = opts.hardStreak !== undefined ? Math.max(1, Number(opts.hardStreak)) : 3;
   const shrinkCooldownMs = opts.shrinkCooldownMs !== undefined ? Number(opts.shrinkCooldownMs) : 25000;
   const saveGraceMs = opts.saveGraceMs !== undefined ? Number(opts.saveGraceMs) : 3000;
-  const swapSoftInitMB = opts.swapSoftInitMB !== undefined ? Number(opts.swapSoftInitMB) : 80;
-  const swapSoftStepMB = opts.swapSoftStepMB !== undefined ? Number(opts.swapSoftStepMB) : 32;
-  const swapSoftResetMB = opts.swapSoftResetMB !== undefined ? Number(opts.swapSoftResetMB) : 64;
+  const swapSoftInitMB = opts.swapSoftInitMB !== undefined ? Number(opts.swapSoftInitMB) : 150;
+  const swapSoftStepMB = opts.swapSoftStepMB !== undefined ? Number(opts.swapSoftStepMB) : 48;
+  const swapSoftResetMB = opts.swapSoftResetMB !== undefined ? Number(opts.swapSoftResetMB) : 120;
+  const swapSoftAvailMB = opts.swapSoftAvailMB !== undefined ? Number(opts.swapSoftAvailMB) : 300;
   const now = opts.now || (() => Date.now());
   const readMemInfo = opts.readMemInfo;
   const readProcSwapMB = opts.readProcSwapMB;
@@ -92,7 +93,7 @@ function createMemGuard(opts) {
 
     const t = now();
     const lowAvail = availMB < softMB;
-    const highSwap = hasSwap && procSwapMB >= swapWatermarkMB;
+    const highSwap = hasSwap && procSwapMB >= swapWatermarkMB && availMB < swapSoftAvailMB;
     const isSoft = lowAvail || highSwap;
 
     if (isSoft && (t - lastShrinkAt) >= shrinkCooldownMs) {
@@ -135,8 +136,13 @@ function createMemGuard(opts) {
 
   return {
     tick,
-    resetSwapWatermark() {
-      swapWatermarkMB = swapSoftInitMB;
+    resetSwapWatermark(curSwapMB) {
+      const sw = curSwapMB !== undefined ? curSwapMB : (typeof readProcSwapMB === 'function' ? readProcSwapMB() : null);
+      if (sw === null || !Number.isFinite(sw) || sw < swapSoftResetMB) {
+        swapWatermarkMB = swapSoftInitMB;
+        return true;
+      }
+      return false;
     },
     getState() {
       return { streak, graceStartAt, terminated, lastShrinkAt, swapWatermarkMB };

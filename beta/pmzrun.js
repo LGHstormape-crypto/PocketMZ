@@ -339,10 +339,21 @@ function shrinkCaches(opts) {
   const swapBefore = o.procSwapMB !== undefined ? o.procSwapMB : memguard.readProcessSwapMB(fs);
   const heapBefore = proc.memoryUsage().heapUsed / 1048576;
 
+  const isCritical = availBefore !== null && availBefore < 160;
   let csFreed = 0;
+  let csKeepBytes = 0;
   try {
     if (typeof c2d !== 'undefined' && c2d && typeof c2d.trimImageSurfaces === 'function') {
-      csFreed = c2d.trimImageSurfaces(0) || 0;
+      if (o.trimTargetBytes !== undefined) {
+        csKeepBytes = Math.max(0, Number(o.trimTargetBytes) || 0);
+      } else if (isCritical) {
+        csKeepBytes = 0;
+      } else {
+        const stats = typeof c2d.getImageSurfaceStats === 'function' ? c2d.getImageSurfaceStats() : null;
+        const maxBytes = stats && stats.maxBytes > 0 ? stats.maxBytes : 20 * 1024 * 1024;
+        csKeepBytes = Math.floor(maxBytes * 0.4); // 常规软收缩保留 40% 热池（默认 20MB -> 8MB）
+      }
+      csFreed = c2d.trimImageSurfaces(csKeepBytes) || 0;
     }
   } catch (e) {}
 
@@ -366,7 +377,10 @@ function shrinkCaches(opts) {
   let imgDropped = 0;
   try {
     if (typeof ImageManager !== 'undefined' && ImageManager && typeof ImageManager.gkdTrimCache === 'function') {
-      imgDropped = ImageManager.gkdTrimCache(12 * 1024 * 1024) || 0;
+      const overImgBudget = typeof acct !== 'undefined' && acct && acct.imageLive > 64 * 1024 * 1024;
+      if (isCritical || o.forceImgTrim || overImgBudget) {
+        imgDropped = (isCritical ? ImageManager.gkdTrimCache(12 * 1024 * 1024) : ImageManager.gkdTrimCache()) || 0;
+      }
     }
   } catch (e) {}
 
@@ -392,22 +406,24 @@ function shrinkCaches(opts) {
     ' swap=' + fmt1(swapBefore) + '->' + fmt1(swapAfter) + 'MB' +
     ' heap=' + fmt1(heapBefore) + '->' + fmt1(heapAfter) + 'MB' +
     ' csFreed=' + (csFreed / 1048576).toFixed(1) + 'MB' +
+    (csKeepBytes > 0 ? ' csKeep=' + (csKeepBytes / 1048576).toFixed(0) + 'MB' : '') +
     (poolCleared ? ' pool=1' : '') +
     (imgDropped > 0 ? ' imgDrop=' + imgDropped : '') +
     (didGc ? ' gc=1' : '')
   );
-  return { skipped: null, deferred: false, csFreed, poolCleared, imgDropped, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter };
+  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter };
 }
 globalThis.__pmzShrinkCaches = shrinkCaches;
 
 const memGuard = memguard.createMemGuard({
-  softMB: proc.env.PMZ_MEM_SOFT_MB !== undefined && proc.env.PMZ_MEM_SOFT_MB !== '' ? parseFloat(proc.env.PMZ_MEM_SOFT_MB) : 240,
+  softMB: proc.env.PMZ_MEM_SOFT_MB !== undefined && proc.env.PMZ_MEM_SOFT_MB !== '' ? parseFloat(proc.env.PMZ_MEM_SOFT_MB) : 200,
   hardMB: proc.env.PMZ_MEM_HARD_MB !== undefined && proc.env.PMZ_MEM_HARD_MB !== '' ? parseFloat(proc.env.PMZ_MEM_HARD_MB) : 120,
   swapHardMB: proc.env.PMZ_SWAP_HARD_MB !== undefined && proc.env.PMZ_SWAP_HARD_MB !== '' ? parseFloat(proc.env.PMZ_SWAP_HARD_MB) : 120,
   shrinkCooldownMs: proc.env.PMZ_MEM_COOLDOWN_MS !== undefined && proc.env.PMZ_MEM_COOLDOWN_MS !== '' ? parseFloat(proc.env.PMZ_MEM_COOLDOWN_MS) : 25000,
-  swapSoftInitMB: 80,
-  swapSoftStepMB: 32,
-  swapSoftResetMB: 64,
+  swapSoftInitMB: 150,
+  swapSoftStepMB: 48,
+  swapSoftResetMB: 120,
+  swapSoftAvailMB: 300,
   readMemInfo: () => memguard.parseMemInfo(fs.readFileSync('/proc/meminfo', 'utf8')),
   readProcSwapMB: () => memguard.readProcessSwapMB(fs),
   onShrink: ({ availMB, swapMB, procSwapMB, watermarkMB, reason }) => {

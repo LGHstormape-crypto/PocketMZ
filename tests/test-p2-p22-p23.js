@@ -1564,7 +1564,7 @@ function testMemGuardSwapWatermarkAndShrinkCaches() {
   let swapFreeMB = 300;
   let cgroupSwapMB = 0;
   let heapUsedMB = 70;
-  let csCalls = 0, mzPoolClears = 0, gkdTrimCalls = 0, gcCalls = 0;
+  let csCalls = 0, csTargetArgs = [], mzPoolClears = 0, gkdTrimArgs = [], gcCalls = 0;
   const logs = [];
   const fakeFs = {
     readFileSync: (p) => {
@@ -1586,9 +1586,13 @@ function testMemGuardSwapWatermarkAndShrinkCaches() {
       exit: () => { throw new Error('must not exit during soft tests'); },
     },
     require: (m) => (m === 'fs' ? fakeFs : m === 'path' ? path : m === 'crypto' ? require('crypto') : m === 'perf_hooks' ? require('perf_hooks') : {}),
-    c2d: { trimImageSurfaces: () => { csCalls++; return 4 * 1048576; } },
+    c2d: {
+      getImageSurfaceStats: () => ({ count: 10, bytes: 18 * 1048576, maxBytes: 20 * 1048576 }),
+      trimImageSurfaces: (tgt) => { csCalls++; csTargetArgs.push(tgt); return 4 * 1048576; },
+    },
     Graphics: { app: { renderer: { filter: { texturePool: { clear: (arg) => { assert.strictEqual(arg, true); mzPoolClears++; } } } } } },
-    ImageManager: { gkdTrimCache: () => { gkdTrimCalls++; return 2; } },
+    ImageManager: { gkdTrimCache: (budget) => { gkdTrimArgs.push(budget); return 2; } },
+    acct: { imageLive: 40 * 1048576 },
     MV: false,
     _pmzLoopInFrame: false,
     pendingSaves: 0,
@@ -1610,18 +1614,26 @@ function testMemGuardSwapWatermarkAndShrinkCaches() {
     ctx
   );
 
-  // Healthy state (avail=400 >= 240, swap=0 < 80): no shrink
+  // Healthy state (avail=400 >= 200, swap=0 < 150): no shrink
   assert.strictEqual(ctx.__mg.tick(), 'ok');
   assert.strictEqual(csCalls, 0);
 
-  // Swap reaches 85MB (>= 80MB), low heap (70MB), high avail (400MB): shrinks caches ONCE, NO global.gc()
-  cgroupSwapMB = 85;
+  // High MemAvailable (400MB >= 300MB) even with swap=160MB (>= 150MB): must NOT trigger swap shrink!
+  cgroupSwapMB = 160;
+  availMB = 400;
+  assert.strictEqual(ctx.__mg.tick(), 'ok');
+  assert.strictEqual(csCalls, 0, 'avail=400MB with swap=160MB must not trigger swap soft shrink');
+
+  // Joint gate met: avail=260MB (< 300MB) and swap=155MB (>= 150MB): shrinks retaining 8MB hot pool, NO gkdTrimCache, NO global.gc()
+  availMB = 260;
+  cgroupSwapMB = 155;
   assert.strictEqual(ctx.__mg.tick(), 'soft');
   assert.strictEqual(csCalls, 1);
+  assert.strictEqual(csTargetArgs[0], 8 * 1048576, 'normal soft shrink must retain 40% (8MB) hot surface cache');
   assert.strictEqual(mzPoolClears, 1);
-  assert.strictEqual(gkdTrimCalls, 1);
-  assert.strictEqual(gcCalls, 0, 'low heapUsed + high MemAvailable must not call global.gc()');
-  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 117, 'watermark raised to 85 + 32 = 117MB');
+  assert.strictEqual(gkdTrimArgs.length, 0, 'normal soft shrink under image budget must not trim ImageManager');
+  assert.strictEqual(gcCalls, 0, 'low heapUsed + avail>=180 must not call global.gc()');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 203, 'watermark raised to 155 + 48 = 203MB');
 
   // Verify between-frame shrink marks next frame SPIKE hitTrim = 1
   ctx.__spk.begin(100);
@@ -1630,59 +1642,77 @@ function testMemGuardSwapWatermarkAndShrinkCaches() {
   const spkAfterTrim = logs.filter((l) => l.startsWith('SPIKE ')).map((l) => JSON.parse(l.slice(6)));
   assert.strictEqual(spkAfterTrim[0].hitTrim, 1, 'between-frame shrink must mark next SPIKE hitTrim=1');
 
-  // Constant swap=85MB even after 30s cooldown (> 25s): must NOT loop/shrink again
+  // Constant swap=155MB even after 30s cooldown (> 25s): must NOT loop/shrink again
   nowMs += 30000;
   assert.strictEqual(ctx.__mg.tick(), 'ok');
-  assert.strictEqual(csCalls, 1, 'constant swap below 117MB must not re-trigger shrink');
+  assert.strictEqual(csCalls, 1, 'constant swap below 203MB must not re-trigger shrink');
 
-  // Climb to 120MB (>= 117MB) with high heapUsed (130MB > 120MB): triggers shrink + global.gc()
-  cgroupSwapMB = 120;
+  // Climb to 205MB (>= 203MB) with high heapUsed (130MB > 120MB): triggers shrink + global.gc(), raises to 253MB
+  cgroupSwapMB = 205;
   heapUsedMB = 130;
   assert.strictEqual(ctx.__mg.tick(), 'soft');
   assert.strictEqual(csCalls, 2);
+  assert.strictEqual(csTargetArgs[1], 8 * 1048576);
   assert.strictEqual(gcCalls, 1, 'heapUsed > 120MB must invoke global.gc()');
-  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 152);
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 253);
 
-  // Drop below 64MB resets watermark to 80MB; next climb to 82MB triggers again
-  cgroupSwapMB = 60;
+  // Scene change while swap >= 120MB (205MB): must NOT reset watermark back to 150MB!
+  assert.strictEqual(ctx.__mg.resetSwapWatermark(), false);
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 253, 'scene change while swap >= 120MB must keep watermark at 253MB');
+
+  // Drop below 120MB resets watermark to 150MB; scene change at swap=110MB also resets; next climb to 152MB triggers again
+  cgroupSwapMB = 110;
   assert.strictEqual(ctx.__mg.tick(), 'ok');
-  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 80, 'swap < 64MB must reset watermark to 80MB');
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 150, 'swap < 120MB must reset watermark to 150MB');
+  assert.strictEqual(ctx.__mg.resetSwapWatermark(), true);
   nowMs += 30000;
-  cgroupSwapMB = 82;
+  cgroupSwapMB = 152;
   heapUsedMB = 70;
   assert.strictEqual(ctx.__mg.tick(), 'soft');
   assert.strictEqual(csCalls, 3);
   assert.strictEqual(gcCalls, 1, 'heapUsed back at 70MB so no gc()');
-  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 114);
+  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 200);
 
-  // Scene change resets watermark back to 80MB
-  ctx.__mg.resetSwapWatermark();
-  assert.strictEqual(ctx.__mg.getState().swapWatermarkMB, 80, 'scene change must reset watermark to 80MB');
-
-  // Default PMZ_MEM_SOFT_MB=240MB boundary check (245MB ok, 235MB soft without gc since avail>=180 && heap<=120)
+  // Default PMZ_MEM_SOFT_MB=200MB boundary check (205MB ok, 195MB soft keeping 8MB without gc since avail>=180 && heap<=120)
   nowMs += 30000;
   cgroupSwapMB = 10;
-  availMB = 245;
+  availMB = 205;
   assert.strictEqual(ctx.__mg.tick(), 'ok');
   assert.strictEqual(csCalls, 3);
-  availMB = 235;
+  availMB = 195;
   assert.strictEqual(ctx.__mg.tick(), 'soft');
   assert.strictEqual(csCalls, 4);
-  assert.strictEqual(gcCalls, 1, 'avail=235 (>=180) and heap=70 (<=120) must not call global.gc()');
+  assert.strictEqual(csTargetArgs[3], 8 * 1048576);
+  assert.strictEqual(gkdTrimArgs.length, 0);
+  assert.strictEqual(gcCalls, 1, 'avail=195 (>=180) and heap=70 (<=120) must not call global.gc()');
 
-  // Low MemAvailable (< 180MB) also invokes global.gc()
+  // Critical MemAvailable (< 160MB): trims c2d surfaces to 0, trims ImageManager(12M), and invokes global.gc()
   nowMs += 30000;
   cgroupSwapMB = 10;
-  availMB = 170;
+  availMB = 150;
   assert.strictEqual(ctx.__mg.tick(), 'soft');
   assert.strictEqual(csCalls, 5);
+  assert.strictEqual(csTargetArgs[4], 0, 'critical state (<160MB) must trim image surfaces to 0');
+  assert.strictEqual(gkdTrimArgs.length, 1);
+  assert.strictEqual(gkdTrimArgs[0], 12 * 1024 * 1024);
   assert.strictEqual(gcCalls, 2, 'MemAvailable < 180MB must invoke global.gc()');
+
+  // Active imageLive > 64MB over-budget during non-critical soft shrink trims ImageManager with default budget while retaining 8MB c2d
+  nowMs += 30000;
+  availMB = 195;
+  ctx.acct.imageLive = 70 * 1048576;
+  assert.strictEqual(ctx.__mg.tick(), 'soft');
+  assert.strictEqual(csCalls, 6);
+  assert.strictEqual(csTargetArgs[5], 8 * 1048576);
+  assert.strictEqual(gkdTrimArgs.length, 2);
+  assert.strictEqual(gkdTrimArgs[1], undefined);
+  ctx.acct.imageLive = 40 * 1048576;
 
   // 3. __pmzShrinkCaches safety: skipped mid-frame, and works cleanly under MV (filterManager.emptyPool, no gkdTrimCache)
   ctx._pmzLoopInFrame = true;
   const skipped = ctx.__pmzShrinkCaches();
   assert.strictEqual(skipped.skipped, 'inFrame');
-  assert.strictEqual(csCalls, 5, 'mid-frame shrink must not touch caches');
+  assert.strictEqual(csCalls, 6, 'mid-frame shrink must not touch caches');
   ctx._pmzLoopInFrame = false;
 
   let mvPoolClears = 0;
