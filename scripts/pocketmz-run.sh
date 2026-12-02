@@ -51,6 +51,11 @@ fi
 [ -z "$POCKETMZ_DEFAULT_FPS" ] && export POCKETMZ_DEFAULT_FPS="$(gset defaultFps)"
 GPTK_MAP="$PMZ/pocketmz.gptk"
 for g in pocketmz.gptk rpgmz.gptk; do [ -f "$RZ/games/$ID/$g" ] && { GPTK_MAP="$RZ/games/$ID/$g"; break; }; done
+if [ -z "$MENU" ] && { [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] || [ -f "$RZ/.handheld-hotkeys" ]; }; then
+  export POCKETMZ_HANDHELD_HOTKEYS=1
+else
+  export POCKETMZ_HANDHELD_HOTKEYS=0
+fi
 [ -f "$RZ/stop-es" ] && POCKETMZ_STOP_ES=1   # dev hook: stop ES (A/B tests through the ES launch API)
 [ -n "$MENU" ] && POCKETMZ_STOP_ES=0          # the menu loop waits for each run
 
@@ -88,6 +93,7 @@ if [ "${POCKETMZ_STOP_ES:-0}" = 1 ] && [ -z "$POCKETMZ_DETACHED" ] && systemctl 
     -E XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}" -E WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" \
     -E SWAYSOCK="${SWAYSOCK:-/var/run/0-runtime-dir/sway-ipc.0.sock}" \
     -E POCKETMZ_LAUNCHER="$POCKETMZ_LAUNCHER" -E POCKETMZ_STOP_ES="$POCKETMZ_STOP_ES" \
+    -E POCKETMZ_HANDHELD_HOTKEYS="$POCKETMZ_HANDHELD_HOTKEYS" \
     -E POCKETMZ_EXTRA_ARGS="$POCKETMZ_EXTRA_ARGS" -E POCKETMZ_MEM_MAX="$POCKETMZ_MEM_MAX" -E POCKETMZ_SWAP_MAX="$POCKETMZ_SWAP_MAX" \
     /bin/bash "$0" "$SRC" "$ID" && exit 0
   echo "systemd-run failed, running inside ES" >&2
@@ -130,10 +136,17 @@ swap_tune_off() {
     OLD_SWAPPINESS=""
   fi
 }
+HK_PID=""
 CLEANED=0
 cleanup() {
   [ "$CLEANED" = 1 ] && return 0
   CLEANED=1
+  if [ -n "$HK_PID" ]; then
+    kill "$HK_PID" 2>/dev/null || true
+    wait "$HK_PID" 2>/dev/null || true
+    HK_PID=""
+    command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+  fi
   command -v probe_stop >/dev/null 2>&1 && probe_stop
   swap_tune_off
   if [ -n "$OLD_CPU_GOV" ]; then
@@ -540,11 +553,24 @@ echo "args: $(echo $NW_ARGS)"
 
 # Pass-through controls for NW.js (α fallback): -hotkey guide avoids swallowing Select (Shift)
 # so Select+X (menu) and Select+Start (quit) are handled directly by PocketMZ_Menu.js.
+# When POCKETMZ_HANDHELD_HOTKEYS=1 (internal handheld mode), also start pocketmz-hotkeys.py for F2 combos.
+if [ -z "$MENU" ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$PMZ/pocketmz-hotkeys.py" ]; then
+  kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
+  command -v set_kill >/dev/null 2>&1 && set_kill set "-9 nw"
+  POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
+  HK_PID=$!
+fi
 set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 ts "nw start"
 "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
 ts "nw exit $?"
+if [ -n "$HK_PID" ]; then
+  kill "$HK_PID" 2>/dev/null || true
+  wait "$HK_PID" 2>/dev/null || true
+  HK_PID=""
+  command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+fi
 probe_stop
 swap_tune_off
 

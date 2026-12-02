@@ -18,25 +18,28 @@
     // while open (no updates, picture kept) and gets no keys. Saved in pocketmz.json of the thin copy.
     const fs = window.require ? require("fs") : null;
     const path = window.require ? require("path") : null;
+    const net = window.require ? require("net") : null;
     const APPDIR = (typeof nw !== "undefined" && nw.__dirname) ||
         (window.process && process.mainModule ? path.dirname(process.mainModule.filename) : null);
     const SETTINGS = fs && APPDIR ? path.join(APPDIR, "pocketmz.json") : null;    // in the thin copy
     const GPTK = fs && APPDIR ? path.join(APPDIR, "pocketmz.gptk") : null;        // gptokeyb map of this game
-    const ui = String((window.process && process.env && process.env.POCKETMZ_UI_LANG) || navigator.language || "zh");
+    const penv = (window.process && process.env) || {};
+    const HANDHELD_HOTKEYS = penv.POCKETMZ_HANDHELD_HOTKEYS === "1";
+    const ui = String(penv.POCKETMZ_UI_LANG || navigator.language || "zh");
     const L = ui.startsWith("ja") ? {
         title: "PocketMZ メニュー", resume: "ゲームに戻る", fps: "フレームレート", speed: "速度",
         showFps: "FPS 表示", volume: "全体音量", scale: "描画解像度", scaleAuto: "画面に合わせる",
         scaleOff: "ゲーム本来", smooth: "画面の平滑化", compatMode: "互換モード", shader: "画面シェーダー", shaderOff: "オフ", autosave: "オートセーブ/ロード", runtime: "実行環境", rtAuto: "自動（β 優先）", rtNow: "現在：", rtNext: "次回ゲーム起動から有効", rtNoBeta: "β 未インストール：NW.js を使います", stopEs: "起動中は ES を閉じる", next: "（次回起動から）", quit: "ゲームを終了", quitAsk: "ゲームを終了しますか？（セーブしていない進行は失われます）", quitAskAuto: "ゲームを終了しますか？（現在の進行を自動保存します）", autoLoaded: "セーブを自動読み込みしました",
-        yes: "終了", no: "戻る", on: "オン", off: "オフ", hint: "Select + X：PocketMZ メニュー",
+        yes: "終了", no: "戻る", on: "オン", off: "オフ", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ メニュー" : "Select + X：PocketMZ メニュー",
         keys: "↑↓ 選択 · ←→ 変更 · A 決定 · B 戻る",
         backups: "セーブのバックアップ", noBackups: "バックアップはまだありません（ゲーム起動時に自動で作られます）",
         files: n => n + " ファイル", restoreAsk: t => t + " のセーブに戻しますか？（今のセーブも先にバックアップします）",
         restore: "戻す", restored: "セーブを戻しました。タイトル画面に戻ります。", failed: "失敗しました：", ok: "OK",
         prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
-        keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: "Select + X でこのメニューを開きます。",
+        keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
         stick: "右スティック", mouseSpd: "マウス速度", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
         stickMouse: "マウスポインタ", stickArrows: "矢印キー", none: "なし", arrows: "矢印キー",
-        f2Note: "Select + X：メニュー · Select + Start：終了",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
         reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
         km: { enter: "決定", esc: "キャンセル/メニュー", shift: "ダッシュ", pageup: "前のページ", pagedown: "次のページ",
               z: "決定", x: "キャンセル", space: "決定", mouse_left: "マウス左", mouse_right: "マウス右", nothing: "なし" }
@@ -44,16 +47,16 @@
         title: "PocketMZ menu", resume: "Resume", fps: "Frame rate", speed: "Speed",
         showFps: "Show FPS", volume: "Master volume", scale: "Render resolution", scaleAuto: "Screen size",
         scaleOff: "Game size", smooth: "Smooth scaling", compatMode: "Compatibility mode", shader: "Screen shader", shaderOff: "Off", autosave: "Auto save / load", runtime: "Runtime", rtAuto: "Auto (β default)", rtNow: "Now: ", rtNext: "Takes effect at the next game start", rtNoBeta: "β is not installed: NW.js will be used", stopEs: "Close ES while playing", next: " (next start)", quit: "Quit game", quitAsk: "Quit the game? (Unsaved progress is lost)", quitAskAuto: "Quit the game? (Current progress will be auto-saved)", autoLoaded: "Auto-loaded save",
-        yes: "Quit", no: "Back", on: "On", off: "Off", hint: "Select + X: PocketMZ menu",
+        yes: "Quit", no: "Back", on: "On", off: "Off", hint: HANDHELD_HOTKEYS ? "F2 + F1: PocketMZ menu" : "Select + X: PocketMZ menu",
         keys: "↑↓ Select · ←→ Change · A OK · B Back",
         backups: "Save backups", noBackups: "No backups yet (made automatically when the game starts)",
         files: n => n + " files", restoreAsk: t => "Restore the saves from " + t + "? (The current saves are backed up first)",
         restore: "Restore", restored: "Saves restored. Back to the title screen.", failed: "Failed: ", ok: "OK",
         prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
-        keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: "Select + X opens this menu.",
+        keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
         stick: "Right stick", mouseSpd: "Mouse speed", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
         stickMouse: "Mouse pointer", stickArrows: "Arrow keys", none: "Nothing", arrows: "Arrow keys",
-        f2Note: "Select + X: menu · Select + Start: quit",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
         reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
         km: { enter: "OK", esc: "Cancel/Menu", shift: "Dash", pageup: "Prev page", pagedown: "Next page",
               z: "OK", x: "Cancel", space: "OK", mouse_left: "Mouse left", mouse_right: "Mouse right", nothing: "Nothing" }
@@ -61,23 +64,22 @@
         title: "PocketMZ 菜单", resume: "继续游戏", fps: "帧率", speed: "加速",
         showFps: "显示帧数", volume: "总音量", scale: "渲染分辨率", scaleAuto: "按屏幕",
         scaleOff: "游戏原始", smooth: "平滑画面", compatMode: "兼容模式", shader: "画面滤镜", shaderOff: "关", autosave: "自动保存/加载", runtime: "运行时", rtAuto: "自动（默认 β）", rtNow: "当前：", rtNext: "下次启动游戏生效", rtNoBeta: "β 未安装，将使用 NW.js", stopEs: "运行时关闭 ES（省内存）", next: "（下次启动生效）", quit: "退出游戏", quitAsk: "退出游戏？（没存档的进度会丢失）", quitAskAuto: "退出游戏？（将自动保存当前进度）", autoLoaded: "已自动加载存档",
-        yes: "退出", no: "返回", on: "开", off: "关", hint: "Select + X：PocketMZ 菜单",
+        yes: "退出", no: "返回", on: "开", off: "关", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ 菜单" : "Select + X：PocketMZ 菜单",
         keys: "↑↓ 选择 · ←→ 调整 · A 确定 · B 返回",
         backups: "存档备份", noBackups: "还没有备份（每次启动游戏时自动备份）",
         files: n => n + " 个文件", restoreAsk: t => "恢复到 " + t + " 的存档？（当前存档会先另存一份）",
         restore: "恢复", restored: "存档已恢复，回到标题画面。", failed: "失败：", ok: "好",
         prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
-        keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: "Select + X 打开本菜单。",
+        keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
         stick: "右摇杆", mouseSpd: "鼠标速度", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
         stickMouse: "鼠标指针", stickArrows: "方向键", none: "无", arrows: "方向键",
-        f2Note: "Select + X：菜单 · Select + Start：退出",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
         reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
         km: { enter: "确定", esc: "取消/菜单", shift: "冲刺", pageup: "上一页", pagedown: "下一页",
               z: "确定", x: "取消", space: "确定", mouse_left: "鼠标左键", mouse_right: "鼠标右键", nothing: "无" }
     };
 
     // settings: diskSet keeps the game's own pocketmz.json values; ES forced options override `set` in memory only.
-    const penv = (window.process && process.env) || {};
     const diskSet = {};
     try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
     const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off" }, diskSet);
@@ -121,7 +123,7 @@
     // in a fixed-step loop and then renderScene (so the picture stays); wrap those two instead.
     let open = false;
     // F2 hotkeys (section at the end): F2+A pause, F2+L1 half speed, F2+R1 held = fast forward
-    let paused = false, slow = false, ff = false, slowTick = 0;
+    let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;
     const FF_SPEED = 3;
     if (IS_MZ) {
         const _repeat = SceneManager.determineRepeatNumber;
@@ -448,9 +450,10 @@
     const isOk = k => k === "Enter" || k === " ";
     const onKey = e => {
         const k = e.key === "End" ? "Escape" : e.key;   // Start sends End
-        if (!open) return;   // opened with Select + X
+        if (!open) return;   // opened with Select + X (or F2 + F1 in handheld hotkey mode)
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.type !== "keydown") return;
+        if (f2Held) return;   // guard against gptokeyb sending Enter when F2 is released right after F2 + F1
         if (page === "askQuit" || page === "askRestore" || page === "askReset") {
             const back = page === "askQuit" ? "main" : page === "askReset" ? "keymap" : "backups";
             if (k.startsWith("Arrow")) askYes = !askYes;
@@ -601,11 +604,68 @@
     };
     // Universal Port combos: Select + X toggles the PocketMZ menu, Select + Start quits.
     // On β, beta/pmzrun.js invokes PMZ_MENU.command("menu") directly; on NW.js, poll W3C Gamepad API.
+    // When POCKETMZ_HANDHELD_HOTKEYS=1 (internal handheld mode), also connect to pocketmz-hotkeys.py on 127.0.0.1:9334.
+    const HK = ui.startsWith("ja") ? { pause: "一時停止", resume: "再開", slowOn: "スロー：オン", slowOff: "スロー：オフ", ff: "早送り", shot: "スクリーンショット保存", shotFail: "スクリーンショット失敗", vol: "音量 " }
+        : ui.startsWith("en") ? { pause: "Paused", resume: "Resumed", slowOn: "Slow motion: on", slowOff: "Slow motion: off", ff: "Fast forward", shot: "Screenshot saved", shotFail: "Screenshot failed", vol: "Volume " }
+        : { pause: "暂停", resume: "继续", slowOn: "慢动作：开", slowOff: "慢动作：关", ff: "快进", shot: "截图已保存", shotFail: "截图失败", vol: "音量 " };
+    const canPush = () => !!(window.SceneManager && SceneManager._scene && !SceneManager.isSceneChanging() && !sceneIs("Scene_Boot"));
+    const hkLog = [];
     const command = line => {
-        const [cmd] = String(line || "").split(" ");
-        if (cmd === "menu") { if (open) hide(); else show(); }
-        else if (cmd === "quit") { quitGame(); }
+        if (HANDHELD_HOTKEYS) {
+            hkLog.push(line);
+            if (hkLog.length > 40) hkLog.shift();
+        }
+        const [cmd, arg] = String(line || "").split(" ");
+        if (cmd === "f2") {
+            if (!HANDHELD_HOTKEYS) return;
+            clearTimeout(f2Timer);
+            if (arg === "1") { f2Held = true; if (window.Input) Input.clear(); }
+            else f2Timer = setTimeout(() => { f2Held = false; }, 250);
+            return;
+        }
+        if (cmd === "menu") { if (open) hide(); else show(); return; }
+        if (cmd === "quit") { quitGame(); return; }
+        if (!HANDHELD_HOTKEYS) return;
+        if (cmd === "ff0") { ff = false; return; }
+        if (cmd === "shot") { toast(arg ? HK.shot : HK.shotFail); return; }
+        if (open) return;                                   // the rest only while playing
+        if (cmd === "pause") { paused = !paused; toast(paused ? HK.pause : HK.resume); }
+        else if (cmd === "slow") { slow = !slow; toast(slow ? HK.slowOn : HK.slowOff); }
+        else if (cmd === "ff1" || cmd === "ff") { ff = true; toast(HK.ff); }
+        else if (cmd === "fps") { set.showFps = !set.showFps; save("showFps"); fpsTick(); }
+        else if (cmd === "vol+" || cmd === "vol_up" || cmd === "vol-" || cmd === "vol_down") {
+            const delta = (cmd === "vol+" || cmd === "vol_up") ? 10 : -10;
+            set.volume = Math.max(0, Math.min(100, set.volume + delta));
+            applyVolume(); save("volume"); toast(HK.vol + set.volume + "%");
+        }
+        else if (cmd === "title") { if (canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } }
+        else if (cmd === "save") { if (canPush() && sceneIs("Scene_Map") && (!window.$gameParty || !$gameParty.inBattle())) { paused = false; SceneManager.push(Scene_Save); } }
+        else if (cmd === "load") { if (canPush() && !sceneIs("Scene_Load")) { paused = false; SceneManager.push(Scene_Load); } }
     };
+    if (HANDHELD_HOTKEYS && net) {
+        let buf = "";
+        const connect = () => {
+            const sock = net.connect(9334, "127.0.0.1");
+            sock.setEncoding("utf8");
+            sock.on("data", d => {
+                buf += d;
+                let i;
+                while ((i = buf.indexOf("\n")) >= 0) {
+                    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+                    if (line) try { command(line); } catch (e) { console.error("PocketMZ hotkey", line, e); }
+                }
+            });
+            sock.on("error", () => {});
+            sock.on("close", () => { f2Held = false; buf = ""; const t = setTimeout(connect, 2000); if (t && t.unref) t.unref(); });
+        };
+        connect();
+    }
+    if (HANDHELD_HOTKEYS) {
+        // F2 held: the game gets no keys (key-ups pass, so nothing stays pressed)
+        window.addEventListener("keydown", e => {
+            if (f2Held && !open) { e.preventDefault(); e.stopImmediatePropagation(); }
+        }, true);
+    }
     if (!window.pmz && navigator && typeof navigator.getGamepads === "function") {
         let prevMenuCombo = false, prevQuitCombo = false;
         setInterval(() => {
@@ -633,5 +693,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, speed }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

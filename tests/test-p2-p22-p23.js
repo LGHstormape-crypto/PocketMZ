@@ -4419,6 +4419,134 @@ function testWebglStencilMaskUint32AndWindowLayerMask() {
   }
 }
 
+function testPocketMzMenuHandheldHotkeyIsolation() {
+  const { EventEmitter } = require('events');
+  const code = fs.readFileSync(path.join(REPO, 'patches/PocketMZ_Menu.js'), 'utf8');
+  const runMenu = (handheldHotkeys) => {
+    const netCalls = [];
+    const sock = new EventEmitter();
+    sock.setEncoding = () => {};
+    const fsStub = {
+      existsSync: () => false,
+      readFileSync: () => '',
+      writeFileSync: () => {},
+      renameSync: () => {},
+      mkdirSync: () => {},
+    };
+    const pathStub = require('path');
+    const netStub = {
+      connect: (port, host) => {
+        netCalls.push([port, host]);
+        return sock;
+      },
+    };
+    let quitCount = 0;
+    const gotos = [];
+    const pushes = [];
+    let inputClearCount = 0;
+    const listeners = {};
+    function makeEl(tag) {
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        style: {},
+        children: [],
+        hidden: false,
+        textContent: '',
+        appendChild(c) { this.children.push(c); return c; },
+        get firstChild() { return this.children[0] || null; },
+        remove() {},
+        querySelector() { return null; },
+      };
+      return el;
+    }
+    const document = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      createElement: (t) => makeEl(t),
+    };
+    function Scene_Title() {}
+    function Scene_Map() {}
+    function Scene_Save() {}
+    function Scene_Load() {}
+    const ctx = {
+      window: null,
+      require: (m) => (m === 'fs' ? fsStub : m === 'path' ? pathStub : m === 'net' ? netStub : null),
+      process: {
+        env: handheldHotkeys ? { POCKETMZ_HANDHELD_HOTKEYS: '1', POCKETMZ_UI_LANG: 'en' } : { POCKETMZ_UI_LANG: 'en' },
+        mainModule: { filename: '/game/index.html' },
+      },
+      nw: { __dirname: '/game', App: { quit: () => { quitCount++; } } },
+      navigator: { language: 'en' },
+      document,
+      Utils: { RPGMAKER_NAME: 'MZ' },
+      Graphics: { app: { renderer: { render: () => {} } } },
+      ConfigManager: { gkdFrameRate: 60, save() {} },
+      WebAudio: { setMasterVolume() {}, initialize() {} },
+      SceneManager: {
+        _scene: new Scene_Map(),
+        isSceneChanging: () => false,
+        determineRepeatNumber: () => 1,
+        goto: (s) => gotos.push(s),
+        push: (s) => pushes.push(s),
+      },
+      Scene_Title,
+      Scene_Map,
+      Scene_Save,
+      Scene_Load,
+      $gameParty: { inBattle: () => false },
+      Input: { clear: () => { inputClearCount++; } },
+      addEventListener: (t, f) => { (listeners[t] || (listeners[t] = [])).push(f); },
+      setInterval: () => ({ unref() {} }),
+      clearInterval: () => {},
+      setTimeout,
+      clearTimeout,
+      PMZ_IMG: {},
+      console,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(code, ctx);
+    return { ctx, sock, netCalls, listeners, gotos, pushes, getQuit: () => quitCount, getInputClear: () => inputClearCount };
+  };
+
+  // 1. Default Port mode (env unset): must NOT connect to 127.0.0.1:9334 and ignores F2/pause/slow
+  const def = runMenu(false);
+  assert.strictEqual(def.netCalls.length, 0, 'default Port mode must not open TCP 9334 socket');
+  assert.strictEqual(def.ctx.PMZ_MENU.state().handheldHotkeys, false);
+  def.ctx.PMZ_MENU.command('f2 1');
+  def.ctx.PMZ_MENU.command('pause');
+  assert.strictEqual(def.ctx.PMZ_MENU.state().f2Held, false);
+  assert.strictEqual(def.ctx.PMZ_MENU.state().paused, false);
+  def.ctx.PMZ_MENU.command('menu');
+  assert.strictEqual(def.ctx.PMZ_MENU.state().open, true);
+  def.ctx.PMZ_MENU.command('quit');
+  assert.strictEqual(def.getQuit(), 1);
+
+  // 2. Handheld hotkey mode (POCKETMZ_HANDHELD_HOTKEYS=1): connects to 127.0.0.1:9334 and handles all F2 combos
+  const hh = runMenu(true);
+  assert.deepStrictEqual(hh.netCalls, [[9334, '127.0.0.1']]);
+  assert.strictEqual(hh.ctx.PMZ_MENU.state().handheldHotkeys, true);
+  hh.sock.emit('data', 'f2 1\n');
+  assert.strictEqual(hh.ctx.PMZ_MENU.state().f2Held, true);
+  assert.strictEqual(hh.getInputClear(), 1);
+  // While F2 held and menu closed, keydown is blocked from reaching game
+  let stopped = false;
+  for (const fn of hh.listeners.keydown || []) {
+    fn({ type: 'keydown', key: 'Enter', preventDefault() {}, stopImmediatePropagation() { stopped = true; } });
+  }
+  assert.strictEqual(stopped, true, 'f2Held must block keydown passthrough');
+  hh.sock.emit('data', 'pause\nslow\nff1\nff0\nfps\nvol-\nvol+\ntitle\nsave\nload\nmenu\nquit\n');
+  const st = hh.ctx.PMZ_MENU.state();
+  assert.strictEqual(st.paused, false, 'title/save/load reset paused to false');
+  assert.strictEqual(st.slow, true);
+  assert.strictEqual(st.ff, false, 'ff0 clears fast-forward');
+  assert.strictEqual(st.open, true, 'menu command opens menu');
+  assert.strictEqual(hh.ctx.PMZ_MENU.settings.showFps, true);
+  assert.strictEqual(hh.ctx.PMZ_MENU.settings.volume, 100);
+  assert.strictEqual(hh.gotos.length, 1);
+  assert.strictEqual(hh.pushes.length, 2);
+  assert.strictEqual(hh.getQuit(), 1, 'F2+Start (quit) works via nw.App.quit() in both Beta and NW.js');
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -4437,4 +4565,5 @@ testMzDarkPlasmaItemWithPartyTraitsCache();
 testMzNrpStateExCache();
 testMzBattleGaugeAndLlExOpt();
 testWebglStencilMaskUint32AndWindowLayerMask();
+testPocketMzMenuHandheldHotkeyIsolation();
 console.log('[test-p2-p22-p23] OK');
