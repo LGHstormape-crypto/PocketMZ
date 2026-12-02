@@ -2725,6 +2725,335 @@ function testMzPluginFixesLlVariableTmNamePopAndDText() {
   }
 }
 
+function testMzNuunPassiveSkillCache() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const pasCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/09-passive-skill.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  function makeEnv(condBaseEnabled) {
+    let skillsCalls = 0;
+    let condCalls = 0;
+    let origGetSkillCalls = 0;
+    let origGetObjCalls = 0;
+    const vars = { 10: 5, 20: 99 };
+    const sws = { 3: false, 4: false };
+    let vehicle = 0;
+
+    const condList = [
+      { ParamConditions: 'HP', DwLimit: 50, UpLimit: 100 },     // 1: HP >= 50%
+      { ParamConditions: 'MP', DwLimit: 50, UpLimit: 100 },     // 2: MP >= 50%
+      { ParamConditions: 'TP', DwLimit: 30, UpLimit: 100 },     // 3: TP >= 30%
+      { ParamConditions: 'State', StateId: 7 },                 // 4: State 7 active
+      { ParamConditions: 'Buff', BuffType: 2 },                 // 5: Buff[2] > 0
+      { ParamConditions: 'Equip', EquipWeapon: 2, EquipArmor: 0 }, // 6: WeaponType 2 equipped
+      { ParamConditions: 'Turn', DwLimit: 2, UpLimit: 10 },     // 7: Turn 2..10
+      { ParamConditions: 'GVal', VariableId: 10, DwLimit: 10, UpLimit: 20 }, // 8: Var 10 in 10..20
+      { ParamConditions: 'GSwc', SwitchId: 3 },                 // 9: Switch 3 ON
+      { ParamConditions: 'Vehicle', Vehicle: ['ship'] },        // 10: Ship
+    ];
+
+    const dataSkills = [
+      null,
+      { id: 1, meta: { PassiveSkill: '1' } },                         // static +20 atk
+      { id: 2, meta: { PassiveSkill: '2', PassiveConditions: '1' } }, // HP>=50% +100 atk
+      { id: 3, meta: { PassiveSkill: '3', PassiveConditions: '2,3,4,5,6,7,8,9' } }, // multi-cond +500 atk
+      { id: 4, meta: { PassiveSkill: '4', PassiveConditions: '10' } }, // Vehicle ship +50 mat
+    ];
+    const dataWeapons = [
+      null,
+      { id: 1, name: 'PW1', wtypeId: 1, params: [0, 0, 20, 0, 0, 0, 0, 0], traits: [{ code: 22 }] },
+      { id: 2, name: 'PW2', wtypeId: 2, params: [0, 0, 100, 0, 0, 0, 0, 0], traits: [{ code: 23 }] },
+      { id: 3, name: 'PW3', wtypeId: 1, params: [0, 0, 500, 0, 0, 0, 0, 0], traits: [{ code: 24 }] },
+      { id: 4, name: 'PW4', wtypeId: 1, params: [0, 0, 0, 0, 50, 0, 0, 0], traits: [{ code: 25 }] },
+      { id: 5, name: 'EqBow', wtypeId: 2, params: [0, 0, 5, 0, 0, 0, 0, 0], traits: [] },
+    ];
+
+    function Game_Battler() {}
+    Game_Battler.prototype.refresh = function () {
+      this._pmhp = null;
+      this._pmmp = null;
+    };
+    Game_Battler.prototype.traitObjects = function () {
+      return [{ id: 'battlerBase' }];
+    };
+    Game_Battler.prototype.paramPlus = function () { return 0; };
+
+    function Game_Actor(skillsInit) {
+      this._actorId = 1;
+      this._classId = 1;
+      this._skills = skillsInit.slice();
+      this._states = [];
+      this._buffs = [0, 0, 0, 0, 0, 0, 0, 0];
+      this._equips = [{ _dataClass: 'weapon', _itemId: 0 }];
+      this._turn = 1;
+      this.hp = 100;
+      this.mp = 100;
+      this.tp = 50;
+      this._pmhp = null;
+      this._pmmp = null;
+      this._passiveCalc = false;
+    }
+    Game_Actor.prototype = Object.create(Game_Battler.prototype);
+    Game_Actor.prototype.constructor = Game_Actor;
+    Game_Actor.prototype.addedSkills = function () {
+      this.traitObjects();
+      return [];
+    };
+    Game_Actor.prototype.skills = function () {
+      skillsCalls++;
+      const list = [];
+      for (const id of this._skills.concat(this.addedSkills())) {
+        if ($dataSkills[id] && !list.includes($dataSkills[id])) list.push($dataSkills[id]);
+      }
+      return list;
+    };
+    Game_Actor.prototype.equips = function () {
+      return this._equips.map((e) => (e._itemId > 0 ? dataWeapons[e._itemId] : null));
+    };
+    Game_Actor.prototype.maxTp = function () { return 100; };
+    Game_Actor.prototype.turnCount = function () { return this._turn; };
+    Game_Actor.prototype.paramBase = function (p) { return p === 0 ? 100 : (p === 1 ? 80 : 10); };
+    Object.defineProperty(Game_Actor.prototype, 'mhp', {
+      get() { return this.paramBase(0) + this.paramPlus(0) + this.traitObjects().length * 0; },
+    });
+    Object.defineProperty(Game_Actor.prototype, 'mmp', {
+      get() { return this.paramBase(1) + this.paramPlus(1) + this.traitObjects().length * 0; },
+    });
+    Game_Actor.prototype.isPassiveSkill = function (sk) { return !!sk.meta.PassiveSkill; };
+    Game_Actor.prototype.getPassiveSkillId = function (sk) { return Number(sk.meta.PassiveSkill || 0); };
+    Game_Actor.prototype.getPassiveSkillWeapon = function (sk) { return this.getPassiveSkillId(sk); };
+    Game_Actor.prototype.getPassiveConditions = function (sk) {
+      return sk.meta.PassiveConditions ? sk.meta.PassiveConditions.split(',').map(Number) : [];
+    };
+    Game_Actor.prototype.getPassiveMode = function () { return 1; };
+    Game_Actor.prototype.isEquippedWeaponType = function (wt) {
+      return this.equips().some((e) => e && e.wtypeId === wt);
+    };
+    Game_Actor.prototype.isEquippedArmorType = function (at) {
+      return this.equips().some((e) => e && e.atypeId === at);
+    };
+    Game_Actor.prototype.isVehicle = function (tp) {
+      return tp === 'ship' ? vehicle === 2 : vehicle > 0;
+    };
+    Game_Actor.prototype.skillConditions = function (list) {
+      switch (list.ParamConditions) {
+        case 'HP':
+          if (!this._pmhp) this._pmhp = this.mhp;
+          return this.hp >= this._pmhp * list.DwLimit / 100 && this.hp <= this._pmhp * list.UpLimit / 100;
+        case 'MP':
+          if (!this._pmmp) this._pmmp = this.mmp;
+          return this.mp >= this._pmmp * list.DwLimit / 100 && this.mp <= this._pmmp * list.UpLimit / 100;
+        case 'TP':
+          return this.tp >= this.maxTp() * list.DwLimit / 100 && this.tp <= this.maxTp() * list.UpLimit / 100;
+        case 'State': return this._states.includes(list.StateId);
+        case 'Buff': return this._buffs[list.BuffType] > 0;
+        case 'Equip': return this.isEquippedWeaponType(list.EquipWeapon);
+        case 'Turn': return this.turnCount() >= list.DwLimit && this.turnCount() <= list.UpLimit;
+        case 'GVal': return vars[list.VariableId] >= list.DwLimit && vars[list.VariableId] <= list.UpLimit;
+        case 'GSwc': return !!sws[list.SwitchId];
+        case 'Vehicle': return this.isVehicle(list.Vehicle[0]);
+      }
+      return false;
+    };
+    Game_Actor.prototype.condPassiveSkill = function (sk) {
+      condCalls++;
+      if (ctx.Imported.NUUN_ConditionsBase && condBaseEnabled) return true;
+      const cs = this.getPassiveConditions(sk);
+      return cs.every((id) => this.skillConditions(condList[id - 1]));
+    };
+    Game_Actor.prototype.getPassiveSkill = function (paramId) {
+      origGetSkillCalls++;
+      let val = 0;
+      if (!this._passiveCalc) {
+        this._passiveCalc = true;
+        this.skills().forEach((sk) => {
+          if (this.isPassiveSkill(sk) && this.condPassiveSkill(sk)) {
+            const wid = this.getPassiveSkillWeapon(sk);
+            if (wid > 0) val += dataWeapons[wid].params[paramId] || 0;
+          }
+        });
+        this._passiveCalc = false;
+      }
+      return val;
+    };
+    Game_Actor.prototype.getPassiveObject = function () {
+      origGetObjCalls++;
+      const out = [];
+      if (!this._passiveCalc) {
+        this._passiveCalc = true;
+        this.skills().forEach((sk) => {
+          if (this.isPassiveSkill(sk) && this.condPassiveSkill(sk)) {
+            const wid = this.getPassiveSkillWeapon(sk);
+            if (wid > 0) out.push(dataWeapons[wid]);
+          }
+        });
+        this._passiveCalc = false;
+      }
+      return out;
+    };
+    Game_Actor.prototype.passiveParam = function (paramId) { return this.getPassiveSkill(paramId); };
+    Game_Actor.prototype.passiveObject = function () { return this.getPassiveObject(); };
+    Game_Actor.prototype.paramPlus = function (paramId) {
+      let v = Game_Battler.prototype.paramPlus.call(this, paramId);
+      for (const eq of this.equips()) if (eq) v += eq.params[paramId] || 0;
+      return v + this.passiveParam(paramId);
+    };
+    Game_Actor.prototype.traitObjects = function () {
+      const objs = Game_Battler.prototype.traitObjects.call(this);
+      Array.prototype.push.apply(objs, this.passiveObject());
+      return objs;
+    };
+
+    const $dataSkills = dataSkills;
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Utils: { RPGMAKER_NAME: 'MZ' },
+      Imported: condBaseEnabled ? { NUUN_ConditionsBase: true } : {},
+      $plugins: [{ name: 'NUUN_PassiveSkill', status: true }],
+      PluginManager: {
+        parameters: () => ({
+          CondBasePassive: condBaseEnabled ? 'true' : 'false',
+          PassiveSkillConditions: JSON.stringify(condList),
+        }),
+      },
+      DataManager: { nuun_structureData: (raw) => JSON.parse(raw) },
+      $dataSkills,
+      $dataWeapons: dataWeapons,
+      $gameVariables: { value: (id) => vars[id] || 0 },
+      $gameSwitches: { value: (id) => !!sws[id] },
+      $gamePlayer: {
+        isInBoat: () => vehicle === 1,
+        isInShip: () => vehicle === 2,
+        isInAirship: () => vehicle === 3,
+        isInVehicle: () => vehicle > 0,
+      },
+      Game_Battler,
+      Game_Actor,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + pasCode + '\n' + ftr, ctx);
+
+    return {
+      ctx,
+      Game_Actor,
+      vars,
+      sws,
+      setVehicle: (v) => { vehicle = v; },
+      counts: () => ({ skillsCalls, condCalls, origGetSkillCalls, origGetObjCalls }),
+      resetCounts: () => { skillsCalls = 0; condCalls = 0; origGetSkillCalls = 0; origGetObjCalls = 0; },
+    };
+  }
+
+  // 1. Pure static passives: paramPlus(0..7) & traitObjects() share single eval, zero repeat skills() calls
+  {
+    const env = makeEnv(false);
+    const a = new env.Game_Actor([1]);
+    assert.strictEqual(a.paramPlus(2), 20);
+    assert.strictEqual(a.paramPlus(3), 0);
+    const t1 = a.traitObjects();
+    assert.strictEqual(t1.length, 2);
+    assert.strictEqual(t1[1].id, 1);
+    assert.strictEqual(env.counts().skillsCalls, 1, 'static evaluation must call skills() only once across paramPlus+traitObjects');
+    assert.strictEqual(env.counts().condCalls, 0);
+
+    // Mutating traitObjects() return array externally must NOT pollute cache
+    t1.push({ id: 'polluted' });
+    const t2 = a.traitObjects();
+    assert.strictEqual(t2.length, 2);
+    for (let i = 0; i < 20; i++) {
+      assert.strictEqual(a.paramPlus(2), 20);
+      assert.strictEqual(a.traitObjects().length, 2);
+    }
+    assert.strictEqual(env.counts().skillsCalls, 1, 'steady cache hits must not re-call skills()');
+
+    // Adding a skill invalidates static layer immediately
+    a._skills.push(4);
+    env.setVehicle(2);
+    assert.strictEqual(a.paramPlus(4), 50);
+    assert.strictEqual(a.traitObjects().length, 3);
+  }
+
+  // 2. Dynamic conditions: HP/MP/TP/State/Buff/Equip/Turn/GVal/GSwc + _pmhp/_pmmp lazy reentrancy
+  {
+    const env = makeEnv(false);
+    const a = new env.Game_Actor([1, 2, 3]);
+    // Initially: HP=100 (_pmhp lazy=100 -> cond 1 true -> +100 atk), conds for skill 3 unmet (turn=1, state missing, etc.)
+    assert.strictEqual(a.paramPlus(2), 120);
+    assert.strictEqual(a._pmhp, 100, '_pmhp must be lazily initialized without infinite recursion');
+    assert.strictEqual(a._pmmp, 80, '_pmmp must be lazily initialized without infinite recursion');
+    assert.strictEqual(env.counts().origGetSkillCalls, 2, 'reentrant mhp+mmp inside HP/MP conds fall back safely without cache writes');
+    assert.strictEqual(env.counts().origGetObjCalls, 3, 'reentrant traitObjects inside addedSkills+mhp+mmp fall back safely');
+    assert.strictEqual(env.counts().skillsCalls, 1);
+
+    // Repeated calls across params + traitObjects hit dynamic cache without calling condPassiveSkill again
+    env.resetCounts();
+    assert.strictEqual(a.paramPlus(2), 120);
+    assert.strictEqual(a.traitObjects().length, 3);
+    assert.strictEqual(env.counts().skillsCalls, 0);
+    assert.strictEqual(env.counts().condCalls, 0);
+
+    // Unreferenced variable change must NOT invalidate cache
+    env.vars[20] = 777;
+    assert.strictEqual(a.paramPlus(2), 120);
+    assert.strictEqual(env.counts().condCalls, 0);
+
+    // HP drops below 50% -> invalidates immediately -> +100 atk lost
+    a.hp = 40;
+    assert.strictEqual(a.paramPlus(2), 20);
+    assert.strictEqual(env.counts().condCalls, 2);
+    assert.strictEqual(env.counts().skillsCalls, 0, 'dynamic hit/miss still reuses static skill classification');
+
+    // satisfy all 8 conditions of skill 3 one by one
+    a.hp = 80;
+    a.mp = 60;
+    a.tp = 40;
+    a._states.push(7);
+    a._buffs[2] = 1;
+    a._equips[0]._itemId = 5; // weapon type 2 (+5 atk)
+    a._turn = 2;
+    env.vars[10] = 15;
+    env.sws[3] = true;
+    // base eq(5) + sk1(20) + sk2(100) + sk3(500) = 625
+    assert.strictEqual(a.paramPlus(2), 625);
+    assert.strictEqual(a.traitObjects().length, 4);
+
+    // Toggle each dynamic dimension and verify immediate invalidation
+    env.sws[3] = false; assert.strictEqual(a.paramPlus(2), 125); env.sws[3] = true;
+    assert.strictEqual(a.paramPlus(2), 625);
+    env.vars[10] = 99; assert.strictEqual(a.paramPlus(2), 125); env.vars[10] = 15;
+    assert.strictEqual(a.paramPlus(2), 625);
+    a._turn = 11; assert.strictEqual(a.paramPlus(2), 125); a._turn = 2;
+    assert.strictEqual(a.paramPlus(2), 625);
+    a._buffs[2] = 0; assert.strictEqual(a.paramPlus(2), 125); a._buffs[2] = 1;
+    assert.strictEqual(a.paramPlus(2), 625);
+    a.tp = 10; assert.strictEqual(a.paramPlus(2), 125); a.tp = 40;
+    assert.strictEqual(a.paramPlus(2), 625);
+    a.mp = 10; assert.strictEqual(a.paramPlus(2), 125); a.mp = 60;
+    assert.strictEqual(a.paramPlus(2), 625);
+
+    // Game_Battler.refresh() clears _pmhp/_pmmp and next access lazily recomputes them
+    a.refresh();
+    assert.strictEqual(a._pmhp, null);
+    assert.strictEqual(a._pmmp, null);
+    assert.strictEqual(a.paramPlus(2), 625);
+    assert.strictEqual(a._pmhp, 100);
+    assert.strictEqual(a._pmmp, 80);
+  }
+
+  // 3. Imported.NUUN_ConditionsBase && CondBasePassive bypasses cache completely
+  {
+    const env = makeEnv(true);
+    const a = new env.Game_Actor([1, 2]);
+    assert.strictEqual(a.paramPlus(2), 120);
+    assert.strictEqual(a.traitObjects().length, 3);
+    assert.strictEqual(env.counts().origGetSkillCalls, 1);
+    assert.strictEqual(env.counts().origGetObjCalls, 3);
+    a.paramPlus(2);
+    assert.strictEqual(env.counts().origGetSkillCalls, 2);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -2736,4 +3065,5 @@ testMvMessageFastTextBatching();
 testMvStorageManagerBackupCopy();
 testMvTextureGcMaxIdleOverride();
 testMzPluginFixesLlVariableTmNamePopAndDText();
+testMzNuunPassiveSkillCache();
 console.log('[test-p2-p22-p23] OK');
