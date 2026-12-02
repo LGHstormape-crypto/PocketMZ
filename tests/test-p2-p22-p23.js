@@ -2046,6 +2046,277 @@ testAdvancedBloomAndAlphaFilterSkip();
 testSingleTickDecisionNoDrift();
 testNoJsonExSavePollutionAndLegacyCleanup();
 testSpikeCapturer();
+function testMvMessageFastTextBatching() {
+  const reqCode = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/50-reqimg-render.js'), 'utf8');
+
+  function makeEnv(overrideKind) {
+    const drawCalls = [];
+    const escCalls = [];
+    const newlineCalls = [];
+    const newpageCalls = [];
+    let pncCalls = 0;
+
+    function Window_Base() {
+      this.contents = {
+        drawText(text, x, y, maxWidth, height) {
+          drawCalls.push({ text, x, y, maxWidth, height });
+        },
+      };
+    }
+    Window_Base.prototype.textWidth = function (s) {
+      return s.length * 10;
+    };
+    Window_Base.prototype.processCharacter = function (textState) {
+      switch (textState.text[textState.index]) {
+        case '\n':
+          this.processNewLine(textState);
+          break;
+        case '\f':
+          this.processNewPage(textState);
+          break;
+        case '\x1b':
+          this.processEscapeCharacter(this.obtainEscapeCode(textState), textState);
+          break;
+        default:
+          this.processNormalCharacter(textState);
+          break;
+      }
+    };
+    Window_Base.prototype.processNormalCharacter = function (textState) {
+      var c = textState.text[textState.index++];
+      var w = this.textWidth(c);
+      this.contents.drawText(c, textState.x, textState.y, w * 2, textState.height);
+      textState.x += w;
+    };
+    Window_Base.prototype.obtainEscapeCode = function (textState) {
+      textState.index++;
+      const rest = textState.text.slice(textState.index);
+      const m = /^[A-Z]+/i.exec(rest);
+      if (m) {
+        textState.index += m[0].length;
+        return m[0].toUpperCase();
+      }
+      return '';
+    };
+    Window_Base.prototype.processEscapeCharacter = function (code, textState) {
+      escCalls.push(code);
+      if (/^\[\d+\]/.test(textState.text.slice(textState.index))) {
+        const m = /^\[\d+\]/.exec(textState.text.slice(textState.index));
+        textState.index += m[0].length;
+      }
+    };
+    Window_Base.prototype.processNewLine = function (textState) {
+      textState.index++;
+      textState.x = textState.left;
+      textState.y += textState.height;
+      newlineCalls.push(textState.y);
+    };
+    Window_Base.prototype.processNewPage = function (textState) {
+      textState.index++;
+      textState.x = textState.left;
+      textState.y = 0;
+      newpageCalls.push(true);
+    };
+
+    function Window_Message() {
+      Window_Base.call(this);
+      this._showFast = false;
+      this._lineShowFast = false;
+      this.pause = false;
+      this._waitCount = 0;
+      this._textState = null;
+    }
+    Window_Message.prototype = Object.create(Window_Base.prototype);
+    Window_Message.prototype.constructor = Window_Message;
+    Window_Message.prototype.isEndOfText = function (textState) {
+      return textState.index >= textState.text.length;
+    };
+    Window_Message.prototype.needsNewPage = function () { return false; };
+    Window_Message.prototype.updateShowFast = function () {};
+    Window_Message.prototype.onEndOfText = function () { this._textState = null; };
+    Window_Message.prototype.updateMessage = function () {
+      if (this._textState) {
+        while (!this.isEndOfText(this._textState)) {
+          if (this.needsNewPage(this._textState)) this.newPage(this._textState);
+          this.updateShowFast();
+          this.processCharacter(this._textState);
+          if (!this._showFast && !this._lineShowFast) break;
+          if (this.pause || this._waitCount > 0) break;
+        }
+        if (this.isEndOfText(this._textState)) this.onEndOfText();
+        return true;
+      }
+      return false;
+    };
+
+    if (overrideKind === 'base') {
+      Window_Base.prototype.processNormalCharacter = function (textState) {
+        pncCalls++;
+        var c = textState.text[textState.index++];
+        var w = this.textWidth(c);
+        this.contents.drawText(c, textState.x, textState.y, w * 2, textState.height);
+        textState.x += w;
+      };
+    } else if (overrideKind === 'message') {
+      Window_Message.prototype.processNormalCharacter = function (textState) {
+        pncCalls++;
+        var c = textState.text[textState.index++];
+        var w = this.textWidth(c);
+        this.contents.drawText(c, textState.x, textState.y, w * 2, textState.height);
+        textState.x += w;
+      };
+    }
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      Window_Base,
+      Window_Message,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext('(function(){\n' + reqCode + '\n})();', ctx);
+    return { ctx, Window_Base, Window_Message, drawCalls, escCalls, newlineCalls, newpageCalls, getPncCalls: () => pncCalls };
+  }
+
+  // 1. _showFast batches runs of >= 2 chars and stops cleanly at < 0x20 controls
+  {
+    const env = makeEnv(null);
+    assert.strictEqual(env.Window_Message.prototype.processCharacter._pmzMsgBatch, true);
+    const wm = new env.Window_Message();
+    wm._showFast = true;
+    const ts = { text: 'Hello\x1bC[1]World!\nAB\rC\fZ', index: 0, x: 0, y: 0, left: 0, height: 36 };
+    wm._textState = ts;
+    wm.updateMessage();
+    assert.strictEqual(wm._textState, null);
+    assert.strictEqual(ts.index, ts.text.length);
+    assert.deepStrictEqual(env.escCalls, ['C']);
+    assert.deepStrictEqual(env.newlineCalls, [36]);
+    assert.deepStrictEqual(env.newpageCalls, [true]);
+    assert.deepStrictEqual(
+      env.drawCalls.map((d) => [d.text, d.x, d.y, d.maxWidth]),
+      [
+        ['Hello', 0, 0, 100],
+        ['World!', 50, 0, 120],
+        ['AB', 0, 36, 40],
+        ['\r', 20, 36, 20],
+        ['C', 30, 36, 20],
+        ['Z', 0, 0, 20],
+      ]
+    );
+    assert.strictEqual(ts.x, 10);
+  }
+
+  // 2. _lineShowFast works; non-fast falls back to 1 char per drawText
+  {
+    const env = makeEnv(null);
+    const wm = new env.Window_Message();
+    wm._lineShowFast = true;
+    wm._textState = { text: 'Fast', index: 0, x: 4, y: 8, left: 4, height: 36 };
+    wm.updateMessage();
+    assert.deepStrictEqual(env.drawCalls, [{ text: 'Fast', x: 4, y: 8, maxWidth: 80, height: 36 }]);
+
+    env.drawCalls.length = 0;
+    const wmSlow = new env.Window_Message();
+    const tsSlow = { text: 'Abc', index: 0, x: 0, y: 0, left: 0, height: 36 };
+    wmSlow._textState = tsSlow;
+    wmSlow.updateMessage();
+    assert.strictEqual(env.drawCalls.length, 1);
+    assert.strictEqual(env.drawCalls[0].text, 'A');
+    assert.strictEqual(tsSlow.index, 1);
+  }
+
+  // 3. Third-party overrides on Window_Base or Window_Message disable batching cleanly
+  for (const kind of ['base', 'message']) {
+    const env = makeEnv(kind);
+    assert.notStrictEqual(env.Window_Message.prototype.processCharacter._pmzMsgBatch, true);
+    const wm = new env.Window_Message();
+    wm._showFast = true;
+    wm._textState = { text: 'ABCD', index: 0, x: 0, y: 0, left: 0, height: 36 };
+    wm.updateMessage();
+    assert.strictEqual(env.drawCalls.length, 4);
+    assert.strictEqual(env.getPncCalls(), 4);
+  }
+
+  // 4. Runtime override after patch install falls back cleanly
+  {
+    const env = makeEnv(null);
+    let lateCalls = 0;
+    env.Window_Base.prototype.processNormalCharacter = function (textState) {
+      lateCalls++;
+      const c = textState.text[textState.index++];
+      const w = this.textWidth(c);
+      this.contents.drawText(c, textState.x, textState.y, w * 2, textState.height);
+      textState.x += w;
+    };
+    const wm = new env.Window_Message();
+    wm._showFast = true;
+    wm._textState = { text: 'XYZ', index: 0, x: 0, y: 0, left: 0, height: 36 };
+    wm.updateMessage();
+    assert.strictEqual(env.drawCalls.length, 3);
+    assert.strictEqual(lateCalls, 3);
+  }
+}
+
+function testMvStorageManagerBackupCopy() {
+  const reqCode = fs.readFileSync(path.join(REPO, 'patches/src/handheld-mv/50-reqimg-render.js'), 'utf8');
+  const os = require('os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-bak-'));
+  try {
+    const saveDir = path.join(tmpDir, 'save');
+    fs.mkdirSync(saveDir, { recursive: true });
+
+    let decompressCalls = 0;
+    let compressCalls = 0;
+    let fallbackCalls = 0;
+    let localMode = true;
+
+    const StorageManager = {
+      isLocalMode() { return localMode; },
+      localFileDirectoryPath() { return saveDir; },
+      localFilePath(id) { return path.join(saveDir, id === 0 ? 'config.rpgsave' : 'file' + id + '.rpgsave'); },
+      exists(id) { return localMode ? fs.existsSync(this.localFilePath(id)) : true; },
+      backup(id) { fallbackCalls++; },
+    };
+
+    const ctx = {
+      window: null,
+      process: { env: {} },
+      require,
+      LZString: {
+        decompressFromBase64() { decompressCalls++; return '{}'; },
+        compressToBase64() { compressCalls++; return 'e30='; },
+      },
+      StorageManager,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext('(function(){\n' + reqCode + '\n})();', ctx);
+    assert.strictEqual(StorageManager.backup._pmzCopy, true);
+
+    // 1. Existing local save copies byte-identically without touching LZString
+    const srcPath = StorageManager.localFilePath(1);
+    const dstPath = srcPath + '.bak';
+    const payload = Buffer.from('N4IgZg9hIFwgLgSwHYEMBOAXATgQwHYA0IAzsQBYAOA9gM6UDKAdgJYgAOIANsgExA==\n');
+    fs.writeFileSync(srcPath, payload);
+    StorageManager.backup(1);
+    assert.strictEqual(decompressCalls, 0);
+    assert.strictEqual(compressCalls, 0);
+    assert.strictEqual(fallbackCalls, 0);
+    assert.strictEqual(Buffer.compare(fs.readFileSync(dstPath), payload), 0);
+
+    // 2. Missing source file does nothing and does not throw
+    StorageManager.backup(2);
+    assert.strictEqual(fs.existsSync(StorageManager.localFilePath(2) + '.bak'), false);
+    assert.strictEqual(fallbackCalls, 0);
+
+    // 3. Non-local (web storage) delegates to original backup
+    localMode = false;
+    StorageManager.backup(1);
+    assert.strictEqual(fallbackCalls, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -2053,4 +2324,6 @@ testSpikeProbeFixes();
 testMemGuardSwapWatermarkAndShrinkCaches();
 testMvImgScaleDiskCachePassthrough();
 testMvWindowRefreshSameSizeReuse();
+testMvMessageFastTextBatching();
+testMvStorageManagerBackupCopy();
 console.log('[test-p2-p22-p23] OK');

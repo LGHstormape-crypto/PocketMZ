@@ -2075,4 +2075,89 @@
             Window_Selectable.prototype.update = wrappedWsUpdate;
         }
     }
+
+    // 24. Window_Message fast-forward text batching (_showFast / _lineShowFast)
+    if (String((window.process && process.env && process.env.POCKETMZ_MSG_BATCH) || "on").toLowerCase() !== "off" &&
+        window.Window_Base && window.Window_Message &&
+        Window_Base.prototype && Window_Message.prototype &&
+        typeof Window_Message.prototype.processCharacter === "function" &&
+        !Window_Message.prototype.processCharacter._pmzMsgBatch) {
+        const hasOwn = Object.prototype.hasOwnProperty;
+        const wmProto = Window_Message.prototype;
+        const wbProto = Window_Base.prototype;
+        const _vanillaPnc = wbProto.processNormalCharacter;
+        const isVanillaPnc = function(fn) {
+            if (typeof fn !== "function") return false;
+            const src = Function.prototype.toString.call(fn).replace(/\s+/g, " ").trim();
+            return /^function\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*var\s+([A-Za-z_$][\w$]*)\s*=\s*\1\.text\[\1\.index\+\+\]\s*;\s*var\s+([A-Za-z_$][\w$]*)\s*=\s*this\.textWidth\(\2\)\s*;\s*this\.contents\.drawText\(\2\s*,\s*\1\.x\s*,\s*\1\.y\s*,\s*\3\s*\*\s*2\s*,\s*\1\.height\)\s*;\s*\1\.x\s*\+=\s*\3\s*;?\s*\}$/.test(src);
+        };
+        if (!hasOwn.call(wmProto, "processNormalCharacter") &&
+            !hasOwn.call(wmProto, "processCharacter") &&
+            wmProto.processNormalCharacter === _vanillaPnc &&
+            isVanillaPnc(_vanillaPnc)) {
+            const _origProcessCharacter = wmProto.processCharacter;
+            const wrappedProcessCharacter = function(textState) {
+                if ((this._showFast || this._lineShowFast) &&
+                    this.contents && textState && typeof textState.text === "string" &&
+                    this.processNormalCharacter === _vanillaPnc &&
+                    wbProto.processNormalCharacter === _vanillaPnc &&
+                    !hasOwn.call(wmProto, "processNormalCharacter") &&
+                    typeof this.textWidth === "function" &&
+                    typeof this.contents.drawText === "function") {
+                    const text = textState.text;
+                    const len = text.length;
+                    const start = textState.index;
+                    let end = start;
+                    while (end < len && text.charCodeAt(end) >= 0x20) {
+                        end++;
+                    }
+                    if (end - start >= 2) {
+                        const run = text.slice(start, end);
+                        const w = this.textWidth(run);
+                        this.contents.drawText(run, textState.x, textState.y, Math.ceil(w * 2), textState.height);
+                        textState.x += w;
+                        textState.index = end;
+                        return;
+                    }
+                }
+                return _origProcessCharacter.call(this, textState);
+            };
+            wrappedProcessCharacter._pmzMsgBatch = true;
+            wmProto.processCharacter = wrappedProcessCharacter;
+        }
+    }
+
+    // 25. StorageManager.backup direct file copy in local mode (avoid LZString roundtrip)
+    if (String((window.process && process.env && process.env.POCKETMZ_BACKUP_COPY) || "on").toLowerCase() !== "off" &&
+        window.StorageManager && typeof StorageManager.backup === "function" &&
+        !StorageManager.backup._pmzCopy) {
+        const _origBackup = StorageManager.backup;
+        const wrappedBackup = function(savefileId) {
+            if (this.exists && !this.exists(savefileId)) return;
+            if (this.isLocalMode && this.isLocalMode() &&
+                typeof this.localFilePath === "function" &&
+                typeof this.localFileDirectoryPath === "function") {
+                try {
+                    const fs = typeof require === "function" ? require("fs") : null;
+                    const src = this.localFilePath(savefileId);
+                    if (fs && src && fs.existsSync(src)) {
+                        const dir = this.localFileDirectoryPath();
+                        if (dir && !fs.existsSync(dir)) {
+                            fs.mkdirSync(dir, { recursive: true });
+                        }
+                        const dst = src + ".bak";
+                        if (typeof fs.copyFileSync === "function") {
+                            fs.copyFileSync(src, dst);
+                        } else {
+                            fs.writeFileSync(dst, fs.readFileSync(src));
+                        }
+                        return;
+                    }
+                } catch (e) {}
+            }
+            return _origBackup.apply(this, arguments);
+        };
+        wrappedBackup._pmzCopy = true;
+        StorageManager.backup = wrappedBackup;
+    }
 })();
