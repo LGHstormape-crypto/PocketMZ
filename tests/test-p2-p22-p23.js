@@ -3242,6 +3242,397 @@ function testMzFilterControllerAndIbsDirtyOpt() {
   }
 }
 
+function testMzMapLightLosslessOptAndGradCache() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const mlCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/18-maplight-sort-cache.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  function makeEnv(opts = {}) {
+    let darkPaintCount = 0;
+    let addClearCount = 0;
+    let normalLightOrigCalls = 0;
+    let createCanvasCount = 0;
+    let mapLightsSortCalls = 0;
+    const createdCanvases = [];
+
+    function BaseTexture(src) {
+      this.src = src || null;
+      this.width = src ? src.width || 1 : 1;
+      this.height = src ? src.height || 1 : 1;
+      this.updateCalls = 0;
+    }
+    BaseTexture.prototype.update = function () { this.updateCalls++; };
+    BaseTexture.from = function (src) { return new BaseTexture(src); };
+
+    function Texture(bt) {
+      this.baseTexture = bt;
+      this.width = bt ? bt.width || 1 : 1;
+      this.height = bt ? bt.height || 1 : 1;
+    }
+
+    function Bitmap(w, h) {
+      this.width = w;
+      this.height = h;
+      this._baseTexture = new BaseTexture({ width: w, height: h });
+      this.baseTexture = this._baseTexture;
+      this.context = {
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        drawImageCalls: 0,
+        drawImage() { this.drawImageCalls++; },
+        fillStyle: '',
+        fillRect() {},
+        clearRect() {},
+        createRadialGradient() {
+          return { addColorStop() {} };
+        },
+      };
+    }
+    Bitmap.prototype.fillAll = function () { this._baseTexture.update(); };
+    Bitmap.prototype.clear = function () { this._baseTexture.update(); };
+    Bitmap.prototype.drawCircle = function () { this._baseTexture.update(); };
+    Bitmap.prototype.destroy = function () { this.destroyed = true; };
+
+    function Scale(x, y) { this.x = x; this.y = y; }
+    Scale.prototype.set = function (x, y) { this.x = x; this.y = y; };
+
+    function DarknessLayer() {
+      this.bitmap = null;
+      this.texture = new Texture(new BaseTexture({ width: 0, height: 0 }));
+      this.scale = new Scale(1, 1);
+      if (!opts.noTint) this.tint = 0xFFFFFF;
+      this.visible = true;
+      this.opacity = 0;
+      this.x = 0;
+      this.y = 0;
+      if (opts.customIncompatible) this._pmzSolidIncompatible = true;
+    }
+    DarknessLayer.prototype.move = function (x, y) { this.x = x; this.y = y; };
+    DarknessLayer.prototype.fillAll = function (color) {
+      darkPaintCount++;
+      this.bitmap.fillAll(color);
+    };
+    DarknessLayer.prototype.clear = function () {
+      addClearCount++;
+      this.bitmap.clear();
+    };
+    DarknessLayer.prototype.paintNormalMapLight = function () {
+      normalLightOrigCalls++;
+      this.bitmap.drawCircle();
+    };
+    DarknessLayer.prototype.paintFrontLight = function () {
+      this.bitmap._baseTexture.update();
+    };
+    DarknessLayer.Light = function () {
+      this._ml = null;
+      this.x = 0; this.y = 0; this.alpha = 0; this.rgb = '255,255,255';
+      this.angle = 0; this.radius = 3; this._front = false;
+    };
+    DarknessLayer.Light.prototype.isFront = function () { return this._front; };
+    DarknessLayer.Light.prototype.setMapLight = function (ml) {
+      this._ml = ml;
+      this.x = ml.x; this.y = ml.y; this.alpha = ml.alpha;
+      this.rgb = ml.rgb; this.radius = ml.radius; this._front = !!ml._front;
+    };
+    DarknessLayer.Light.prototype.clear = function () { this._ml = null; this.alpha = 0; };
+    DarknessLayer.Light.prototype.update = function () {};
+
+    function AdditiveLayer() { DarknessLayer.call(this); }
+    AdditiveLayer.prototype = Object.create(DarknessLayer.prototype);
+    AdditiveLayer.prototype.constructor = AdditiveLayer;
+
+    function Game_Map() {
+      this._mapLights = {};
+      this._darkness = 50;
+      this._darknessColor = opts.darknessColor || 'black';
+      this._mapId = 17;
+    }
+    Game_Map.prototype.mapId = function () { return this._mapId; };
+    Game_Map.prototype.darknessOpacity = function () { return 255 * this._darkness / 100; };
+    Game_Map.prototype.darknessColor = function () { return this._darknessColor; };
+    Game_Map.prototype.allMapLights = function () {
+      return [...Object.values(this._mapLights), ...$gamePlayer.allMapLights()];
+    };
+    Game_Map.prototype.updateMapLights = function () {
+      for (const l of this.allMapLights()) l.update();
+    };
+
+    const $gamePlayer = {
+      _charLight: null,
+      _frontLight: null,
+      allMapLights() { return [this._charLight, this._frontLight].filter(Boolean); },
+    };
+    const $gameMap = new Game_Map();
+
+    function Tilemap() {
+      this.width = 816; this.height = 624; this._margin = 20;
+      this.tileWidth = 48; this.tileHeight = 48;
+      this.origin = { x: 0, y: 0 };
+      this._needsRepaint = false;
+      this._layerLights = [];
+      this.children = [];
+      this._createLayers();
+    }
+    Tilemap.prototype._createLayers = function () { this._createDarknessLayer(); };
+    Tilemap.prototype._createDarknessLayer = function () {
+      this._darknessLayer = new DarknessLayer();
+      this._additiveLayer = new AdditiveLayer();
+      this.children.push(this._darknessLayer, this._additiveLayer);
+      this.createDarknessBitmap();
+    };
+    Tilemap.prototype.createDarknessBitmap = function () {
+      this._darknessLayer.bitmap = new Bitmap(57, 45);
+      this._darknessLayer.scale.set(16, 16);
+      this._darknessLayer.texture = new Texture(this._darknessLayer.bitmap._baseTexture);
+      this._additiveLayer.bitmap = new Bitmap(57, 45);
+      this._additiveLayer.scale.set(16, 16);
+      this._additiveLayer.texture = new Texture(this._additiveLayer.bitmap._baseTexture);
+    };
+    Tilemap.prototype.destroyDarknessBitmap = function () {
+      this._darknessLayer.bitmap.destroy();
+      this._additiveLayer.bitmap.destroy();
+    };
+    Tilemap.prototype.updateLayerLights = function () {
+      const allMapLights = $gameMap.allMapLights();
+      if (allMapLights.length > 1) {
+        mapLightsSortCalls++;
+        allMapLights.sort((a, b) => a.layerZ() - b.layerZ());
+      } else {
+        // Track whether original MPP_MapLight would have called sort even for 0/1 lights
+        mapLightsSortCalls++;
+      }
+      for (let i = 0; i < Math.max(allMapLights.length, this._layerLights.length); i++) {
+        let ll = this._layerLights[i];
+        if (!ll) { ll = new DarknessLayer.Light(); this._layerLights.push(ll); }
+        if (allMapLights[i]) ll.setMapLight(allMapLights[i]);
+        else ll.clear();
+        ll.update();
+      }
+    };
+    Tilemap.prototype._moveDarkness = function (x, y) {
+      const op = $gameMap.darknessOpacity();
+      this._darknessLayer.move(x, y);
+      this._darknessLayer.opacity = op;
+      this._additiveLayer.move(x, y);
+      this._additiveLayer.opacity = op * 0.5;
+    };
+    Tilemap.prototype._paintFillDarkness = function () {
+      this._darknessLayer.fillAll($gameMap.darknessColor());
+    };
+    Tilemap.prototype._paintLayerLights = function (layer, sx, sy) {
+      for (const ll of this._layerLights) {
+        if (ll.alpha > 0) layer.paintNormalMapLight(ll.x - sx + 0.5, ll.y - sy + 0.4, ll.rgb, ll.radius, ll.alpha);
+      }
+    };
+    Tilemap.prototype._paintDarknessLayer = function (startX, startY) {
+      const sx = startX - this.origin.x / this.tileWidth;
+      const sy = startY - this.origin.y / this.tileHeight;
+      this._paintFillDarkness();
+      this._paintLayerLights(this._darknessLayer, sx, sy);
+      if (this._additiveLayer) {
+        this._additiveLayer.clear();
+        this._paintLayerLights(this._additiveLayer, sx, sy);
+      }
+    };
+    Tilemap.prototype.updateTransform = function () {
+      const ox = Math.ceil(this.origin.x);
+      const oy = Math.ceil(this.origin.y);
+      const startX = Math.floor((ox - this._margin) / this.tileWidth);
+      const startY = Math.floor((oy - this._margin) / this.tileHeight);
+      this._moveDarkness(startX * this.tileWidth - ox, startY * this.tileHeight - oy);
+      if (this._darknessLayer.bitmap && this._darknessLayer.opacity > 0) {
+        this._paintDarknessLayer(startX, startY);
+      }
+    };
+
+    const document = {
+      createElement(tag) {
+        assert.strictEqual(tag, 'canvas');
+        createCanvasCount++;
+        const cv = {
+          width: 0,
+          height: 0,
+          getContext() {
+            return {
+              fillStyle: '',
+              fillRect() {},
+              createRadialGradient() { return { addColorStop() {} }; },
+              beginPath() {},
+              arc() {},
+              fill() {},
+            };
+          },
+        };
+        createdCanvases.push(cv);
+        return cv;
+      },
+    };
+
+    const ctx = {
+      window: null,
+      process: { env: opts.env || {} },
+      document,
+      Bitmap,
+      PIXI: { BaseTexture, Texture },
+      PluginManager: { parameters: () => ({ 'Darkness Size': '3' }) },
+      $plugins: [{ name: 'MPP_MapLight', status: true }],
+      Game_Map,
+      Game_Player: { prototype: { allMapLights: $gamePlayer.allMapLights } },
+      $gameMap,
+      $gamePlayer,
+      Tilemap,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(hdr + '\n' + mlCode + '\n' + ftr, ctx);
+
+    return {
+      ctx,
+      Tilemap,
+      $gameMap,
+      $gamePlayer,
+      stats: () => ({
+        darkPaintCount,
+        addClearCount,
+        normalLightOrigCalls,
+        createCanvasCount,
+        mapLightsSortCalls,
+        createdCanvases,
+      }),
+    };
+  }
+
+  // ① 0 光源连续滚屏 20 帧：_additiveLayer.visible === false，固体纯暗角零重绘零上传、无 60 帧冷却
+  {
+    const env = makeEnv();
+    const tm = new env.Tilemap();
+    const dl = tm._darknessLayer;
+    const al = tm._additiveLayer;
+    const origTex = dl.texture;
+    for (let f = 0; f < 20; f++) {
+      tm.origin.x = f * 4;
+      tm.origin.y = f * 2;
+      tm.updateLayerLights();
+      tm.updateTransform();
+    }
+    const st = env.stats();
+    assert.strictEqual(al.visible, false, '0-light _additiveLayer must stay hidden');
+    assert.strictEqual(dl.tint, 0x000000, '0-light solid DarknessLayer uses darknessColor tint');
+    assert.notStrictEqual(dl.texture, origTex, '0-light solid DarknessLayer uses 1x1 white texture');
+    assert.strictEqual(dl.scale.x, 57 * 16);
+    assert.strictEqual(dl.scale.y, 45 * 16);
+    assert.strictEqual(st.darkPaintCount, 0, '0-light solid scrolling must never fillAll darkness bitmap');
+    assert.strictEqual(st.addClearCount, 0, '0-light scrolling must never clear additive layer');
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 0);
+    assert.strictEqual(al.bitmap._baseTexture.updateCalls, 0);
+    assert.strictEqual(tm._pmzMlCool || 0, 0, 'must never enter 60-frame cooldown in 0-light mode');
+
+    // darknessColor 变更直接更新 tint，仍零重绘
+    env.$gameMap._darknessColor = 'rgb(16, 32, 48)';
+    tm.origin.x += 5;
+    tm.updateTransform();
+    assert.strictEqual(dl.tint, 0x102030);
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 0);
+  }
+
+  // ② 光源 0 -> 1 -> 0 切换：_additiveLayer.visible 与 _darknessLayer 纹理/tint/scale 完整恢复且无残留
+  {
+    const env = makeEnv();
+    const tm = new env.Tilemap();
+    const dl = tm._darknessLayer;
+    const al = tm._additiveLayer;
+    const origTex = dl.texture;
+
+    // 阶段 A：0 光源
+    tm.updateLayerLights();
+    tm.updateTransform();
+    assert.strictEqual(al.visible, false);
+    assert.strictEqual(dl.tint, 0x000000);
+
+    // 阶段 B：0 -> 1 切换（模拟打开手电筒，1 盏点光源）
+    env.$gamePlayer._charLight = {
+      x: 5, y: 6, alpha: 0.9, rgb: '255,255,255', radius: 3, _front: false,
+      layerZ: () => 0, update() {},
+    };
+    tm.updateLayerLights();
+    tm.updateTransform();
+    assert.strictEqual(al.visible, true, '1-light must immediately show _additiveLayer');
+    assert.strictEqual(dl.texture, origTex, '1-light must restore original 57x45 texture');
+    assert.strictEqual(dl.tint, 0xFFFFFF, '1-light must restore tint=0xFFFFFF');
+    assert.strictEqual(dl.scale.x, 16);
+    assert.strictEqual(dl.scale.y, 16);
+    assert.strictEqual(env.stats().darkPaintCount, 1);
+    assert.strictEqual(env.stats().addClearCount, 1, '_additiveLayer must be cleared before painting');
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 1);
+    assert.strictEqual(al.bitmap._baseTexture.updateCalls, 1);
+
+    // 阶段 C：1 -> 0 切换（关闭手电筒）：立即隐藏残留光斑且切回纯暗角 0 上传
+    env.$gamePlayer._charLight = null;
+    tm.updateLayerLights();
+    tm.updateTransform();
+    assert.strictEqual(al.visible, false);
+    assert.strictEqual(dl.tint, 0x000000);
+    assert.strictEqual(env.stats().darkPaintCount, 1);
+    assert.strictEqual(env.stats().addClearCount, 1);
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 1);
+    assert.strictEqual(al.bitmap._baseTexture.updateCalls, 1);
+  }
+
+  // ③ 多盏点光源：渐变缓存命中与 64 上限淘汰，且单次 paint 仅触发一次 baseTexture.update()
+  {
+    const env = makeEnv();
+    const tm = new env.Tilemap();
+    const dl = tm._darknessLayer;
+    const al = tm._additiveLayer;
+    env.$gameMap._mapLights = {
+      p1: { x: 2, y: 2, alpha: 0.8, rgb: '255,255,255', radius: 3, layerZ: () => 0, update() {} },
+      p2: { x: 4, y: 3, alpha: 0.5, rgb: '255,255,255', radius: 3, layerZ: () => 0, update() {} },
+      p3: { x: 6, y: 4, alpha: 1.0, rgb: '192,128,64', radius: 4, layerZ: () => 1, update() {} },
+    };
+    const canvasBefore = env.stats().createCanvasCount; // already includes 1 for 1x1 white tex
+    tm.updateLayerLights();
+    tm.updateTransform();
+    // 仅 2 种 (rgb, radius) -> 新建 2 个离屏渐变画布；3 盏灯都在单次 _paintDarknessLayer 内仅提交 1 次 update
+    assert.strictEqual(env.stats().createCanvasCount - canvasBefore, 2);
+    assert.strictEqual(dl.bitmap.context.drawImageCalls, 3);
+    assert.strictEqual(al.bitmap.context.drawImageCalls, 3);
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 1, 'db must commit baseTexture.update() only once');
+    assert.strictEqual(al.bitmap._baseTexture.updateCalls, 1, 'ab must commit baseTexture.update() only once');
+    assert.strictEqual(env.stats().normalLightOrigCalls, 0);
+
+    // 继续渲染相同 (rgb, radius) 不同位置，零新建离屏渐变画布
+    tm.origin.x = 12;
+    tm.updateTransform();
+    assert.strictEqual(env.stats().createCanvasCount - canvasBefore, 2);
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 2);
+
+    // 塞满超过 64 个不同 (rgb, radius) 组合，验证上限淘汰并释放旧 canvas
+    const c66Start = env.stats().createdCanvases.length;
+    for (let i = 1; i <= 65; i++) {
+      dl.paintNormalMapLight(1, 1, '200,100,' + i, 2, 0.8);
+    }
+    // 首两个渐变画布中的第一个 (255,255,255|9) 应已被淘汰并将宽高置 0
+    assert.strictEqual(env.stats().createdCanvases[c66Start - 2].width, 0);
+    assert.strictEqual(env.stats().createdCanvases[c66Start - 2].height, 0);
+  }
+
+  // ④ 不兼容自定义 DarknessLayer 回退路径：无 tint 仍走免 ox/oy 无冷却缓存（走动 20 帧零重绘）
+  {
+    const env = makeEnv({ noTint: true });
+    const tm = new env.Tilemap();
+    const dl = tm._darknessLayer;
+    const al = tm._additiveLayer;
+    for (let f = 0; f < 20; f++) {
+      tm.origin.x = f * 3;
+      tm.updateLayerLights();
+      tm.updateTransform();
+    }
+    assert.strictEqual(al.visible, false);
+    assert.strictEqual(env.stats().darkPaintCount, 1, 'fallback 0-light paints once across 20 scrolling frames');
+    assert.strictEqual(dl.bitmap._baseTexture.updateCalls, 1);
+    assert.strictEqual(tm._pmzMlCool || 0, 0);
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -3255,4 +3646,5 @@ testMvTextureGcMaxIdleOverride();
 testMzPluginFixesLlVariableTmNamePopAndDText();
 testMzNuunPassiveSkillCache();
 testMzFilterControllerAndIbsDirtyOpt();
+testMzMapLightLosslessOptAndGradCache();
 console.log('[test-p2-p22-p23] OK');
