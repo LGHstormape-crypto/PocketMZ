@@ -3792,6 +3792,531 @@ function testMzDarkPlasmaItemWithPartyTraitsCache() {
   }
 }
 
+function testMzNrpStateExCache() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const modCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/24-nrp-stateex-cache.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  let statesCalls = 0;
+  let getStateExCalls = 0;
+  const $dataStates = [null, { id: 1, meta: {} }, { id: 2, meta: {} }, { id: 3, meta: {} }];
+  const exTemplates = {
+    1: { atkPlus: { type: 'r', id: 2, value: 15 } },
+    2: { regenerateHp: { value: 30 } },
+    3: { defPlus: { type: 'r', id: 3, value: 20 } },
+  };
+
+  function Game_BattlerBase() {
+    this._states = [];
+    this._statesEx = {};
+  }
+  Game_BattlerBase.prototype.states = function () {
+    statesCalls++;
+    return this._states.map(id => $dataStates[id]);
+  };
+  Game_BattlerBase.prototype.getStateEx = function (stateId) {
+    getStateExCalls++;
+    if (!this._statesEx) this._statesEx = [];
+    return this._statesEx[stateId];
+  };
+  Game_BattlerBase.prototype.clearStates = function () {
+    this._states = [];
+    this._statesEx = {};
+  };
+  Game_BattlerBase.prototype.eraseState = function (stateId) {
+    const idx = this._states.indexOf(stateId);
+    if (idx >= 0) this._states.splice(idx, 1);
+    if (this._statesEx) delete this._statesEx[stateId];
+  };
+  Game_BattlerBase.prototype.addNewState = function (stateId) {
+    if (this._states.indexOf(stateId) < 0) this._states.push(stateId);
+    this._statesEx[stateId] = exTemplates[stateId] ? { ...exTemplates[stateId] } : {};
+  };
+  Game_BattlerBase.prototype.statesEx = function () {
+    const out = [];
+    for (const s of this.states()) {
+      const sx = this.getStateEx(s.id);
+      if (sx) out.push(sx);
+    }
+    return out;
+  };
+
+  const ctx = {
+    window: null,
+    process: { env: {} },
+    $plugins: [{ name: 'NRP_StateEX', status: true }],
+    $dataStates,
+    Game_BattlerBase,
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(hdr + '\n' + modCode + '\n' + ftr, ctx);
+
+  const b = new Game_BattlerBase();
+
+  // ① 空状态快退：零次触发 states() 与 getStateEx()
+  assert.strictEqual(b.statesEx().length, 0);
+  assert.strictEqual(b.statesEx().length, 0);
+  assert.strictEqual(statesCalls, 0);
+  assert.strictEqual(getStateExCalls, 0);
+
+  // ② 有状态连续 20 次调用：零触发 states()，仅首次重建触发 2 次 getStateEx()
+  b.addNewState(1);
+  b.addNewState(2);
+  statesCalls = 0;
+  getStateExCalls = 0;
+  for (let i = 0; i < 20; i++) {
+    const arr = b.statesEx();
+    assert.strictEqual(arr.length, 2);
+    assert.strictEqual(arr[0].atkPlus.value, 15);
+    assert.strictEqual(arr[1].regenerateHp.value, 30);
+  }
+  assert.strictEqual(statesCalls, 0, 'cached statesEx must never call states()');
+  assert.strictEqual(getStateExCalls, 2, 'getStateEx must run only once per active state on cache fill');
+
+  // ③ addNewState / eraseState / clearStates 及替换 _statesEx 后立即失效
+  b.addNewState(3);
+  assert.strictEqual(b.statesEx().length, 3);
+  assert.strictEqual(b.statesEx()[2].defPlus.value, 20);
+  b.eraseState(2);
+  assert.strictEqual(b.statesEx().length, 2);
+  assert.strictEqual(b.statesEx()[1].defPlus.value, 20);
+
+  // 直接替换 _statesEx 引用也必须立即失效
+  b._statesEx = { 1: { atkPlus: { type: 'r', id: 2, value: 99 } }, 3: { defPlus: { type: 'r', id: 3, value: 50 } } };
+  assert.strictEqual(b.statesEx()[0].atkPlus.value, 99);
+  assert.strictEqual(b.statesEx()[1].defPlus.value, 50);
+
+  // ④ 外部 push 不污染缓存
+  const leaked = b.statesEx();
+  leaked.push({ polluted: true });
+  assert.strictEqual(b.statesEx().length, 2);
+
+  // clearStates 后立刻归零
+  b.clearStates();
+  assert.strictEqual(b.statesEx().length, 0);
+  assert.strictEqual(statesCalls, 0);
+}
+
+function testMzBattleGaugeAndLlExOpt() {
+  const hdr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/00-header.js'), 'utf8');
+  const modCode = fs.readFileSync(path.join(REPO, 'patches/src/fixes/25-battle-gauge-opt.js'), 'utf8');
+  const ftr = fs.readFileSync(path.join(REPO, 'patches/src/fixes/99-footer.js'), 'utf8');
+
+  let clearCount = 0;
+  let drawTextCount = 0;
+  let measureTextCount = 0;
+  let drawGaugeCount = 0;
+  let evalCount = 0;
+  const createdCanvases = [];
+
+  function makeCtx2d(cv) {
+    return {
+      drawImageCalls: 0,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save() {},
+      restore() {},
+      clearRect() { clearCount++; },
+      fillRect() {},
+      createLinearGradient() { return { addColorStop() {} }; },
+      drawImage(src) {
+        if (src && src.width > 0 && src.height > 0) this.drawImageCalls++;
+      },
+      strokeText() {},
+      fillText() {},
+      measureText(str) {
+        measureTextCount++;
+        return { width: String(str || '').length * 8 };
+      },
+    };
+  }
+
+  function Bitmap(w, h) {
+    const cv = { width: w || 0, height: h || 0 };
+    const c2d = makeCtx2d(cv);
+    cv.getContext = () => c2d;
+    createdCanvases.push(cv);
+    this._canvas = cv;
+    this._context = c2d;
+    this._image = null;
+    this._paintOpacity = 255;
+    this.fontFace = 'sans-serif';
+    this.fontSize = 16;
+    this.textColor = '#fff';
+    this.outlineColor = '#000';
+    this.outlineWidth = 3;
+    this._baseTexture = { updateCalls: 0, update() { this.updateCalls++; }, destroy() {} };
+  }
+  Object.defineProperty(Bitmap.prototype, 'width', {
+    get() { return this._canvas ? this._canvas.width : 0; },
+  });
+  Object.defineProperty(Bitmap.prototype, 'height', {
+    get() { return this._canvas ? this._canvas.height : 0; },
+  });
+  Object.defineProperty(Bitmap.prototype, 'canvas', {
+    get() { return this._canvas; },
+  });
+  Object.defineProperty(Bitmap.prototype, 'context', {
+    get() { return this._context; },
+  });
+  Object.defineProperty(Bitmap.prototype, 'baseTexture', {
+    get() { return this._baseTexture; },
+  });
+  Object.defineProperty(Bitmap.prototype, 'paintOpacity', {
+    get() { return this._paintOpacity; },
+    set(v) { this._paintOpacity = v; if (this._context) this._context.globalAlpha = v / 255; },
+  });
+  Bitmap.prototype.clear = function () {
+    this._context.clearRect(0, 0, this.width, this.height);
+    this._baseTexture.update();
+  };
+  Bitmap.prototype.clearRect = function (x, y, w, h) {
+    this._context.clearRect(x, y, w, h);
+    this._baseTexture.update();
+  };
+  Bitmap.prototype.fillRect = function () { this._baseTexture.update(); };
+  Bitmap.prototype.gradientFillRect = function () { this._baseTexture.update(); };
+  Bitmap.prototype.drawText = function (text) {
+    drawTextCount++;
+    this._baseTexture.update();
+  };
+  Bitmap.prototype.measureTextWidth = function (str) {
+    return this._context.measureText(str).width;
+  };
+  Bitmap.prototype.destroy = function () {
+    if (this._canvas) {
+      this._canvas.width = 0;
+      this._canvas.height = 0;
+      this._canvas = null;
+    }
+  };
+
+  function Sprite() {
+    this._blendColor = [0, 0, 0, 0];
+  }
+  Sprite.prototype.setBlendColor = function (c) { this._blendColor = c; };
+  Sprite.prototype.destroy = function () {};
+
+  function Sprite_Gauge() {
+    Sprite.call(this);
+    this.initMembers();
+    this.createBitmap();
+  }
+  Sprite_Gauge.prototype = Object.create(Sprite.prototype);
+  Sprite_Gauge.prototype.constructor = Sprite_Gauge;
+  Sprite_Gauge.prototype.initMembers = function () {
+    this._battler = null;
+    this._statusType = '';
+    this._value = NaN;
+    this._maxValue = NaN;
+    this._targetValue = NaN;
+    this._targetMaxValue = NaN;
+    this._duration = 0;
+    this._flashingCount = 0;
+  };
+  Sprite_Gauge.prototype.destroy = function (opt) {
+    this.bitmap.destroy();
+    Sprite.prototype.destroy.call(this, opt);
+  };
+  Sprite_Gauge.prototype.createBitmap = function () {
+    this.bitmap = new Bitmap(this.bitmapWidth(), this.bitmapHeight());
+  };
+  Sprite_Gauge.prototype.bitmapWidth = () => 128;
+  Sprite_Gauge.prototype.bitmapHeight = () => 32;
+  Sprite_Gauge.prototype.textHeight = () => 24;
+  Sprite_Gauge.prototype.gaugeHeight = () => 10;
+  Sprite_Gauge.prototype.gaugeX = function () { return this._statusType === 'time' ? 0 : 24; };
+  Sprite_Gauge.prototype.labelY = () => 4;
+  Sprite_Gauge.prototype.labelFontFace = () => 'sans';
+  Sprite_Gauge.prototype.labelFontSize = () => 18;
+  Sprite_Gauge.prototype.valueFontFace = () => 'num';
+  Sprite_Gauge.prototype.valueFontSize = () => 16;
+  Sprite_Gauge.prototype.labelColor = () => '#fff';
+  Sprite_Gauge.prototype.labelOutlineColor = () => '#000';
+  Sprite_Gauge.prototype.labelOutlineWidth = () => 3;
+  Sprite_Gauge.prototype.valueColor = function () { return this._battler && this._battler.hp <= 25 ? '#ff8080' : '#fff'; };
+  Sprite_Gauge.prototype.valueOutlineColor = () => '#000';
+  Sprite_Gauge.prototype.valueOutlineWidth = () => 3;
+  Sprite_Gauge.prototype.gaugeBackColor = () => '#202040';
+  Sprite_Gauge.prototype.gaugeOutlineColor = () => '#fff';
+  Sprite_Gauge.prototype.gaugeColor1 = () => '#ff784c';
+  Sprite_Gauge.prototype.gaugeColor2 = () => '#ffffa0';
+  Sprite_Gauge.prototype.isValid = () => true;
+  Sprite_Gauge.prototype.setup = function (b, t) {
+    this._battler = b;
+    this._statusType = t;
+    this._value = this.currentValue();
+    this._maxValue = this.currentMaxValue();
+    this.updateBitmap();
+  };
+  Sprite_Gauge.prototype.update = function () { this.updateBitmap(); };
+  Sprite_Gauge.prototype.updateBitmap = function () {
+    const v = this.currentValue();
+    const m = this.currentMaxValue();
+    if (v !== this._targetValue || m !== this._targetMaxValue) this.updateTargetValue(v, m);
+    this.updateGaugeAnimation();
+    this.updateFlashing();
+  };
+  Sprite_Gauge.prototype.updateTargetValue = function (v, m) {
+    this._targetValue = v;
+    this._targetMaxValue = m;
+    if (isNaN(this._value)) {
+      this._value = v;
+      this._maxValue = m;
+      this.redraw();
+    } else {
+      this._duration = this.smoothness();
+    }
+  };
+  Sprite_Gauge.prototype.smoothness = function () { return this._statusType === 'time' ? 5 : 20; };
+  Sprite_Gauge.prototype.updateGaugeAnimation = function () {
+    if (this._duration > 0) {
+      const d = this._duration;
+      this._value = (this._value * (d - 1) + this._targetValue) / d;
+      this._maxValue = (this._maxValue * (d - 1) + this._targetMaxValue) / d;
+      this._duration--;
+      this.redraw();
+    }
+  };
+  Sprite_Gauge.prototype.updateFlashing = () => {};
+  Sprite_Gauge.prototype.currentValue = function () {
+    if (!this._battler) return NaN;
+    if (this._statusType === 'hp') return this._battler.hp;
+    if (this._statusType === 'time') return this._battler.tpb;
+    return 0;
+  };
+  Sprite_Gauge.prototype.currentMaxValue = function () {
+    if (!this._battler) return NaN;
+    if (this._statusType === 'time') return 1;
+    return this._battler.mhp;
+  };
+  Sprite_Gauge.prototype.label = function () { return this._statusType === 'hp' ? 'HP' : ''; };
+  Sprite_Gauge.prototype.gaugeRate = function () {
+    return this._maxValue > 0 ? this._value / this._maxValue : 0;
+  };
+  Sprite_Gauge.prototype.redraw = function () {
+    this.bitmap.clear();
+    if (!isNaN(this.currentValue())) {
+      this.drawGauge();
+      if (this._statusType !== 'time') {
+        this.drawLabel();
+        if (this.isValid()) this.drawValue();
+      }
+    }
+  };
+  Sprite_Gauge.prototype.drawGauge = function () {
+    drawGaugeCount++;
+    this.drawGaugeRect(this.gaugeX(), 14, this.bitmapWidth() - this.gaugeX(), this.gaugeHeight());
+  };
+  Sprite_Gauge.prototype.drawGaugeRect = function (x, y, w, h) {
+    this.bitmap.fillRect(x, y, w, h, '#000');
+    this.bitmap.gradientFillRect(x + 1, y + 1, Math.floor((w - 2) * this.gaugeRate()), h - 2, '#f00', '#ff0', false);
+  };
+  Sprite_Gauge.prototype.setupLabelFont = function () {
+    this.bitmap.fontFace = this.labelFontFace();
+    this.bitmap.fontSize = this.labelFontSize();
+  };
+  Sprite_Gauge.prototype.setupValueFont = function () {
+    this.bitmap.fontFace = this.valueFontFace();
+    this.bitmap.fontSize = this.valueFontSize();
+  };
+  Sprite_Gauge.prototype.labelOpacity = function () { return this.isValid() ? 255 : 160; };
+  Sprite_Gauge.prototype.drawLabel = function () {
+    this.setupLabelFont();
+    this.bitmap.drawText(this.label(), 1, 4, 128, 24, 'left');
+  };
+  Sprite_Gauge.prototype.measureLabelWidth = function () {
+    this.setupLabelFont();
+    return Math.ceil(Math.max(this.bitmap.measureTextWidth('HP'), this.bitmap.measureTextWidth('MP')));
+  };
+  Sprite_Gauge.prototype.drawValue = function () {
+    this.drawValueWithMax(llParamsObj.hp);
+  };
+
+  // LL_ExGaugeDrawing mock settings & eval-using stubs prior to patch
+  const llParamsObj = {
+    hp: { gaugeColor1: '#ff784c', gaugeColor2: '#ffffa0', lowPercentage: '25', gaugeAlertColor1: '#ff2020', gaugeAlertColor2: '#ff784c', lowAlert: 'battle', maxValueEnable: 'true', gaugeX: '24', gaugeHidden: 'false' },
+    mp: { gaugeColor1: '#4080c0', gaugeColor2: '#99ccff', lowPercentage: '25', gaugeAlertColor1: '#ff2020', gaugeAlertColor2: '#ff784c', lowAlert: 'none', maxValueEnable: 'true', gaugeX: '24', gaugeHidden: 'false' },
+    tp: { gaugeColor1: '#00a040', gaugeColor2: '#80ff80', lowPercentage: '0', gaugeAlertColor1: '#ff2020', gaugeAlertColor2: '#ff784c', lowAlert: 'none', maxValueEnable: 'false', gaugeX: '24', gaugeHidden: 'false' },
+    time: { gaugeColor1: '#a060e0', gaugeColor2: '#ccc0ff', lowPercentage: '0', gaugeAlertColor1: '#ff2020', gaugeAlertColor2: '#ff784c', lowAlert: 'none', maxValueEnable: 'false', gaugeX: '0', gaugeHidden: 'false' },
+  };
+  Sprite_Gauge.prototype.updateLowAlert = function () { ctx.eval('false'); };
+  Sprite_Gauge.prototype.updateFlashing = function () { ctx.eval('false'); };
+  Sprite_Gauge.prototype.drawValueWithMax = function (settings) {
+    if (ctx.eval(settings.maxValueEnable || 'true')) {
+      this.setupValueFont();
+      this.bitmap.drawText(this.currentValue() + '/', -32, 0, 128, 24, 'right');
+      this.bitmap.drawText(this.currentMaxValue(), 0, 2, 128, 24, 'right');
+    } else {
+      this.bitmap.drawText(this.currentValue(), 0, 0, 128, 24, 'right');
+    }
+  };
+
+  class Sprite_EnemyHpGauge extends Sprite_Gauge {
+    drawValue() {
+      if (this._battler && this._battler._showHp) {
+        super.drawValue();
+      } else {
+        this.drawMaskValue();
+      }
+    }
+    drawMaskValue() {
+      this.setupValueFont();
+      this.bitmap.drawText('?????', 0, 0, 128, 24, 'right');
+    }
+    isShowHpValue() {
+      return !!(this._battler && this._battler._showHp);
+    }
+  }
+
+  const PluginManager = {
+    parameters(name) {
+      if (name === 'LL_ExGaugeDrawing') {
+        return {
+          solidGradation: 'true',
+          hpGauge: JSON.stringify(llParamsObj.hp),
+          mpGauge: JSON.stringify(llParamsObj.mp),
+          tpGauge: JSON.stringify(llParamsObj.tp),
+          timeGauge: JSON.stringify(llParamsObj.time),
+        };
+      }
+      return {};
+    },
+  };
+
+  const documentMock = {
+    createElement(tag) {
+      if (tag !== 'canvas') return null;
+      const cv = { width: 0, height: 0 };
+      const c2d = makeCtx2d(cv);
+      cv.getContext = () => c2d;
+      createdCanvases.push(cv);
+      return cv;
+    },
+  };
+
+  const ctx = {
+    window: null,
+    document: documentMock,
+    process: { env: {} },
+    $plugins: [
+      { name: 'LL_ExGaugeDrawing', status: true },
+      { name: 'TorigoyaMZ_EnemyHpBar', status: true },
+    ],
+    $gameSystem: { mainFontSize: () => 26 },
+    $gameParty: { inBattle: () => true },
+    TextManager: { hpA: 'HP', mpA: 'MP', tpA: 'TP' },
+    Torigoya: { EnemyHpBar: { parameter: { customizeDrawLabel: true, customizeMaskHpValue: '?????' } } },
+    PluginManager,
+    Bitmap,
+    Sprite_Gauge,
+    Sprite_EnemyHpGauge,
+    eval(expr) { evalCount++; return Function('return (' + expr + ')')(); },
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(hdr + '\n' + modCode + '\n' + ftr, ctx);
+
+  // ① HP 20 帧平滑动画：目标值不变期间 drawLabel/drawValue(cvText) 仅 1 次，后 19 帧零 cvText/cvMeasure，单帧仅 1 次 update
+  {
+    const battler = { hp: 100, mhp: 100, tpb: 0, isDead: () => false, isInputting: () => false };
+    const g = new Sprite_Gauge();
+    g.setup(battler, 'hp');
+    assert.strictEqual(drawTextCount, 3, 'initial setup draws label(1) + value/max(2)');
+    assert.strictEqual(g.bitmap._baseTexture.updateCalls, 1, 'initial redraw triggers exactly 1 update');
+    assert.strictEqual(evalCount, 0, 'LL_ExGaugeDrawing must never call eval');
+
+    // 受击降血：触发 20 帧动画
+    battler.hp = 60;
+    drawTextCount = 0;
+    measureTextCount = 0;
+    drawGaugeCount = 0;
+    g.bitmap._baseTexture.updateCalls = 0;
+    g.bitmap.context.drawImageCalls = 0;
+    for (let f = 0; f < 20; f++) {
+      g.update();
+    }
+    assert.strictEqual(drawTextCount, 3, 'text layer drawn once on frame 1; frames 2..20 skip all cvText');
+    assert.strictEqual(measureTextCount, 0, '0 cvMeasure during 20-frame animation');
+    assert.strictEqual(drawGaugeCount, 20, 'gauge bar still animates all 20 frames');
+    assert.strictEqual(g.bitmap.context.drawImageCalls, 20, 'composited back all 20 frames');
+    assert.strictEqual(g.bitmap._baseTexture.updateCalls, 20, 'exactly 1 baseTexture.update() per frame');
+    assert.strictEqual(evalCount, 0, 'zero eval calls across all 20 frames');
+
+    // ② 目标值变化立即重绘文本层
+    battler.hp = 55;
+    drawTextCount = 0;
+    g.update();
+    assert.strictEqual(drawTextCount, 3, 'new target HP must redraw text layer immediately');
+
+    // ④ destroy 彻底释放离屏 canvas 表面
+    const offscreenCv = g._pmzGaugeTextBmp._canvas;
+    assert.ok(offscreenCv && offscreenCv.width === 128 && offscreenCv.height === 32);
+    g.destroy();
+    assert.strictEqual(offscreenCv.width, 0);
+    assert.strictEqual(offscreenCv.height, 0);
+    assert.strictEqual(g._pmzGaugeTextBmp, null);
+  }
+
+  // ③ 敌方血条掩码态切换立即重绘文本层 + 掩码期多帧复用
+  {
+    const enemy = { hp: 80, mhp: 100, _showHp: false, isDead: () => false, isInputting: () => false, enemy: () => ({ meta: {} }) };
+    const eg = new Sprite_EnemyHpGauge();
+    drawTextCount = 0;
+    eg.setup(enemy, 'hp');
+    assert.strictEqual(drawTextCount, 2, 'masked enemy HP draws label(1) + mask(1)');
+
+    enemy.hp = 50;
+    drawTextCount = 0;
+    eg.update(); // frame 1 after damage (still masked) -> textKey changed due to currentValue=50 -> 2 drawText
+    const afterDamageDrawText = drawTextCount;
+    assert.strictEqual(afterDamageDrawText, 2);
+    for (let f = 1; f < 5; f++) eg.update();
+    assert.strictEqual(drawTextCount, afterDamageDrawText, 'frames 2..5 while masked reuse offscreen text');
+
+    // 解锁显示真实数值：立即触发重绘文本层 (label + current + max = 3)
+    drawTextCount = 0;
+    enemy._showHp = true;
+    eg.update();
+    assert.strictEqual(drawTextCount, 3, 'unmasking enemy HP must immediately redraw real value');
+    eg.destroy();
+  }
+
+  // ⑤ "time" 槽亚像素脏检查：变化不足 1px 跳过 redraw，越过 1px 正常重绘
+  {
+    const battler = { hp: 100, mhp: 100, tpb: 0, isDead: () => false, isInputting: () => false };
+    const tg = new Sprite_Gauge();
+    drawTextCount = 0;
+    drawGaugeCount = 0;
+    clearCount = 0;
+    tg.setup(battler, 'time');
+    assert.strictEqual(drawTextCount, 0);
+    assert.strictEqual(drawGaugeCount, 1);
+    assert.strictEqual(tg.bitmap._baseTexture.updateCalls, 1);
+
+    // width=128, gx=0 -> gw-2 = 126; 1px 阈值约为 1/126 = 0.007936...
+    // 直接改变 _value 在 fillW=0 区间内 (< 1px) 连续调用 redraw()
+    drawGaugeCount = 0;
+    clearCount = 0;
+    tg.bitmap._baseTexture.updateCalls = 0;
+    for (const sub of [0.001, 0.003, 0.005, 0.007]) {
+      tg._value = sub;
+      tg.redraw();
+    }
+    assert.strictEqual(drawGaugeCount, 0, 'subpixel time change within same integer fillW must skip redraw');
+    assert.strictEqual(clearCount, 0);
+    assert.strictEqual(tg.bitmap._baseTexture.updateCalls, 0);
+
+    // 跨过 1px 边界 (fillW: 0 -> 1)
+    tg._value = 0.009; // Math.floor(126 * 0.009) = 1
+    tg.redraw();
+    assert.strictEqual(drawGaugeCount, 1, 'crossing 1px fillW boundary must redraw');
+    assert.strictEqual(clearCount, 1);
+    assert.strictEqual(tg.bitmap._baseTexture.updateCalls, 1, 'time redraw triggers single baseTexture.update()');
+    assert.strictEqual(evalCount, 0);
+    tg.destroy();
+  }
+}
+
 testFrameLoopVsyncAndSpikeStickyState();
 testGcSchedulerMemoryThreshold();
 testOverlayFpsDeferral();
@@ -3807,4 +4332,6 @@ testMzNuunPassiveSkillCache();
 testMzFilterControllerAndIbsDirtyOpt();
 testMzMapLightLosslessOptAndGradCache();
 testMzDarkPlasmaItemWithPartyTraitsCache();
+testMzNrpStateExCache();
+testMzBattleGaugeAndLlExOpt();
 console.log('[test-p2-p22-p23] OK');
