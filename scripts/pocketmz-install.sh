@@ -33,6 +33,8 @@ if [ "$FROM" != "$RZ" ]; then
     fi
     rm -rf "$RZ/$n.new"; cp -a "$f" "$RZ/$n.new"; rm -rf "$RZ/$n"; mv "$RZ/$n.new" "$RZ/$n"
   done
+  # Force clean library rescan after upgrade so stale scan-cache/library entries cannot linger
+  rm -f "$RZ/launcher/library/scan-cache.json" "$RZ/launcher/library/library.json"
 fi
 chmod +x "$RZ"/*.sh "$RZ"/beta/*.sh 2>/dev/null || true
 if [ -f "$RZ/beta-runtime.sqfs" ] && [ -f "$RZ/rootfs.sqfs" ]; then
