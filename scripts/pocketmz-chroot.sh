@@ -20,13 +20,27 @@ elif [ -n "$POCKETMZ_ROOT" ]; then ROOT="$POCKETMZ_ROOT"
 elif [ -f "$PMZ/rootfs.sqfs" ] && [ "$POCKETMZ_USE_DIR" != 1 ]; then ROOT="$RZ/root-sqfs"; IMAGE="$PMZ/rootfs.sqfs"
 else ROOT="$RZ/rootfs"; fi
 
-is_mounted() { grep -q " $1 " /proc/mounts; }
+is_mounted() {
+  awk -v m="$1" 'BEGIN { gsub(/ /, "\\040", m) } $2 == m { f=1; exit } END { exit !f }' /proc/mounts
+}
+
+umount_tree() { # unmount <mountpoint> and any submounts under it, deepest first
+  local p="$1" m old_ifs="$IFS"
+  IFS='
+'
+  for m in $(awk -v p="$p" 'BEGIN { gsub(/ /, "\\040", p) } $2 == p || index($2, p "/") == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts | sort -r); do
+    umount "$m"
+  done
+  IFS="$old_ifs"
+}
 
 bind_to() { # <host dir> <chroot dir> [ro]
-  [ -d "$ROOT/$2" ] || mkdir -p "$ROOT/$2"
-  is_mounted "$ROOT/$2" && umount "$ROOT/$2"
-  mount --bind "$1" "$ROOT/$2"
-  [ "$3" = ro ] && mount -o remount,bind,ro "$ROOT/$2"
+  local target="$ROOT/$2"
+  [ -d "$target" ] || mkdir -p "$target"
+  is_mounted "$target" && umount_tree "$target"
+  mount --bind "$1" "$target"
+  [ "$3" = ro ] && mount -o remount,bind,ro "$target"
+  return 0
 }
 
 do_mount() {
@@ -61,7 +75,7 @@ do_mount() {
 
 do_umount() {
   for r in "$RZ/root-sqfs" "$RZ/root-test" "$RZ/rootfs" "$RZ/beta/rt" "$RZ/beta/root24" "$RZ/beta/root"; do
-    for d in game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp run sys proc dev/shm dev/pts dev; do
+    for d in game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
       is_mounted "$r/$d" && umount -l "$r/$d"
     done
   done
