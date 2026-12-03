@@ -17,23 +17,86 @@ same as pocketmz-scan.sh, so saves in /storage/pocketmz/games/<id>/ match).
 import hashlib, json, os, re, sys, time
 
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")   # data dir (games/<id>/run.log)
+
+
+def _dir_key(path):
+    """Stable directory identity key: (st_dev, st_ino), falling back to normalized realpath."""
+    try:
+        st = os.stat(path)
+        if st.st_ino:
+            return ("ino", st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    return ("path", os.path.normcase(os.path.realpath(path)))
+
+
+def _canonical_root(path):
+    """Resolve symlinks and restore the actual on-disk case of the leaf directory."""
+    rp = os.path.realpath(path)
+    parent, leaf = os.path.split(rp)
+    if not parent or not leaf:
+        return rp
+    try:
+        st = os.stat(rp)
+        entries = os.listdir(parent)
+    except OSError:
+        return rp
+    if leaf in entries:
+        return rp
+    low = leaf.lower()
+    matches = []
+    for name in entries:
+        if name.lower() != low:
+            continue
+        cand = os.path.join(parent, name)
+        try:
+            cst = os.stat(cand)
+            if (cst.st_dev, cst.st_ino) == (st.st_dev, st.st_ino):
+                matches.append(cand)
+        except OSError:
+            pass
+    if matches:
+        matches.sort(key=lambda c: (0 if os.path.basename(c) == low else 1, os.path.basename(c)))
+        return matches[0]
+    return rp
+
+
+def dedup_roots(roots):
+    """Deduplicate (kind, root_dir) pairs by (st_dev, st_ino) while preserving priority."""
+    out = []
+    idx_by_key = {}
+    for kind, root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        canon = _canonical_root(root)
+        key = _dir_key(canon)
+        if key in idx_by_key:
+            pos = idx_by_key[key]
+            prev_kind, prev_root = out[pos]
+            if prev_kind == kind and os.path.basename(canon).islower() and not os.path.basename(prev_root).islower():
+                out[pos] = (kind, canon)
+            continue
+        idx_by_key[key] = len(out)
+        out.append((kind, canon))
+    return out
+
+
 def _detect_roots():
     base = os.environ.get("POCKETMZ_ROMS", "").strip()
     cands = [base] if base else []
     cands += ["/storage/roms", "/mnt/sdcard/Roms", "/mnt/sdcard/roms", "/mnt/mmc/Roms", "/mnt/mmc/roms", "/roms"]
-    out = []
-    seen = set()
+    raw = []
     for b in cands:
         if not b or not os.path.isdir(b):
             continue
         for kind, names in [("rpgmaker", ("rpgmaker", "RPGMAKER", "RpgMaker")), ("easyrpg", ("easyrpg", "EASYRPG", "EasyRPG"))]:
             for n in names:
                 p = os.path.join(b, n)
-                rp = os.path.realpath(p)
-                if os.path.isdir(p) and rp not in seen:
-                    seen.add(rp)
-                    out.append((kind, p))
-    return out or [("rpgmaker", "/storage/roms/rpgmaker"), ("easyrpg", "/storage/roms/easyrpg")]
+                if os.path.isdir(p):
+                    raw.append((kind, p))
+    return dedup_roots(raw) or [("rpgmaker", "/storage/roms/rpgmaker"), ("easyrpg", "/storage/roms/easyrpg")]
+
+
 ROOTS = _detect_roots()
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RZ, "launcher", "library")
 SKIP = {"img", "audio", "movies", "effects", "fonts", "save", "locales", "swiftshader", "data", "js", "css", "icon",
@@ -57,9 +120,9 @@ def game_id(path):
 def walk_games(top, max_depth):
     """(game dir, web dir, kind) for every game in top and below, at most max_depth levels down."""
     found = []
-    base = top.rstrip("/").count("/")
+    base = top.rstrip(os.sep).count(os.sep)
     for d, dirs, files in os.walk(top):
-        depth = d.rstrip("/").count("/") - base
+        depth = d.rstrip(os.sep).count(os.sep) - base
         dirs[:] = [x for x in dirs if x not in SKIP and not x.startswith(".")] if depth < max_depth else []
         if "index.html" not in files:
             continue
@@ -158,8 +221,8 @@ def main():
     cache_file = os.path.join(OUT, "scan-cache.json")
     cache = read_json(cache_file) or {}
     new_cache = {}
-    games, seen = [], set()
-    for root_name, root in ROOTS:
+    games, seen_paths, seen_keys = [], set(), set()
+    for root_name, root in dedup_roots(ROOTS):
         if not os.path.isdir(root):
             continue
         found = find_games(root, cache, new_cache)
@@ -167,22 +230,28 @@ def main():
         first = {}
         for gdir, _, _ in found:
             rel = os.path.relpath(gdir, root).split(os.sep)
-            if len(rel) > 1:
+            if len(rel) > 1 and rel[0] not in (".", ".."):
                 first[rel[0]] = first.get(rel[0], 0) + 1
         for gdir, web, kind in found:
-            if gdir in seen:
+            if gdir in seen_paths:
                 continue
-            seen.add(gdir)
-            gid = game_id(gdir)
+            canon_gdir = _canonical_root(gdir)
+            gkey = _dir_key(canon_gdir)
+            if canon_gdir in seen_paths or gkey in seen_keys:
+                continue
+            seen_paths.add(gdir)
+            seen_paths.add(canon_gdir)
+            seen_keys.add(gkey)
+            gid = game_id(canon_gdir)
             rel = os.path.relpath(gdir, root).split(os.sep)
-            category = rel[0] if len(rel) > 1 and first.get(rel[0], 0) >= 2 else ""
+            category = rel[0] if len(rel) > 1 and rel[0] not in (".", "..") and first.get(rel[0], 0) >= 2 else ""
             system = read_json(os.path.join(web, "data", "System.json")) if kind != "packed" else None
-            title = ((system or {}).get("gameTitle") or "").split(" | ")[0].strip() or os.path.basename(gdir)
+            title = ((system or {}).get("gameTitle") or "").split(" | ")[0].strip() or os.path.basename(canon_gdir)
             adv = (system or {}).get("advanced") or {}
             log = os.path.join(RZ, "games", gid, "run.log")
             entry = {
-                "id": gid, "title": title, "kind": kind, "dir": gdir, "root": root_name,
-                "category": category, "folder": os.path.basename(gdir),
+                "id": gid, "title": title, "kind": kind, "dir": canon_gdir, "root": root_name,
+                "category": category, "folder": os.path.basename(canon_gdir),
                 "locale": (system or {}).get("locale", ""),
                 "width": adv.get("screenWidth") or (816 if kind == "MZ" else 816),
                 "height": adv.get("screenHeight") or 624,
