@@ -14,9 +14,16 @@ Game.exe are listed as "needs conversion" (scripts packed into the exe; convert 
 id: DLsite code in the path (RJ/VJ/BJ + 6-8 digits), else folder name + md5 of the path (the
 same as pocketmz-scan.sh, so saves in /storage/pocketmz/games/<id>/ match).
 """
-import hashlib, json, os, re, sys, time
+import glob, hashlib, json, os, re, sys, time, urllib.request
 
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")   # data dir (games/<id>/run.log)
+LAUNCH_DIR = os.environ.get("POCKETMZ_RPGMZ_DIR", "/storage/roms/rpgmz")
+ES_CFG_GLOBS = (
+    "/storage/.config/emulationstation/es_systems.cfg",
+    "/storage/.config/emulationstation/es_systems_*.cfg",
+    "/usr/config/emulationstation/es_systems*.cfg",
+    "/etc/emulationstation/es_systems*.cfg",
+)
 
 
 def _dir_key(path):
@@ -216,6 +223,153 @@ def cover(web, system, name, folder, out_file):
         return None
 
 
+def _handheld_hotkeys_enabled():
+    if os.environ.get("POCKETMZ_HANDHELD_HOTKEYS", "").strip() == "1":
+        return True
+    return os.path.isfile(os.path.join(RZ, ".handheld-hotkeys"))
+
+
+def _es_rpgmz_enabled(launch_dir, cfg_globs=None):
+    if os.path.isdir(launch_dir):
+        return True
+    for pattern in (cfg_globs or ES_CFG_GLOBS):
+        for cfg in glob.glob(pattern):
+            try:
+                with open(cfg, "r", encoding="utf-8", errors="ignore") as f:
+                    if "<name>rpgmz</name>" in f.read():
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+def _should_sync_rpgmz(launch_dir=None, cfg_globs=None):
+    target = launch_dir if launch_dir is not None else LAUNCH_DIR
+    return _handheld_hotkeys_enabled() and _es_rpgmz_enabled(target, cfg_globs=cfg_globs)
+
+
+def _safe_rpgmz_name(title, gid):
+    s = re.sub(r'[/\\:*?"<>|]', "", title or "")
+    s = re.sub(r" +", " ", s).lstrip(". ").strip()
+    s = s[:80].strip()
+    return s or gid
+
+
+def _parse_rpgmz(fpath):
+    gdir, gid = "", ""
+    try:
+        with open(fpath, "r", encoding="utf-8", errors="replace") as lf:
+            for ln in lf:
+                ln = ln.strip()
+                if ln.startswith("dir="):
+                    gdir = ln[4:]
+                elif ln.startswith("id="):
+                    gid = ln[3:]
+    except OSError:
+        pass
+    return gdir, gid
+
+
+def _reload_es():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:1234/reloadgames", timeout=1.5):
+            pass
+    except Exception:
+        pass
+
+
+def _write_rpgmz(fpath, kind, title, gdir, gid, runner_path):
+    content = (
+        f"# RPG Maker {kind}: {title} - started by {runner_path}. Exit: F2+Start.\n"
+        f"dir={gdir}\n"
+        f"id={gid}\n"
+    )
+    tmp = fpath + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(content.encode("utf-8"))
+    os.replace(tmp, fpath)
+
+
+def sync_rpgmz_launchers(games, launch_dir=None, cfg_globs=None, runner_path=None):
+    """Sync /storage/roms/rpgmz/*.rpgmz for GKD handheld ES mode; no-op for external Port mode."""
+    target = launch_dir if launch_dir is not None else LAUNCH_DIR
+    if not _should_sync_rpgmz(target, cfg_globs=cfg_globs):
+        return None
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError:
+        return None
+
+    runner = runner_path or os.path.join(RZ, "pocketmz-run.sh")
+    runnable = [g for g in games if g.get("kind") in ("MV", "MZ") and g.get("dir") and g.get("id")]
+    wanted_by_key = {}
+    for g in runnable:
+        wanted_by_key[_dir_key(g["dir"])] = g
+
+    added = updated = removed = 0
+    matched_keys = set()
+    used_names = set()
+
+    for fn in sorted(os.listdir(target)):
+        if not fn.endswith(".rpgmz"):
+            continue
+        fpath = os.path.join(target, fn)
+        if not os.path.isfile(fpath):
+            continue
+        raw_dir, raw_id = _parse_rpgmz(fpath)
+        if not raw_dir or not os.path.isdir(raw_dir):
+            try:
+                os.unlink(fpath)
+                removed += 1
+            except OSError:
+                pass
+            continue
+        fkey = _dir_key(raw_dir)
+        if fkey in matched_keys:
+            try:
+                os.unlink(fpath)
+                removed += 1
+            except OSError:
+                pass
+            continue
+        g = wanted_by_key.get(fkey)
+        if not g:
+            used_names.add(fn)
+            continue
+        matched_keys.add(fkey)
+        used_names.add(fn)
+        if raw_dir == g["dir"] and raw_id == g["id"]:
+            continue
+        try:
+            _write_rpgmz(fpath, g["kind"], g["title"], g["dir"], g["id"], runner)
+            updated += 1
+        except OSError:
+            pass
+
+    for g in runnable:
+        gkey = _dir_key(g["dir"])
+        if gkey in matched_keys:
+            continue
+        base = _safe_rpgmz_name(g["title"], g["id"])
+        fn = base + ".rpgmz"
+        if fn in used_names or os.path.exists(os.path.join(target, fn)):
+            fn = f"{base} ({g['id']}).rpgmz"
+            if fn in used_names or os.path.exists(os.path.join(target, fn)):
+                fn = f"{g['id']}.rpgmz"
+        fpath = os.path.join(target, fn)
+        try:
+            _write_rpgmz(fpath, g["kind"], g["title"], g["dir"], g["id"], runner)
+            added += 1
+            matched_keys.add(gkey)
+            used_names.add(fn)
+        except OSError:
+            pass
+
+    if added or updated or removed:
+        _reload_es()
+    return (added, updated, removed)
+
+
 def main():
     os.makedirs(os.path.join(OUT, "covers"), exist_ok=True)
     cache_file = os.path.join(OUT, "scan-cache.json")
@@ -264,8 +418,9 @@ def main():
                 entry["cover2"] = cover(web, system, system.get("title2Name"), "titles2",
                                         os.path.join(OUT, "covers", gid + "-2.png"))
             games.append(entry)
+    sync_res = sync_rpgmz_launchers(games)
     # Also surface stale .rpgmz launchers whose original game folder is gone so the user can delete them cleanly
-    launch_dir = "/storage/roms/rpgmz"
+    launch_dir = LAUNCH_DIR
     seen_ids = {g["id"] for g in games}
     if os.path.isdir(launch_dir):
         for fn in sorted(os.listdir(launch_dir)):
@@ -274,17 +429,7 @@ def main():
             fpath = os.path.join(launch_dir, fn)
             if not os.path.isfile(fpath):
                 continue
-            gdir, gid = "", ""
-            try:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as lf:
-                    for ln in lf:
-                        ln = ln.strip()
-                        if ln.startswith("dir="):
-                            gdir = ln[4:]
-                        elif ln.startswith("id="):
-                            gid = ln[3:]
-            except OSError:
-                continue
+            gdir, gid = _parse_rpgmz(fpath)
             if gdir and os.path.isdir(gdir):
                 continue
             if not gid:
@@ -316,7 +461,10 @@ def main():
         os.replace(cache_file + ".tmp", cache_file)
     except OSError:
         pass
-    print("%d games" % len(games))
+    if sync_res is not None:
+        print("%d games (rpgmz +%d ~%d -%d)" % (len(games), sync_res[0], sync_res[1], sync_res[2]))
+    else:
+        print("%d games" % len(games))
 
 
 if __name__ == "__main__":

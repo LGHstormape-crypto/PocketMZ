@@ -41,6 +41,8 @@ def test_real_duplicate_roots_and_case_variants():
         rz_dir = os.path.join(tmp, "rz")
         lib.RZ = rz_dir
         lib.OUT = out_dir
+        lib.LAUNCH_DIR = os.path.join(tmp, "no_rpgmz")
+        lib.ES_CFG_GLOBS = ()
 
         candidates = [
             ("rpgmaker", os.path.join(roms, "rpgmaker")),
@@ -62,6 +64,8 @@ def test_real_duplicate_roots_and_case_variants():
         except OSError:
             pass
 
+        lib.LAUNCH_DIR = os.path.join(tmp, "no_rpgmz")
+        lib.ES_CFG_GLOBS = ()
         lib.ROOTS = candidates
         lib.main()
 
@@ -86,6 +90,8 @@ def test_simulated_exfat_and_symlink_alias():
         rz_dir = os.path.join(tmp, "rz")
         lib.RZ = rz_dir
         lib.OUT = out_dir
+        lib.LAUNCH_DIR = os.path.join(tmp, "no_rpgmz")
+        lib.ES_CFG_GLOBS = ()
 
         storage_roms = "/storage/roms"
         roms_link = "/roms"
@@ -196,10 +202,110 @@ def test_stat_failure_fallback_to_realpath():
         assert lib._dir_key("/a") != lib._dir_key("/b")
 
 
+def test_rpgmz_sync_gkd_and_port_isolation():
+    import shutil
+
+    def make_mv_game(game_dir, title="MV Game"):
+        www = os.path.join(game_dir, "www")
+        os.makedirs(os.path.join(www, "js"), exist_ok=True)
+        os.makedirs(os.path.join(www, "data"), exist_ok=True)
+        with open(os.path.join(game_dir, "package.json"), "w", encoding="utf-8") as f:
+            f.write('{"name":"mv"}')
+        with open(os.path.join(www, "index.html"), "w", encoding="utf-8") as f:
+            f.write("<!doctype html>")
+        with open(os.path.join(www, "js", "rpg_core.js"), "w", encoding="utf-8") as f:
+            f.write("// rpg_core")
+        with open(os.path.join(www, "data", "System.json"), "w", encoding="utf-8") as f:
+            json.dump({"gameTitle": title, "locale": "ja_JP"}, f)
+
+    def make_packed_game(game_dir):
+        os.makedirs(game_dir, exist_ok=True)
+        with open(os.path.join(game_dir, "index.html"), "w", encoding="utf-8") as f:
+            f.write("<!doctype html>")
+        with open(os.path.join(game_dir, "Game.exe"), "wb") as f:
+            f.truncate(21 * 1024 * 1024)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        roms = os.path.join(tmp, "roms")
+        rm = os.path.join(roms, "rpgmaker")
+        mz_dir = os.path.join(rm, "AlphaMZ")
+        mv_dir = os.path.join(rm, "BetaMV")
+        pk_dir = os.path.join(rm, "PackedOne")
+        make_mz_game(mz_dir, "Alpha MZ Title")
+        make_mv_game(mv_dir, "Beta MV Title")
+        make_packed_game(pk_dir)
+
+        es_cfg = os.path.join(tmp, "es_systems.cfg")
+        with open(es_cfg, "w", encoding="utf-8") as f:
+            f.write("<systemList><system><name>rpgmz</name></system></systemList>\n")
+
+        rz_dir = os.path.join(tmp, "rz")
+        os.makedirs(rz_dir, exist_ok=True)
+        out_dir = os.path.join(tmp, "out")
+        launch_dir = os.path.join(tmp, "rpgmz_out")
+
+        # 1. Port default mode (no .handheld-hotkeys, env unset): zero creation, zero writes, zero ES reload
+        lib = load_lib()
+        lib.RZ = rz_dir
+        lib.OUT = out_dir
+        lib.LAUNCH_DIR = os.path.join(tmp, "no_rpgmz")
+        lib.ES_CFG_GLOBS = ()
+        lib.LAUNCH_DIR = launch_dir
+        lib.ES_CFG_GLOBS = (es_cfg,)
+        lib.ROOTS = [("rpgmaker", rm)]
+        clean_env = {k: v for k, v in os.environ.items() if k != "POCKETMZ_HANDHELD_HOTKEYS"}
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(lib, "_reload_es") as m_reload:
+            lib.main()
+            assert m_reload.call_count == 0
+        assert not os.path.exists(launch_dir), "Port mode must not create launch_dir"
+
+        # 2. GKD handheld mode (.handheld-hotkeys + ES <name>rpgmz</name>): generate MV/MZ, skip packed, clean stale
+        with open(os.path.join(rz_dir, ".handheld-hotkeys"), "w", encoding="utf-8") as f:
+            f.write("")
+        os.makedirs(launch_dir, exist_ok=True)
+        stale_file = os.path.join(launch_dir, "DeletedGame.rpgmz")
+        with open(stale_file, "w", encoding="utf-8") as f:
+            f.write("dir=/nonexistent/deleted/game\nid=dead0001\n")
+
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(lib, "_reload_es") as m_reload:
+            lib.main()
+            assert m_reload.call_count == 1, f"expected 1 ES reload, got {m_reload.call_count}"
+
+        assert not os.path.exists(stale_file), "stale .rpgmz should be removed"
+        files = sorted(fn for fn in os.listdir(launch_dir) if fn.endswith(".rpgmz"))
+        assert files == ["Alpha MZ Title.rpgmz", "Beta MV Title.rpgmz"], f"unexpected files: {files}"
+        for fn, expected_dir in [("Alpha MZ Title.rpgmz", mz_dir), ("Beta MV Title.rpgmz", mv_dir)]:
+            raw = open(os.path.join(launch_dir, fn), "rb").read()
+            assert b"\r\n" not in raw, f"CRLF in {fn}"
+            canon = lib._canonical_root(expected_dir)
+            d_parsed, id_parsed = lib._parse_rpgmz(os.path.join(launch_dir, fn))
+            assert d_parsed == canon and id_parsed == lib.game_id(canon), (fn, d_parsed, id_parsed)
+
+        # 3. Idempotent re-scan: zero rewrites (_write_rpgmz not called) and zero ES reload
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(lib, "_write_rpgmz") as m_write, \
+             mock.patch.object(lib, "_reload_es") as m_reload:
+            lib.main()
+            assert m_write.call_count == 0, f"expected 0 rewrites, got {m_write.call_count}"
+            assert m_reload.call_count == 0, f"expected 0 reloads on unchanged rescan, got {m_reload.call_count}"
+
+        # 4. Delete one game dir and verify launcher cleanup + ES reload
+        shutil.rmtree(mv_dir)
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(lib, "_reload_es") as m_reload:
+            lib.main()
+            assert m_reload.call_count == 1
+        files2 = sorted(fn for fn in os.listdir(launch_dir) if fn.endswith(".rpgmz"))
+        assert files2 == ["Alpha MZ Title.rpgmz"], f"expected Beta MV cleaned up, got {files2}"
+
+
 def main():
     test_real_duplicate_roots_and_case_variants()
     test_simulated_exfat_and_symlink_alias()
     test_stat_failure_fallback_to_realpath()
+    test_rpgmz_sync_gkd_and_port_isolation()
     print("test_library_dedup ok")
 
 

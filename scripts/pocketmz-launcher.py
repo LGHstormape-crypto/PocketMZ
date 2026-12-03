@@ -342,6 +342,17 @@ def parse_package(body, msg):
     return "", ""
 
 
+def format_scan_summary(count, out=""):
+    base = "%s (%d)" % (T["games"], count)
+    m = re.search(r"rpgmz \+(\d+) ~(\d+) -(\d+)", out or "")
+    if not m:
+        return base
+    added, updated, removed = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if updated:
+        return "%s · %s +%d ~%d -%d" % (base, T["launchers"], added, updated, removed)
+    return "%s · %s +%d -%d" % (base, T["launchers"], added, removed)
+
+
 def selftest():
     global RZ
     if not os.environ.get("POCKETMZ_DATA"):
@@ -373,6 +384,9 @@ def selftest():
     ok, msg, _ = parse_maint_output("", 3)
     assert not ok and "3" in msg
     assert parse_package([], "OK") == ("", "")
+    assert format_scan_summary(12, "12 games\n") == "%s (12)" % T["games"]
+    assert format_scan_summary(12, "12 games (rpgmz +1 ~0 -2)\n") == "%s (12) · %s +1 -2" % (T["games"], T["launchers"])
+    assert format_scan_summary(12, "12 games (rpgmz +0 ~1 -0)\n") == "%s (12) · %s +0 ~1 -0" % (T["games"], T["launchers"])
     # verify pure-Python PNG decoder on a minimal 2x2 RGBA PNG
     def _png_chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
@@ -1592,16 +1606,23 @@ class Menu:
     def refresh_library_sync(self):
         lib_py = os.path.join(HERE, "pocketmz-library.py")
         if os.path.isfile(lib_py):
-            run_cmd([sys.executable, lib_py, LIB])
+            return run_cmd([sys.executable, lib_py, LIB])
+        return 1, T["missing"].format("pocketmz-library.py")
 
     def do_scan(self):
         def work():
-            self.refresh_library_sync()
-            return True, T["scan_empty"], []
+            rc, out = self.refresh_library_sync()
+            if rc != 0:
+                lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+                return False, lines[-1] if lines else T["exit_code"].format(rc), []
+            return True, out, []
 
         def done(r):
             self.load_initial()
-            self.show_result(r[0], "%s (%d)" % (T["games"], len(self.games)))
+            if not r[0]:
+                self.show_result(False, r[1])
+                return
+            self.show_result(True, format_scan_summary(len(self.games), r[1]))
 
         self.run_async(T["scanning"], work, done)
 
