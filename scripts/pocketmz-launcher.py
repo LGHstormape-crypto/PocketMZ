@@ -65,12 +65,12 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     os.path.join(RZ, "root-sqfs/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
     "/usr/config/emulationstation/resources/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/mnt/vendor/deep/nnddss/assets/fonts/SourceHanSansSC-Normal.ttf",
     "/mnt/vendor/bin/default.ttf",
     "/mnt/vendor/deep/nnddss/assets/fonts/DroidSansFallbackFull.ttf",
     "/oem/retro/assets/pkg/chinese-fallback-font.ttf",
     "/oem/emuJava/jdk/lib/fonts/MiSans-Normal.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
 # Unified controller DB generated from ES es_input.cfg by pocketmz-pad.py
 GAMEPAD_DB = os.environ.get("SDL_GAMECONTROLLERCONFIG_FILE") or "/tmp/pmz-gamecontrollerdb.txt"
