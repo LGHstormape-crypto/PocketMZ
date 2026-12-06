@@ -45,6 +45,8 @@ function main() {
   assert(runPmzSh.includes('[ -n "$GCDB" ] && [ ! -f "$GCDB" ] && GCDB=""'), 'run-pmzrun.sh must clear nonexistent GCDB');
   assert(runPmzSh.includes('pmz-quirks.sh'), 'run-pmzrun.sh must source pmz-quirks.sh');
   assert(bundleSh.includes('beta/pmz-quirks.sh'), 'pocketmz-bundle.sh must include beta/pmz-quirks.sh');
+  assert(bundleSh.includes('pocketmz-audio-quirk.sh'), 'pocketmz-bundle.sh must include pocketmz-audio-quirk.sh');
+  assert(pocketmzSh.includes('pocketmz-audio-quirk.sh') && pocketmzSh.includes('_pmz_audio_pid'), 'PocketMZ.sh must manage audio quirk daemon lifecycle');
   assert(quirksSh.includes('Rockchip RK3568 DEEP LP3 V10'), 'pmz-quirks.sh must gate by RG DS Plus device-tree');
 
   const bash = findBash();
@@ -176,7 +178,12 @@ function main() {
     });
     assert(shOut.includes('USED=0|HOME=/storage/test-home'), 'must skip control.txt safely without BASH_VERSION: ' + shOut);
 
-    // 4. Already checked statically above
+    // 4. Test pocketmz-audio-quirk.sh exits 0 immediately when anbernic_misc is absent
+    const audioQuirkPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-audio-quirk.sh'));
+    execFileSync(bash, ['-c', `"${audioQuirkPosix}"`], {
+      env: { ...process.env, PMZ_ANBERNIC_MISC: toPosix(path.join(tmp, 'no_anbernic_misc')) },
+      encoding: 'utf8',
+    });
 
     console.log('test-portmaster-compat ok (bash)');
   } finally {

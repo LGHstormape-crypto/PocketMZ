@@ -131,9 +131,16 @@ fi
 
 [ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
 _pmz_cleaned=0
+_pmz_audio_pid=""
 _pmz_portmaster_finish() {
   [ "$_pmz_cleaned" = 0 ] || return 0
   _pmz_cleaned=1
+  if [ -n "$_pmz_audio_pid" ]; then
+    pkill -TERM -P "$_pmz_audio_pid" 2>/dev/null || true
+    kill "$_pmz_audio_pid" 2>/dev/null || true
+    wait "$_pmz_audio_pid" 2>/dev/null || true
+    _pmz_audio_pid=""
+  fi
   if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
     pm_finish >/dev/null 2>&1 || true
   elif [ -d "$_pmz_anbernic_misc" ]; then
@@ -155,6 +162,10 @@ if [ "$_pmz_used_control_txt" = 0 ] && [ -x /mnt/vendor/bin/portsCtrl.dge ] && [
     /mnt/vendor/bin/portsCtrl.dge >/dev/null 2>&1 &
     _pmz_portsctrl_pid=$!
   fi
+fi
+if [ -x "$RZ/pocketmz-audio-quirk.sh" ] && [ -d "$_pmz_anbernic_misc" ] && command -v pactl >/dev/null 2>&1; then
+  "$RZ/pocketmz-audio-quirk.sh" >/dev/null 2>&1 &
+  _pmz_audio_pid=$!
 fi
 "$RZ/pocketmz-menu.sh"
 RC=$?
