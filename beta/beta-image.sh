@@ -159,7 +159,7 @@ if STANDALONE:
     for l in sorted(libs): put_lib_with_target(l)
     lib_dir = R + '/usr/lib/aarch64-linux-gnu'
     for fn in sorted(os.listdir(lib_dir)):
-        if any(fn.startswith(pfx) for pfx in ('libgallium', 'libGLdispatch', 'libEGL', 'libGLESv2', 'libgbm', 'libdrm', 'libnss_', 'libpthread.so', 'libdl.so', 'librt.so', 'libnode', 'libicu', 'libSDL2', 'libwayland', 'libpulse', 'libasound')):
+        if any(fn.startswith(pfx) for pfx in ('libgallium', 'libGLdispatch', 'libEGL', 'libGLESv2', 'libgbm', 'libdrm', 'libnss_', 'libpthread.so', 'libdl.so', 'librt.so', 'libudev.so', 'libnode', 'libicu', 'libSDL2', 'libwayland', 'libpulse', 'libasound')):
             put_lib_with_target('/usr/lib/aarch64-linux-gnu/' + fn)
     if os.path.isdir(R + '/usr/lib/aarch64-linux-gnu/pulseaudio'):
         put_tree('/usr/lib/aarch64-linux-gnu/pulseaudio')
@@ -212,7 +212,7 @@ unshare -m sh -c "
   chroot $W/mnt /usr/sbin/ldconfig &&
   if [ '$STANDALONE' = 1 ]; then
     chroot $W/mnt /bin/sh -c 'test -x /usr/bin/node && test -f /opt/beta/pmzrt/pmzrt.node && test -f /usr/share/X11/xkb/rules/evdev' || exit 1
-    for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/share/alsa; do
+    for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/lib/aarch64-linux-gnu/libudev.so.1 /usr/share/alsa; do
       [ -e \"\$W/mnt\$_w\" ] || echo \"WARN: standalone image missing \$_w - host fallback may be needed\"
     done
   fi &&
