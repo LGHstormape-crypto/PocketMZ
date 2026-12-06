@@ -4,5 +4,9 @@
     "bootCachePictures": "false",
     "catheBootPicture": "false"
   },
-  "_comment_LL": "LL_StandingPicture: newer versions read bootCachePictures, older ones catheBootPicture (sic); both off = standing pictures load when first shown instead of all at boot."
+  "LL_StandingPictureMV": {
+    "bootCachePictures": "false",
+    "catheBootPicture": "false"
+  },
+  "_comment_LL": "LL_StandingPicture / LL_StandingPictureMV: newer versions read bootCachePictures, older ones catheBootPicture (sic); both off = standing pictures load when first shown instead of all at boot."
 }

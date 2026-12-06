@@ -99,4 +99,22 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// 4. Validate real patches/params.json & LL_StandingPictureMV boot-cache override
+const realPatchesDir = path.resolve(__dirname, '..', 'patches');
+const paramsRaw = fs.readFileSync(path.join(realPatchesDir, 'params.json'), 'utf8');
+assert.ok(!paramsRaw.includes('\r\n'), 'patches/params.json must use LF');
+const paramsObj = JSON.parse(paramsRaw);
+for (const k of ['LL_StandingPicture', 'LL_StandingPictureMV']) {
+  assert.strictEqual(paramsObj[k].bootCachePictures, 'false', `${k} bootCachePictures`);
+  assert.strictEqual(paramsObj[k].catheBootPicture, 'false', `${k} catheBootPicture`);
+}
+const llOut = transformPluginsJs(
+  'var $plugins = [{"name":"LL_StandingPictureMV","status":true,"description":"","parameters":{"catheBootPicture":"true","sPictures":"[]"}}];\n',
+  realPatchesDir,
+  ['PocketMZ_Menu'],
+  fs
+);
+assert.ok(llOut.includes('"catheBootPicture":"false"') && llOut.includes('"bootCachePictures":"false"'),
+  'LL_StandingPictureMV params.json override applied');
+
 console.log('test-vfs ok');
