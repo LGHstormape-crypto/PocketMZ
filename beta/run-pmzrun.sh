@@ -287,6 +287,18 @@ cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
     fi
     [ -e "$HG/libEGL.so.1" ] && [ -z "$SDL_VIDEO_EGL_DRIVER" ] && SDL_VIDEO_EGL_DRIVER=/tmp/pmz-hostgl/libEGL.so.1
     [ -e "$HG/libGLESv2.so.2" ] && [ -z "$SDL_VIDEO_GL_DRIVER" ] && SDL_VIDEO_GL_DRIVER=/tmp/pmz-hostgl/libGLESv2.so.2
+    for _stub in libpthread.so.0 libdl.so.2 librt.so.1; do
+      [ -e "$POCKETMZ_ROOT/usr/lib/aarch64-linux-gnu/$_stub" ] || [ -e "$POCKETMZ_ROOT/lib/$_stub" ] || [ -e "$HG/$_stub" ] && continue
+      for d in /lib /usr/lib /lib/aarch64-linux-gnu /usr/lib/aarch64-linux-gnu; do
+        [ -e "$d/$_stub" ] || continue
+        real="$(readlink -f "$d/$_stub" 2>/dev/null)"
+        [ -f "$real" ] && is_elf64 "$real" || continue
+        _sz=$(wc -c < "$real" 2>/dev/null || echo 999999)
+        [ "${_sz:-999999}" -lt 32768 ] 2>/dev/null || continue
+        cp -f "$real" "$HG/$_stub" && chmod 755 "$HG/$_stub" 2>/dev/null
+        break
+      done
+    done
     HOSTGL_ENV="LD_LIBRARY_PATH=/tmp/pmz-hostgl"
     echo "hostgl libs: $(ls "$HG" 2>/dev/null | paste -sd " " -)"
   fi
