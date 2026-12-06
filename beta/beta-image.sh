@@ -156,6 +156,8 @@ if STANDALONE:
               '/usr/share/fontconfig', '/usr/share/drirc.d', '/usr/share/glvnd', '/usr/share/alsa',
               '/usr/share/X11/xkb', '/usr/lib/aarch64-linux-gnu/alsa-lib', '/usr/lib/aarch64-linux-gnu/gbm'):
         put_tree(d)
+    if STANDALONE and not os.path.exists(ST + '/usr/share/alsa') and os.path.isdir('/usr/share/alsa'):
+        shutil.copytree('/usr/share/alsa', ST + '/usr/share/alsa', symlinks=True, dirs_exist_ok=True)
     for l in sorted(libs): put_lib_with_target(l)
     lib_dir = R + '/usr/lib/aarch64-linux-gnu'
     for fn in sorted(os.listdir(lib_dir)):
