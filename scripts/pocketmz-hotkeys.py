@@ -12,7 +12,7 @@ Screenshots are taken here with grim (into /storage/roms/screenshots).
 
 Usage: pocketmz-hotkeys.py [device]   (default: the device named retrogame_joypad)
 """
-import os, select, socket, struct, subprocess, sys, time
+import os, select, signal, socket, struct, subprocess, sys, time
 
 PORT = 9334
 EV_KEY = 1
@@ -23,6 +23,62 @@ BTN = {305: "a", 304: "b", 307: "x", 308: "y", 310: "l1", 311: "r1", 312: "l2", 
 COMBO = {"f1": "menu", "start": "quit", "select": "title", "l3": "save", "r3": "load",
          "l1": "slow", "r1": "ff1", "a": "pause", "x": "shot", "y": "fps", "up": "vol+", "down": "vol-"}
 EVENT = struct.Struct("llHHi")          # struct input_event on 64-bit: timeval, type, code, value
+GAME_COMMS = {"MainThread", "node", "nw"}
+
+
+def find_game_pids():
+    pids = []
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{entry}/comm", "r", encoding="utf-8", errors="replace") as f:
+                    comm = f.read().strip()
+                if comm in GAME_COMMS:
+                    pids.append((pid, comm))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return pids
+
+
+def force_kill_game(reason):
+    targets = find_game_pids()
+    if not targets:
+        print("hotkeys: force-kill (%s): no target process found" % reason, flush=True)
+        return
+    print("hotkeys: force-kill (%s): SIGTERM -> %s" % (reason, targets), flush=True)
+    alive = []
+    for pid, comm in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            alive.append((pid, comm))
+        except OSError:
+            pass
+    if not alive:
+        return
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        still = []
+        for pid, comm in alive:
+            if os.path.exists(f"/proc/{pid}"):
+                still.append((pid, comm))
+        if not still:
+            print("hotkeys: force-kill: exited after SIGTERM", flush=True)
+            return
+        alive = still
+        time.sleep(0.1)
+    print("hotkeys: force-kill: SIGKILL -> %s" % alive, flush=True)
+    for pid, _ in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def find_device():
@@ -68,6 +124,7 @@ def main():
     clients = []
     f2 = False
     ff = False
+    last_quit_at = -10.0
 
     def send(msg):
         for c in clients[:]:
@@ -116,6 +173,18 @@ def main():
                 if cmd == "shot":
                     p = screenshot(title)
                     send("shot " + (p or ""))
+                elif cmd == "quit":
+                    send("quit")
+                    now = time.monotonic()
+                    if not clients:
+                        print("hotkeys: F2+Start -> no 9334 client, triggering force-kill", flush=True)
+                        force_kill_game("no-9334-client")
+                    elif now - last_quit_at <= 3.0:
+                        print("hotkeys: F2+Start -> repeated within %.2fs, triggering force-kill" % (now - last_quit_at), flush=True)
+                        force_kill_game("double-f2-start")
+                    else:
+                        print("hotkeys: F2+Start -> soft-quit sent (clients=%d, targets=%s)" % (len(clients), find_game_pids()), flush=True)
+                    last_quit_at = now
                 else:
                     send(cmd)
 

@@ -157,8 +157,9 @@ cleanup() {
     kill "$HK_PID" 2>/dev/null || true
     wait "$HK_PID" 2>/dev/null || true
     HK_PID=""
-    command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
   fi
+  command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+  rm -f /tmp/.process-kill-data 2>/dev/null || true
   command -v probe_stop >/dev/null 2>&1 && probe_stop
   swap_tune_off
   if [ -n "$OLD_CPU_GOV" ]; then

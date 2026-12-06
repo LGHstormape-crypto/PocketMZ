@@ -98,15 +98,18 @@ cleanup_beta() {
     kill "$HK_PID" 2>/dev/null || true
     wait "$HK_PID" 2>/dev/null || true
     HK_PID=""
-    command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
   fi
+  command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+  rm -f /tmp/.process-kill-data 2>/dev/null || true
 }
 trap cleanup_beta EXIT
 trap 'cleanup_beta; exit 130' INT
 trap 'cleanup_beta; exit 143' TERM
+if [ "$MODE" = play ]; then
+  command -v set_kill >/dev/null 2>&1 && set_kill set "-9 MainThread node"
+fi
 if [ "$MODE" = play ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$RZ/pocketmz-hotkeys.py" ]; then
   kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
-  command -v set_kill >/dev/null 2>&1 && set_kill set "-9 node"
   POCKETMZ_TITLE="${POCKETMZ_TITLE:-$ID}" python3 "$RZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
   HK_PID=$!
 fi
