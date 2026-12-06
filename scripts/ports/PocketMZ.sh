@@ -30,14 +30,45 @@ ls -la /roms/ports/PortMaster/libs* /usr/lib/aarch64-linux-gnu/libSDL2* 2>/dev/n
 ls -la /mnt/vendor/lib /usr/lib/libSDL2* /usr/lib/libEGL* /usr/lib/libMali* /usr/lib/libmali* 2>/dev/null | head -n 40 || true
 echo "filesystems: $(awk '{print $NF}' /proc/filesystems 2>/dev/null | tr '\n' ' ')"
 
-# Source PortMaster control.txt if available (sets $ESUDO / $controlfolder / $directory on Stock OS, muOS, ArkOS, etc.)
-for ct in "$SCRIPT_DIR/PortMaster/control.txt" "$PORTS_PARENT/ports/PortMaster/control.txt" /opt/system/Tools/PortMaster/control.txt /roms/ports/PortMaster/control.txt /mnt/mmc/MUOS/PortMaster/control.txt; do
-  if [ -f "$ct" ]; then
-    echo "control.txt: $ct"
-    . "$ct" >/dev/null 2>&1 || true
-    break
+# Source PortMaster control.txt if available (requires bash syntax; preserves host HOME & LD_LIBRARY_PATH)
+_pmz_used_control_txt=0
+_pmz_portsctrl_preexisting=0
+_pmz_portsctrl_pid=""
+_pmz_anbernic_misc="${PMZ_ANBERNIC_MISC:-/sys/class/anbernic_misc}"
+if [ -n "${BASH_VERSION:-}" ]; then
+  _pmz_cf=""
+  for _cf in \
+    "${PMZ_PORTMASTER_CONTROLFOLDER:-}" \
+    "$SCRIPT_DIR/PortMaster" \
+    "$PORTS_PARENT/ports/PortMaster" \
+    /roms/ports/PortMaster \
+    /mnt/ports/PortMaster \
+    /storage/roms/ports/PortMaster \
+    /roms2/ports/PortMaster \
+    /userdata/roms/ports/PortMaster \
+    /opt/system/Tools/PortMaster \
+    /mnt/mmc/MUOS/PortMaster; do
+    if [ -n "$_cf" ] && [ -f "$_cf/control.txt" ]; then
+      _pmz_cf="$_cf"
+      break
+    fi
+  done
+  if [ -n "$_pmz_cf" ]; then
+    echo "control.txt: $_pmz_cf/control.txt"
+    pidof portsCtrl.dge >/dev/null 2>&1 && _pmz_portsctrl_preexisting=1
+    _pmz_orig_home="${HOME:-}"
+    _pmz_had_ld=0; _pmz_orig_ld=""
+    if [ "${LD_LIBRARY_PATH+set}" = set ]; then _pmz_had_ld=1; _pmz_orig_ld="$LD_LIBRARY_PATH"; fi
+    export controlfolder="$_pmz_cf"
+    . "$controlfolder/control.txt" >/dev/null 2>&1 || true
+    if declare -F get_controls >/dev/null 2>&1; then
+      get_controls >/dev/null 2>&1 || true
+    fi
+    [ -n "$_pmz_orig_home" ] && export HOME="$_pmz_orig_home"
+    if [ "$_pmz_had_ld" = 1 ]; then export LD_LIBRARY_PATH="$_pmz_orig_ld"; else unset LD_LIBRARY_PATH; fi
+    _pmz_used_control_txt=1
   fi
-done
+fi
 
 # Re-exec as root if needed and sudo -n is available (required for loop mount / chroot on Stock OS)
 if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
@@ -94,28 +125,35 @@ if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "
 fi
 
 [ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
-_pmz_portsctrl_pid=""
-_pmz_anbernic_active=0
-_pmz_cleanup_anbernic() {
-  [ "$_pmz_anbernic_active" = 1 ] || return 0
-  _pmz_anbernic_active=0
-  [ -n "$_pmz_portsctrl_pid" ] && kill "$_pmz_portsctrl_pid" 2>/dev/null || true
-  [ -w /sys/class/anbernic_misc/runapp ] && echo 0 > /sys/class/anbernic_misc/runapp 2>/dev/null || true
-  [ -w /sys/class/anbernic_misc/nds_esckey ] && echo 0 > /sys/class/anbernic_misc/nds_esckey 2>/dev/null || true
+_pmz_cleaned=0
+_pmz_portmaster_finish() {
+  [ "$_pmz_cleaned" = 0 ] || return 0
+  _pmz_cleaned=1
+  if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
+    pm_finish >/dev/null 2>&1 || true
+  elif [ -d "$_pmz_anbernic_misc" ]; then
+    if [ -n "$_pmz_portsctrl_pid" ]; then
+      kill "$_pmz_portsctrl_pid" 2>/dev/null || true
+    elif [ "$_pmz_used_control_txt" = 1 ] && [ "$_pmz_portsctrl_preexisting" = 0 ]; then
+      _pc_pids="$(pidof portsCtrl.dge 2>/dev/null || true)"
+      [ -n "$_pc_pids" ] && kill $_pc_pids 2>/dev/null || true
+    fi
+    [ -w "$_pmz_anbernic_misc/runapp" ] && echo 0 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
+    [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 0 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
+  fi
 }
-if [ -x /mnt/vendor/bin/portsCtrl.dge ] && [ -d /sys/class/anbernic_misc ]; then
-  _pmz_anbernic_active=1
-  [ -w /sys/class/anbernic_misc/nds_esckey ] && echo 1 > /sys/class/anbernic_misc/nds_esckey 2>/dev/null || true
-  [ -w /sys/class/anbernic_misc/runapp ] && echo 1 > /sys/class/anbernic_misc/runapp 2>/dev/null || true
+trap _pmz_portmaster_finish EXIT INT TERM
+if [ "$_pmz_used_control_txt" = 0 ] && [ -x /mnt/vendor/bin/portsCtrl.dge ] && [ -d "$_pmz_anbernic_misc" ]; then
+  [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 1 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
+  [ -w "$_pmz_anbernic_misc/runapp" ] && echo 1 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
   if ! pidof portsCtrl.dge >/dev/null 2>&1; then
     /mnt/vendor/bin/portsCtrl.dge >/dev/null 2>&1 &
     _pmz_portsctrl_pid=$!
   fi
-  trap _pmz_cleanup_anbernic EXIT INT TERM
 fi
 "$RZ/pocketmz-menu.sh"
 RC=$?
-_pmz_cleanup_anbernic
+_pmz_portmaster_finish
 echo "pocketmz-menu.sh exited rc=$RC"
 [ -f "$RZ/games/_menu.log" ] && cp -f "$RZ/games/_menu.log" "$LOGDIR/menu.log" 2>/dev/null || true
 exit $RC

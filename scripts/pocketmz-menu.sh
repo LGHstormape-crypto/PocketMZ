@@ -54,8 +54,13 @@ if [ -z "$PYSDL2_DLL_PATH" ]; then
 fi
 echo "menu env: RZ=$RZ SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-auto} PYSDL2_DLL_PATH=$PYSDL2_DLL_PATH LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}"
 
-GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
-[ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ]; then
+  GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
+  [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && { [ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" ] || [ ! -f "$SDL_GAMECONTROLLERCONFIG_FILE" ]; }; then
+  GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
+  [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+fi
 LAUNCHER_ARGS=""
 for a in "$@"; do
   [ "$a" = "--settings" ] && LAUNCHER_ARGS="--settings"

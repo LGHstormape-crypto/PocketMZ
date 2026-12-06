@@ -49,7 +49,7 @@ for f in VERSION patches launcher vendor ports README.md LICENSE THIRD-PARTY.txt
          pocketmz-env.sh pocketmz-run.sh pocketmz-menu.sh pocketmz-mkgame.sh pocketmz-chroot.sh pocketmz-install.sh pocketmz-maint.sh \
          pocketmz-uninstall.sh pocketmz-betascan.sh pocketmz-pack.sh pocketmz-licenses.sh \
          pocketmz-launcher.py pocketmz-library.py pocketmz-pad.py pocketmz-fonts.py \
-         beta/beta-mount.sh beta/run-pmzrun.sh beta/beta-version.sh; do
+         beta/beta-mount.sh beta/run-pmzrun.sh beta/beta-version.sh beta/pmz-quirks.sh; do
   [ -e "$f" ] || { echo "missing $RZ/$f" >&2; exit 1; }
   LIST="$LIST $f"
 done

@@ -106,13 +106,19 @@ if [ "${POCKETMZ_STOP_ES:-0}" = 1 ] && [ -z "$POCKETMZ_DETACHED" ] && systemctl 
     -E SWAYSOCK="${SWAYSOCK:-/var/run/0-runtime-dir/sway-ipc.0.sock}" \
     -E POCKETMZ_LAUNCHER="$POCKETMZ_LAUNCHER" -E POCKETMZ_STOP_ES="$POCKETMZ_STOP_ES" \
     -E POCKETMZ_HANDHELD_HOTKEYS="$POCKETMZ_HANDHELD_HOTKEYS" \
+    -E SDL_GAMECONTROLLERCONFIG="${SDL_GAMECONTROLLERCONFIG:-}" -E SDL_GAMECONTROLLERCONFIG_FILE="${SDL_GAMECONTROLLERCONFIG_FILE:-}" \
     -E POCKETMZ_EXTRA_ARGS="$POCKETMZ_EXTRA_ARGS" -E POCKETMZ_MEM_MAX="$POCKETMZ_MEM_MAX" -E POCKETMZ_SWAP_MAX="$POCKETMZ_SWAP_MAX" \
     /bin/bash "$0" "$SRC" "$ID" && exit 0
   echo "systemd-run failed, running inside ES" >&2
 fi
 
-GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
-[ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ]; then
+  GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
+  [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && { [ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" ] || [ ! -f "$SDL_GAMECONTROLLERCONFIG_FILE" ]; }; then
+  GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
+  [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
+fi
 GPTOKEYB=$(command -v gptokeyb 2>/dev/null || true)
 [ -z "$GPTOKEYB" ] && [ -x /storage/roms/ports/PortMaster/gptokeyb ] && GPTOKEYB=/storage/roms/ports/PortMaster/gptokeyb
 [ -z "$GPTOKEYB" ] && [ -x /roms/ports/PortMaster/gptokeyb ] && GPTOKEYB=/roms/ports/PortMaster/gptokeyb

@@ -38,10 +38,16 @@ GP="$RZ/pocketmz.gptk"
 for g in pocketmz.gptk rpgmz.gptk; do [ -f "$G/$g" ] && { GP="$G/$g"; break; }; done
 cp "$GP" /tmp/pmz-gptk
 # SDL gamecontroller mapping: generate from ES es_input.cfg via pocketmz-pad.py so A/B/X/Y match ES/α
-GCDB="$SDL_GAMECONTROLLERCONFIG_FILE"
-if [ -z "$GCDB" ] || [ ! -f "$GCDB" ]; then
-  GCDB=$(python3 "$RZ/pocketmz-pad.py" 2>/dev/null || true)
+GCDB="${SDL_GAMECONTROLLERCONFIG_FILE:-}"
+[ -n "$GCDB" ] && [ ! -f "$GCDB" ] && GCDB=""
+if [ -z "$GCDB" ]; then
+  if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ]; then
+    GCDB=$(python3 "$RZ/pocketmz-pad.py" 2>/dev/null || true)
+  elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ]; then
+    GCDB=$(python3 "$RZ/pocketmz-pad.py" 2>/dev/null || true)
+  fi
 fi
+[ -n "$GCDB" ] && [ ! -f "$GCDB" ] && GCDB=""
 [ -z "$GCDB" ] && [ -f /tmp/pmz-gamecontrollerdb.txt ] && GCDB=/tmp/pmz-gamecontrollerdb.txt
 [ -z "$GCDB" ] && [ -f /storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt ] && GCDB=/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt
 if [ -n "$GCDB" ] && [ -f "$GCDB" ]; then
@@ -287,12 +293,7 @@ if [ "$_pmz_has_udev" = 0 ] && [ -z "${SDL_JOYSTICK_DEVICE:-}" ] && [ -e /dev/in
   export SDL_JOYSTICK_LINUX_CLASSIC="${SDL_JOYSTICK_LINUX_CLASSIC:-1}"
   export SDL_JOYSTICK_DEVICE=/dev/input/js0
 fi
-# RG DS Plus (ANBERNIC-rk3568-keys) device-tree-aligned evdev mapping (Select=310/b6, Start=311/b7, Menu=312/b8, L1=308/b4, R1=309/b5, L2=314/b10, R2=315/b11, L3=313/b9, R3=316/b12, Y=306/b2, X=307/b3)
-if [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && [ -e /dev/input/by-path/platform-gpio-keys-polled-event-joystick ]; then
-  if grep -qs "ANBERNIC-rk3568-keys" /sys/class/input/js0/device/name 2>/dev/null || grep -qs "ANBERNIC-rk3568-keys" /proc/bus/input/devices 2>/dev/null; then
-    export SDL_GAMECONTROLLERCONFIG="1900b655010000000100000000010000,ANBERNIC-rk3568-keys,a:b0,b:b1,x:b3,y:b2,back:b6,guide:b8,start:b7,leftstick:b9,rightstick:b12,leftshoulder:b4,rightshoulder:b5,lefttrigger:b10,righttrigger:b11,dpup:h0.1,dpleft:h0.8,dpdown:h0.4,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,platform:Linux,"
-  fi
-fi
+[ -f "$B/pmz-quirks.sh" ] && . "$B/pmz-quirks.sh"
 PMZ_INNER_SCRIPT="/tmp/pmz-launch-$$.sh"
 cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
   mkdir -p "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || true
