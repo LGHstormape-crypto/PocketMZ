@@ -94,8 +94,28 @@ if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "
 fi
 
 [ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
+_pmz_portsctrl_pid=""
+_pmz_anbernic_active=0
+_pmz_cleanup_anbernic() {
+  [ "$_pmz_anbernic_active" = 1 ] || return 0
+  _pmz_anbernic_active=0
+  [ -n "$_pmz_portsctrl_pid" ] && kill "$_pmz_portsctrl_pid" 2>/dev/null || true
+  [ -w /sys/class/anbernic_misc/runapp ] && echo 0 > /sys/class/anbernic_misc/runapp 2>/dev/null || true
+  [ -w /sys/class/anbernic_misc/nds_esckey ] && echo 0 > /sys/class/anbernic_misc/nds_esckey 2>/dev/null || true
+}
+if [ -x /mnt/vendor/bin/portsCtrl.dge ] && [ -d /sys/class/anbernic_misc ]; then
+  _pmz_anbernic_active=1
+  [ -w /sys/class/anbernic_misc/nds_esckey ] && echo 1 > /sys/class/anbernic_misc/nds_esckey 2>/dev/null || true
+  [ -w /sys/class/anbernic_misc/runapp ] && echo 1 > /sys/class/anbernic_misc/runapp 2>/dev/null || true
+  if ! pidof portsCtrl.dge >/dev/null 2>&1; then
+    /mnt/vendor/bin/portsCtrl.dge >/dev/null 2>&1 &
+    _pmz_portsctrl_pid=$!
+  fi
+  trap _pmz_cleanup_anbernic EXIT INT TERM
+fi
 "$RZ/pocketmz-menu.sh"
 RC=$?
+_pmz_cleanup_anbernic
 echo "pocketmz-menu.sh exited rc=$RC"
 [ -f "$RZ/games/_menu.log" ] && cp -f "$RZ/games/_menu.log" "$LOGDIR/menu.log" 2>/dev/null || true
 exit $RC
