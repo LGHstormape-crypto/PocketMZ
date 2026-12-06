@@ -81,7 +81,7 @@ do_umount() {
     for _hm in $(awk -v p="$r/tmp/pmz-hostgl/" 'BEGIN { gsub(/ /, "\\040", p) } index($2, p) == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts 2>/dev/null | sort -r); do
       umount -l "$_hm" 2>/dev/null || true
     done
-    for d in opt/beta/pmzrun.js opt/beta/overlay.js opt/beta/pmzrt/memguard.js opt/beta/shots game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
+    for d in game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
       is_mounted "$r/$d" && umount -l "$r/$d"
     done
   done

@@ -102,21 +102,18 @@ HK_PID=""
 WD_PID=""
 BETA_PID=""
 BETA_WD_MARKER="${PMZ_BETA_OOM_FILE:-/tmp/pmz-beta-oom-killed}"
+PMZ_SESSION_MOUNTS_FILE="/tmp/pmz-session-mounts-$$"
+export PMZ_SESSION_MOUNTS_FILE
+rm -f "$PMZ_SESSION_MOUNTS_FILE" 2>/dev/null || true
 cleanup_beta_mounts() {
   [ -n "${POCKETMZ_ROOT:-}" ] || return 0
-  if [ -n "${PMZ_PMZRUN:-}" ] && [ "$PMZ_PMZRUN" != builtin ]; then
-    for _ov in pmzrun.js overlay.js pmzrt/memguard.js; do
-      awk -v m="$POCKETMZ_ROOT/opt/beta/$_ov" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null || umount -l "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null || true; }
+  if [ -f "${PMZ_SESSION_MOUNTS_FILE:-}" ]; then
+    for _m in $(awk '{ a[NR]=$0 } END { for (i=NR; i>=1; i--) print a[i] }' "$PMZ_SESSION_MOUNTS_FILE" 2>/dev/null); do
+      [ -n "$_m" ] || continue
+      awk -v m="$_m" '{ f=$2; gsub(/\\040/, " ", f) } f == m { found=1; exit } END { exit !found }' /proc/mounts 2>/dev/null && { umount "$_m" 2>/dev/null || umount -l "$_m" 2>/dev/null || true; }
     done
+    rm -f "$PMZ_SESSION_MOUNTS_FILE" 2>/dev/null || true
   fi
-  awk -v m="$POCKETMZ_ROOT/tmp/pmz-patches" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null || umount -l "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null || true; }
-  if [ -d "$POCKETMZ_ROOT/tmp/pmz-hostgl" ]; then
-    for _m in $(awk -v p="$POCKETMZ_ROOT/tmp/pmz-hostgl/" 'index($2, p) == 1 { print $2 }' /proc/mounts 2>/dev/null | sort -r); do
-      umount "$_m" 2>/dev/null || umount -l "$_m" 2>/dev/null || true
-    done
-    awk -v m="$POCKETMZ_ROOT/tmp/pmz-hostgl" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/tmp/pmz-hostgl" 2>/dev/null || umount -l "$POCKETMZ_ROOT/tmp/pmz-hostgl" 2>/dev/null || true; }
-  fi
-  awk -v m="$POCKETMZ_ROOT/opt/beta/shots" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || umount -l "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || true; }
   [ -x "$RZ/pocketmz-chroot.sh" ] && "$RZ/pocketmz-chroot.sh" umount 2>/dev/null || true
 }
 PMZ_NO_UNSHARE_MOUNTS=0
@@ -143,7 +140,7 @@ cleanup_beta() {
   fi
   [ "$PMZ_NO_UNSHARE_MOUNTS" = 1 ] && cleanup_beta_mounts
   command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
-  rm -rf /tmp/.process-kill-data "${PMZ_INNER_SCRIPT:-}" "/tmp/pmz-xkb.tmp.$$" 2>/dev/null || true
+  rm -rf /tmp/.process-kill-data "${PMZ_INNER_SCRIPT:-}" "${PMZ_SESSION_MOUNTS_FILE:-}" "/tmp/pmz-xkb.tmp.$$" 2>/dev/null || true
 }
 trap cleanup_beta EXIT
 trap 'cleanup_beta; exit 130' INT
@@ -306,13 +303,16 @@ fi
 [ -f "$B/pmz-quirks.sh" ] && . "$B/pmz-quirks.sh"
 PMZ_INNER_SCRIPT="/tmp/pmz-launch-$$.sh"
 cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
+  record_mount() { [ -n "${PMZ_SESSION_MOUNTS_FILE:-}" ] && printf '%s\n' "$1" >> "$PMZ_SESSION_MOUNTS_FILE"; }
   mkdir -p "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || true
   mount --bind "$RZ/beta/shots" "$POCKETMZ_ROOT/opt/beta/shots" || exit 1
+  record_mount "$POCKETMZ_ROOT/opt/beta/shots"
   HOSTGL_ENV=""
   if [ "$HOST_GL" = 1 ]; then
     "$RZ/pocketmz-chroot.sh" mount || exit 1
     HG="$POCKETMZ_ROOT/tmp/pmz-hostgl"
     mkdir -p "$HG" && mount -t tmpfs -o size=2M tmpfs "$HG" || exit 1
+    record_mount "$HG"
     is_elf64() {
       command -v od >/dev/null 2>&1 || return 0
       [ "$(od -An -tx1 -N5 "$1" 2>/dev/null | tr -d " \n")" = "7f454c4602" ]
@@ -325,7 +325,7 @@ cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
           bn="${f##*/}"; [ -e "$HG/$bn" ] || [ -L "$HG/$bn" ] && continue
           real="$(readlink -f "$f" 2>/dev/null)"
           [ -f "$real" ] && is_elf64 "$real" || continue
-          touch "$HG/$bn" && mount --bind "$real" "$HG/$bn" && mount -o remount,bind,ro "$HG/$bn" 2>/dev/null
+          touch "$HG/$bn" && mount --bind "$real" "$HG/$bn" && { mount -o remount,bind,ro "$HG/$bn" 2>/dev/null; record_mount "$HG/$bn"; }
         done
       done
     done
@@ -336,7 +336,7 @@ cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
         [ -e "$d/libSDL2-2.0.so.0" ] || continue
         real="$(readlink -f "$d/libSDL2-2.0.so.0" 2>/dev/null)"
         if [ -f "$real" ] && is_elf64 "$real"; then
-          touch "$HG/libSDL2-2.0.so.0" && mount --bind "$real" "$HG/libSDL2-2.0.so.0" && mount -o remount,bind,ro "$HG/libSDL2-2.0.so.0" 2>/dev/null
+          touch "$HG/libSDL2-2.0.so.0" && mount --bind "$real" "$HG/libSDL2-2.0.so.0" && { mount -o remount,bind,ro "$HG/libSDL2-2.0.so.0" 2>/dev/null; record_mount "$HG/libSDL2-2.0.so.0"; }
           break
         fi
       done
@@ -360,15 +360,15 @@ cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
   fi
   if [ -d "$RZ/patches" ]; then
     "$RZ/pocketmz-chroot.sh" mount || exit 1
-    mkdir -p "$POCKETMZ_ROOT/tmp/pmz-patches" && mount --bind "$RZ/patches" "$POCKETMZ_ROOT/tmp/pmz-patches" && mount -o remount,bind,ro "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null
+    mkdir -p "$POCKETMZ_ROOT/tmp/pmz-patches" && mount --bind "$RZ/patches" "$POCKETMZ_ROOT/tmp/pmz-patches" && { mount -o remount,bind,ro "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null; record_mount "$POCKETMZ_ROOT/tmp/pmz-patches"; }
     PMZ_PATCHES_DIR=/tmp/pmz-patches
   fi
   if [ -n "$PMZ_PMZRUN" ] && [ "$PMZ_PMZRUN" != builtin ] && [ -f "$PMZ_PMZRUN" ]; then
     "$RZ/pocketmz-chroot.sh" mount || exit 1
-    mount --bind "$PMZ_PMZRUN" "$POCKETMZ_ROOT/opt/beta/pmzrun.js" && mount -o remount,bind,ro "$POCKETMZ_ROOT/opt/beta/pmzrun.js" 2>/dev/null
+    mount --bind "$PMZ_PMZRUN" "$POCKETMZ_ROOT/opt/beta/pmzrun.js" && { mount -o remount,bind,ro "$POCKETMZ_ROOT/opt/beta/pmzrun.js" 2>/dev/null; record_mount "$POCKETMZ_ROOT/opt/beta/pmzrun.js"; }
     for _ov in overlay.js pmzrt/memguard.js; do
       if [ -f "$RZ/beta/$_ov" ] && [ -f "$POCKETMZ_ROOT/opt/beta/$_ov" ]; then
-        mount --bind "$RZ/beta/$_ov" "$POCKETMZ_ROOT/opt/beta/$_ov" && mount -o remount,bind,ro "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null
+        mount --bind "$RZ/beta/$_ov" "$POCKETMZ_ROOT/opt/beta/$_ov" && { mount -o remount,bind,ro "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null; record_mount "$POCKETMZ_ROOT/opt/beta/$_ov"; }
       fi
     done
   fi

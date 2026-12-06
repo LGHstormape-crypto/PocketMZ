@@ -56,6 +56,10 @@ function main() {
   const idxSd = pocketmzSh.indexOf('/mnt/sdcard/Ports/PortMaster');
   const idxScript = pocketmzSh.indexOf('"$SCRIPT_DIR/PortMaster"');
   assert(idxSys > 0 && idxSd > idxSys && idxScript > idxSys, 'system PortMaster paths must precede removable SD / script-local paths');
+  const chrootSh = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-chroot.sh'), 'utf8');
+  assert(!chrootSh.includes('opt/beta/pmzrun.js'), 'pocketmz-chroot.sh do_umount must not unmount external opt/beta/pmzrun.js');
+  assert(!chrootSh.includes('opt/beta/overlay.js'), 'pocketmz-chroot.sh do_umount must not unmount external opt/beta/overlay.js');
+  assert(runPmzSh.includes('PMZ_SESSION_MOUNTS_FILE'), 'run-pmzrun.sh must track session-only mounts');
   assert(quirksSh.includes('Rockchip RK3568 DEEP LP3 V10'), 'pmz-quirks.sh must gate by RG DS Plus device-tree');
 
   const bash = findBash();
@@ -327,6 +331,38 @@ function main() {
       });
     } catch (_) { blocked = true; }
     assert(blocked, 'delete-game must reject id=..');
+
+    // 8. Test cleanup_beta_mounts only unmounts session-recorded mounts (never external hotfix mounts)
+    const fakeBetaRoot = path.join(tmp, 'beta_rt');
+    const sessFile = path.join(tmp, 'session_mounts');
+    fs.writeFileSync(sessFile, [
+      toPosix(fakeBetaRoot) + '/opt/beta/shots',
+      toPosix(fakeBetaRoot) + '/tmp/pmz-patches',
+    ].join('\n') + '\n');
+    const umountLog = path.join(tmp, 'umount.log');
+    const cmStart = runPmzSh.indexOf('cleanup_beta_mounts() {');
+    const cmEnd = runPmzSh.indexOf('\nPMZ_NO_UNSHARE_MOUNTS=0', cmStart);
+    assert(cmStart >= 0 && cmEnd > cmStart, 'cleanup_beta_mounts missing');
+    const cmBlock = runPmzSh.slice(cmStart, cmEnd).replace('/proc/mounts', toPosix(fakeMounts));
+    fs.writeFileSync(fakeMounts, [
+      'tmpfs ' + toPosix(fakeBetaRoot) + '/opt/beta/pmzrun.js ext4 ro 0 0',
+      'tmpfs ' + toPosix(fakeBetaRoot) + '/opt/beta/shots ext4 rw 0 0',
+      'tmpfs ' + toPosix(fakeBetaRoot) + '/tmp/pmz-patches ext4 ro 0 0',
+    ].join('\n') + '\n');
+    const cmTestSh = path.join(tmp, 'test_cm.sh');
+    fs.writeFileSync(cmTestSh, [
+      'export PATH="/usr/bin:$PATH"',
+      'POCKETMZ_ROOT="' + toPosix(fakeBetaRoot) + '"',
+      'PMZ_SESSION_MOUNTS_FILE="' + toPosix(sessFile) + '"',
+      'RZ="' + toPosix(path.join(tmp, 'no_rz')) + '"',
+      'umount() { echo "UMOUNT:$*" >> "' + toPosix(umountLog) + '"; }',
+      cmBlock,
+      'cleanup_beta_mounts',
+    ].join('\n'));
+    execFileSync(bash, [toPosix(cmTestSh)], { env: { ...process.env, MSYS_NO_PATHCONV: '1' }, encoding: 'utf8' });
+    const umounted = fs.readFileSync(umountLog, 'utf8');
+    assert(umounted.includes('/tmp/pmz-patches') && umounted.includes('/opt/beta/shots'), 'session mounts must be unmounted: ' + umounted);
+    assert(!umounted.includes('/opt/beta/pmzrun.js'), 'external pmzrun.js hotfix mount must NOT be unmounted: ' + umounted);
 
     console.log('test-portmaster-compat ok (bash)');
   } finally {
