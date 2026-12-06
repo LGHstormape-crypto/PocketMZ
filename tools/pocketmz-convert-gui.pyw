@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """PocketMZ 转换器 图形界面：调用 pocketmz-convert.py。"""
 
 import glob

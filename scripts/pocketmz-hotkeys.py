@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """PocketMZ hotkeys: the handheld's unified "hold F2" combos for RPG Maker games.
 
 Reads the built-in pad (evdev, not grabbed: gptokeyb and the system's input_sense keep

@@ -1,7 +1,7 @@
 /*:
  * @target MZ MV
  * @plugindesc PocketMZ: BGM and BGS decoded a few seconds ahead instead of decoded in full.
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * RPG Maker MV / MZ decode every BGM / BGS file completely into PCM before playing it

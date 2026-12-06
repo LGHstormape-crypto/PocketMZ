@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # PocketMZ maintenance commands (used by the settings screen, pocketmz-settings.py).
 # Usage: pocketmz-maint.sh info                  version, games, sizes (key=value lines)
 #        pocketmz-maint.sh export-saves [dir]    copy every game's saves to dir

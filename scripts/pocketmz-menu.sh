@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # PocketMZ game menu: list the games, start the chosen one, come back to the menu when it ends.
 # Started by roms/ports/PocketMZ.sh. Leaving the menu (B -> Exit, or Select+Start) returns to ES.
 PMZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"   # program files

@@ -13,7 +13,7 @@ PocketMZ 是独立的非官方项目，与 KADOKAWA / Gotcha Gotcha Games 无关
 ## 声明
 
 - **本项目的代码 100% 由 AI 编写**（包括 Anthropic 的 Claude / Claude Code 以及 Google 的 Antigravity）。人类维护者负责提出需求、在真机上试玩和测试、做出取舍决定，但没有手写代码。代码虽经过实机测试，仍可能有 AI 生成代码常见的问题，欢迎通过 Issue 反馈。
-- **按现状提供，不做任何担保**（见 MIT 许可证）。使用风险自负：可能出现游戏卡死、掌机重启或存档损坏等情况，请自行备份重要存档（PocketMZ 每次启动游戏前会自动在内存卡滚动保留最近 5 份备份，可在游戏内菜单恢复）。
+- **按现状提供，不做任何担保**（见 GPL-3.0 许可证）。使用风险自负：可能出现游戏卡死、掌机重启或存档损坏等情况，请自行备份重要存档（PocketMZ 每次启动游戏前会自动在内存卡滚动保留最近 5 份备份，可在游戏内菜单恢复）。
 - **不包含任何游戏**。请只运行你合法拥有的游戏，本项目不支持也不协助任何盗版行为。
 - 与 KADOKAWA / Gotcha Gotcha Games（RPG Maker）、ROCKNIX、PortMaster 及 NW.js 项目均无关联，也未获得其认可。
 - 补丁针对 RK3566 / 1 GB 内存掌机调优，在其他架构或设备上的表现不做保证。
@@ -204,7 +204,8 @@ python pocketmz-convert.py "D:\Games\MyGame" -o "D:\Converted" --send --host roc
 | `BUILD.md` | 从零构建与重新打包说明 |
 | `PORTING.md` | 新机型/新固件社区移植指南、分层排查表与 4 步冒烟流程 |
 | `scripts/README.md` | 简明运行手册 |
-| `LICENSE` | MIT 许可证 |
+| `LICENSE` | GNU GPL v3.0 许可证 |
+| `THIRD_PARTY_LICENSES.md` | 第三方组件与分发镜像许可证汇总 |
 
 ## 新机型移植与问题反馈
 
@@ -214,9 +215,11 @@ python pocketmz-convert.py "D:\Games\MyGame" -o "D:\Converted" --send --host roc
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+GNU GPL v3.0（`GPL-3.0-only`），见 [LICENSE](LICENSE)。
 
-第三方组件：NW.js（MIT）；Debian 软件包（各自许可证）；FFmpeg 7.1（LGPL/GPL 见打包内 `THIRD-PARTY.txt`）；Noto CJK（SIL Open Font License）。本仓库不包含二进制分发镜像。
+> **生效边界**：本协议自本次切换提交及后续 Release 起生效；此前已发布的历史版本仍沿用各自发布时的原许可证。
+
+第三方组件详见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)（含 NW.js、Debian 软件包、FFmpeg 7.1、Mesa、Noto CJK 及 PySDL2 等；分发镜像内亦附带 `THIRD-PARTY.txt` 与 `/usr/share/pocketmz/third-party/`）。本仓库不包含二进制分发镜像。
 
 ---
 
@@ -227,7 +230,7 @@ PocketMZ runs **RPG Maker MV and MZ** games on ROCKNIX / PortMaster handhelds (a
 - **Default β runtime** (Node 24 + custom N-API `pmzrt` addon): faster startup, ~150–280 MB lower peak RAM, works on both **panfrost** and **libmali** GPU drivers. In default `auto` mode, games that fail β compatibility fall back automatically to **NW.js** (`panfrost` required for NW.js).
 - **Universal handheld controls**: no device-specific hardware buttons required — press **`Select + X`** for the in-game PocketMZ menu, **`Select + Start`** to quit.
 
-**Disclaimer:** 100% AI-written code (Claude / Claude Code and Google Antigravity) guided and hardware-tested by the maintainer. Provided as-is under the MIT license without warranty; no games are included.
+**Disclaimer:** 100% AI-written code (Claude / Claude Code and Google Antigravity) guided and hardware-tested by the maintainer. Provided as-is under the GNU GPL v3.0 license without warranty; no games are included.
 
 ### Which Edition Should I Download? (Core, GPU Driver & SoC Guide)
 
@@ -284,4 +287,4 @@ Use the PC converter before copying games to `roms/rpgmaker/` if a game is **pac
 
 To test or port PocketMZ on a new aarch64 handheld or firmware, see [PORTING.md](PORTING.md) and run the read-only probe [scripts/pocketmz-sysinfo.sh](scripts/pocketmz-sysinfo.sh) before opening a Porting Report issue with your `PocketMZ/logs/`.
 
-**License:** MIT (`LICENSE`). No binaries are committed to this repository.
+**License:** GNU GPL v3.0 (`GPL-3.0-only`, see [`LICENSE`](LICENSE); applies from this commit and subsequent releases — prior releases retain their original release license). See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for third-party components. No binaries are committed to this repository.

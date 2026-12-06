@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Run PocketMZ local/CI verification checks.
 # Usage: scripts/pocketmz-ci.sh [--headless] [--mz <dir>] [--mv <dir>]
 set -euo pipefail

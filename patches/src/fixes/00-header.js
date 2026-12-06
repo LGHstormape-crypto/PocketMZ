@@ -1,7 +1,7 @@
 /*:
  * @target MZ
  * @plugindesc PocketMZ: speed fixes for specific third-party plugins (load last).
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * Each fix only applies when its plugin is present and its parameters are plain values;

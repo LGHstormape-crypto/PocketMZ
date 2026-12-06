@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // PocketMZ_BenchScenes.js - Drop-in RPG Maker MV/MZ synthetic stress-stage plugin.
 // Inert unless PMZ_BENCH_STAGE is set (lighting | text | apng | mode7 | all).
 /*:

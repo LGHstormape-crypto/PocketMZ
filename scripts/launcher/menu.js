@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // PocketMZ game menu: reads library/library.json, writes library/choice.json, then quits.
 (() => {
 "use strict";

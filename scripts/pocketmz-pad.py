@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """PocketMZ: build a standalone SDL GameControllerDB from EmulationStation's es_input.cfg.
 
 Why: avoids relying on PortMaster's control.txt/mapper.txt (which can break if permissions or

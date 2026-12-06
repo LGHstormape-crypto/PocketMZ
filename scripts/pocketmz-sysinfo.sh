@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Read-only environment probe for PocketMZ community porting & bug reports.
 # Usage: sh pocketmz-sysinfo.sh [output_file]
 # Strictly read-only: never writes system files or touches i2c-0.

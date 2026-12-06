@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Headless software-GL (llvmpipe) regression gate for PocketMZ β runtime on PocketMZ Bench MZ/MV.
 # Usage:
 #   tests/run-headless-bench.sh [--mz <dir>] [--mv <dir>]

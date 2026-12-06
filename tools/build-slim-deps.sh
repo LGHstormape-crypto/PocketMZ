@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Cross-compile minimal aarch64 Debian-trixie-ABI dependencies inside a debian:trixie (amd64) container:
 #   1) Decode-only FFmpeg 7.1 (0 external codec deps) -> /work/out/ffmpeg (install to /opt/beta/ffmpeg)
 #   2) LLVM-free panfrost-only Mesa 25.0.7            -> /work/out/mesa   (install to /storage/pocketmz/mesa-panfrost)

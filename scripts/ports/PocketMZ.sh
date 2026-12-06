@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # PocketMZ - RPG Maker MV/MZ runner for PortMaster / ROCKNIX / Anbernic Stock OS (β runtime default).
 # In-game menu: Select + X   |   Quit game: Select + Start
 # Install: place PocketMZ.sh and the PocketMZ folder (pocketmz.tar, VERSION) into roms/ports/.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Shared environment detection for ROCKNIX & PortMaster / Anbernic Stock OS.
 # Exports: POCKETMZ_DATA, POCKETMZ_ROMS, POCKETMZ_SAVE_BASE, POCKETMZ_PKG, POCKETMZ_LOGDIR, ESUDO
 

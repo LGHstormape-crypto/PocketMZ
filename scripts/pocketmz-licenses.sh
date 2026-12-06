@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Collect the third-party license notices of the runtime rootfs into /usr/share/pocketmz/third-party/
 # (kept in the image; the full /usr/share/doc is not). Run by pocketmz-pack.sh before packing.
 # Usage: pocketmz-licenses.sh [rootfs dir]          default /storage/pocketmz/rootfs
@@ -27,7 +27,7 @@ cat > "$D/README.txt" <<EOF
 PocketMZ runtime image - third-party software
 =============================================
 
-This image contains unmodified third-party software. PocketMZ's own scripts and patches are MIT
+This image contains unmodified third-party software. PocketMZ's own scripts and patches are GPL-3.0
 licensed (see LICENSE in the PocketMZ bundle / repository); they are not part of this list.
 
 1. Debian GNU/Linux 13 (trixie) arm64 packages ($(wc -l < "$D/packages.tsv") packages)

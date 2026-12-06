@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """PocketMZ: build the game list for the menu (runs on the handheld, system python3).
 
 Usage: pocketmz-library.py [out dir]      default /storage/pocketmz/launcher/library

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # PocketMZ native game menu (SDL2 via the vendored PySDL2).
 #
 # Replaces the HTML menu (launcher/menu.js + menu.css): a browser needs 15-20 s to start, this
@@ -1660,7 +1660,7 @@ class Menu:
             T["uninst2"], lambda: self.run_maint(T["working"], ("uninstall",), finish), warn=True))
 
     def show_about(self):
-        self.message_modal("PocketMZ\n%s\nMIT License\nRPG Maker MV/MZ runner for handhelds\n%s"
+        self.message_modal("PocketMZ\n%s\nGPL-3.0 License\nRPG Maker MV/MZ runner for handhelds\n%s"
                            % (T["ver_line"].format(read_version()), PROJECT_URL))
 
     def apply_language(self):

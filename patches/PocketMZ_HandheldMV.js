@@ -1,7 +1,7 @@
 /*:
  * @target MV
  * @plugindesc PocketMZ handheld (RPG Maker MV): gamepad via gptokeyb, light audio, 30/60 fps option, off-screen sprites (load last).
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * MV counterpart of PocketMZ_Handheld.js (that one is MZ only). Written against the MV 1.6 core

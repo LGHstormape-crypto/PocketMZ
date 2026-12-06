@@ -1,7 +1,7 @@
 /*:
  * @target MZ
  * @plugindesc PocketMZ in-game menu (Select + X): frame rate, speed, FPS, volume, render scale, smooth scaling, runtime switch, key mapping, save backups.
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * Runs on RPG Maker MZ and MV (checks Utils.RPGMAKER_NAME itself). Loaded after all other plugins.

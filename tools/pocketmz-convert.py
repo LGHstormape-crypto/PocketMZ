@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 """PocketMZ PC converter (Windows).
 
 Prepares downloaded RPG Maker MV/MZ game archives for the PocketMZ handheld

@@ -1,7 +1,7 @@
 /*:
  * @target MZ
  * @plugindesc PocketMZ handheld fixes for RPG Maker MZ (load last).
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * Loaded after all other plugins. Does not modify other plugin files.

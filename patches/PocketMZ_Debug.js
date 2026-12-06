@@ -1,7 +1,7 @@
 /*:
  * @target MZ
  * @plugindesc PocketMZ dev probe (remove for release).
- * @author PocketMZ (MIT)
+ * @author PocketMZ (GPL-3.0-only)
  *
  * @help
  * - Every 10 s writes <game>/debug.json (scene, layout, FPS, JS heap, GL renderer).
