@@ -28,6 +28,7 @@ done
 [ -f pocketmz-probe.py ] && LIST="$LIST pocketmz-probe.py"
 [ -f pocketmz-cache-trim.py ] && LIST="$LIST pocketmz-cache-trim.py"
 [ -f pocketmz-sysinfo.sh ] && LIST="$LIST pocketmz-sysinfo.sh"
+[ -f THIRD_PARTY_LICENSES.md ] && LIST="$LIST THIRD_PARTY_LICENSES.md"
 tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py $LIST
 cp "$RZ/VERSION" "$PORTS/PocketMZ/VERSION"
 cp "$RZ/ports/PocketMZ.sh" "$PORTS/PocketMZ.sh"
