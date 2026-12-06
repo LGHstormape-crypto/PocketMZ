@@ -1059,7 +1059,7 @@
             const len = src.length;
             const st = evCacheState.get(this);
             if (st && st.src === src && st.len === len) {
-                return st.cache;
+                return st.cache.slice();
             }
             const out = [];
             for (let i = 0; i < len; i++) {
@@ -1067,7 +1067,7 @@
                 if (ev) out.push(ev);
             }
             evCacheState.set(this, { cache: out, src, len });
-            return out;
+            return out.slice();
         };
         wrappedEvents._pmzCached = true;
         GM.events = wrappedEvents;

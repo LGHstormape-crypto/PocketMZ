@@ -354,11 +354,14 @@ function testMapEventsCache() {
   const m = new Game_Map();
   const a1 = m.events();
   const a2 = m.events();
-  assert.strictEqual(a1, a2);
+  assert.notStrictEqual(a1, a2);
   assert.strictEqual(a1.length, 2);
+  assert.strictEqual(a2.length, 2);
   assert.strictEqual(a1[0].id, 1);
   assert.strictEqual(a1[1].id, 2);
   assert.strictEqual(filterCalls, 0);
+  a1.push({ id: 99 });
+  assert.strictEqual(m.events().length, 2);
 
   m._events.push({ id: 3 });
   const a3 = m.events();
