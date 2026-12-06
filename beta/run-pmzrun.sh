@@ -106,21 +106,31 @@ cleanup_beta_mounts() {
   [ -n "${POCKETMZ_ROOT:-}" ] || return 0
   if [ -n "${PMZ_PMZRUN:-}" ] && [ "$PMZ_PMZRUN" != builtin ]; then
     for _ov in pmzrun.js overlay.js pmzrt/memguard.js; do
-      awk -v m="$POCKETMZ_ROOT/opt/beta/$_ov" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && umount "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null || true
+      awk -v m="$POCKETMZ_ROOT/opt/beta/$_ov" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null || umount -l "$POCKETMZ_ROOT/opt/beta/$_ov" 2>/dev/null || true; }
     done
   fi
-  awk -v m="$POCKETMZ_ROOT/tmp/pmz-patches" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && umount "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null || true
+  awk -v m="$POCKETMZ_ROOT/tmp/pmz-patches" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null || umount -l "$POCKETMZ_ROOT/tmp/pmz-patches" 2>/dev/null || true; }
   if [ -d "$POCKETMZ_ROOT/tmp/pmz-hostgl" ]; then
     for _m in $(awk -v p="$POCKETMZ_ROOT/tmp/pmz-hostgl/" 'index($2, p) == 1 { print $2 }' /proc/mounts 2>/dev/null | sort -r); do
-      umount "$_m" 2>/dev/null || true
+      umount "$_m" 2>/dev/null || umount -l "$_m" 2>/dev/null || true
     done
-    awk -v m="$POCKETMZ_ROOT/tmp/pmz-hostgl" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && umount "$POCKETMZ_ROOT/tmp/pmz-hostgl" 2>/dev/null || true
+    awk -v m="$POCKETMZ_ROOT/tmp/pmz-hostgl" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/tmp/pmz-hostgl" 2>/dev/null || umount -l "$POCKETMZ_ROOT/tmp/pmz-hostgl" 2>/dev/null || true; }
   fi
-  awk -v m="$POCKETMZ_ROOT/opt/beta/shots" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && umount "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || true
+  awk -v m="$POCKETMZ_ROOT/opt/beta/shots" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts 2>/dev/null && { umount "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || umount -l "$POCKETMZ_ROOT/opt/beta/shots" 2>/dev/null || true; }
   [ -x "$RZ/pocketmz-chroot.sh" ] && "$RZ/pocketmz-chroot.sh" umount 2>/dev/null || true
 }
 PMZ_NO_UNSHARE_MOUNTS=0
+_PMZ_BETA_CLEANED=0
 cleanup_beta() {
+  [ "$_PMZ_BETA_CLEANED" = 0 ] || return 0
+  _PMZ_BETA_CLEANED=1
+  if [ -n "$BETA_PID" ] && kill -0 "$BETA_PID" 2>/dev/null; then
+    kill "$BETA_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -0 "$BETA_PID" 2>/dev/null && kill -9 "$BETA_PID" 2>/dev/null || true
+    wait "$BETA_PID" 2>/dev/null || true
+    BETA_PID=""
+  fi
   if [ -n "$WD_PID" ]; then
     kill "$WD_PID" 2>/dev/null || true
     wait "$WD_PID" 2>/dev/null || true

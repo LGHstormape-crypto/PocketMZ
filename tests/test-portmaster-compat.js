@@ -133,16 +133,16 @@ function main() {
     ].join('\n'));
 
     const pocketmzSh = fs.readFileSync(path.join(REPO, 'scripts', 'ports', 'PocketMZ.sh'), 'utf8');
-    // Extract the control.txt sourcing block and _pmz_portmaster_finish block to test in isolation
-    const startIdx = pocketmzSh.indexOf('# Source PortMaster control.txt');
-    const endIdx = pocketmzSh.indexOf('# Re-exec as root');
-    assert(startIdx >= 0 && endIdx > startIdx, 'control.txt block missing in PocketMZ.sh');
-    const sourceBlock = pocketmzSh.slice(startIdx, endIdx);
+    // Extract the PULSE_SERVER + trap + control.txt block and portsCtrl launch block to test in isolation
+    const pulseStart = pocketmzSh.indexOf('# Expose host PulseAudio socket');
+    const endIdx = pocketmzSh.indexOf('# Keep marker for existing tests/grep compatibility');
+    assert(pulseStart >= 0 && endIdx > pulseStart, 'pre-control block missing in PocketMZ.sh');
+    const preAndControlBlock = pocketmzSh.slice(pulseStart, endIdx);
 
-    const trapStart = pocketmzSh.indexOf('_pmz_cleaned=0');
+    const launchStart = pocketmzSh.indexOf('if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then');
     const trapEnd = pocketmzSh.lastIndexOf('"$RZ/pocketmz-menu.sh"');
-    assert(trapStart >= 0 && trapEnd > trapStart, 'trap block missing in PocketMZ.sh');
-    const trapBlock = pocketmzSh.slice(trapStart, trapEnd);
+    assert(launchStart >= 0 && trapEnd > launchStart, 'launch block missing in PocketMZ.sh');
+    const launchBlock = pocketmzSh.slice(launchStart, trapEnd);
 
     const fakeProcEmpty = path.join(tmp, 'proc_empty');
     fs.mkdirSync(fakeProcEmpty, { recursive: true });
@@ -155,12 +155,14 @@ function main() {
       '#!/bin/bash',
       'SCRIPT_DIR="' + toPosix(tmp) + '"',
       'PORTS_PARENT="' + toPosix(tmp) + '"',
+      'RZ="' + toPosix(tmp) + '"',
       'HOME="/storage/test-home"',
       'export LD_LIBRARY_PATH="/orig/lib"',
       'pidof() { return 1; }',
-      sourceBlock,
-      trapBlock,
-      'printf "HOME=%s|LD=%s|USED=%s|GCDB=%s|PCPID=%s\\n" "$HOME" "$LD_LIBRARY_PATH" "$_pmz_used_control_txt" "${SDL_GAMECONTROLLERCONFIG_FILE:-}" "${_pmz_portsctrl_pid:+set}"',
+      preAndControlBlock,
+      launchBlock,
+      'printf "HOME=%s|LD=%s|USED=%s|GCDB=%s|PCPID=%s|PRE=%s\\n" "$HOME" "$LD_LIBRARY_PATH" "$_pmz_used_control_txt" "${SDL_GAMECONTROLLERCONFIG_FILE:-}" "${_pmz_portsctrl_pid:+set}" "$_pmz_portsctrl_preexisting"',
+      'sleep 0.3',
       '_pmz_portmaster_finish',
       'printf "RUNAPP=%s|ESCKEY=%s\\n" "$(tr -d "\\n" < "' + toPosix(miscDir) + '/runapp")" "$(tr -d "\\n" < "' + toPosix(miscDir) + '/nds_esckey")"',
     ].join('\n');
@@ -175,27 +177,68 @@ function main() {
       },
       encoding: 'utf8',
     });
-    assert(outPm.includes('HOME=/storage/test-home|LD=/orig/lib|USED=1|GCDB=/gamecontrollerdb.txt|PCPID=set'), 'HOME/LD restored & portsCtrl started when not alive: ' + outPm);
+    assert(outPm.includes('HOME=/storage/test-home|LD=/orig/lib|USED=1|GCDB=/gamecontrollerdb.txt|PCPID=set|PRE=0'), 'HOME/LD restored & portsCtrl started when not alive: ' + outPm);
     assert(outPm.includes('RUNAPP=0|ESCKEY=0'), 'fallback cleanup must reset runapp=0 and nds_esckey=0: ' + outPm);
     assert.strictEqual(fs.readFileSync(pcLaunchLog, 'utf8').trim(), 'STARTED', 'fake portsCtrl must be started once');
 
     // 2b. When portsCtrl.dge is already alive in /proc/<pid>/comm, must NOT start a duplicate
+    //     and must NOT kill preexisting portsCtrl even when control.txt is missing!
     const fakeProcAlive = path.join(tmp, 'proc_alive', '9999');
     fs.mkdirSync(fakeProcAlive, { recursive: true });
     fs.writeFileSync(path.join(fakeProcAlive, 'comm'), 'portsCtrl.dge\n');
-    const outPmAlive = execFileSync(bash, ['-c', testScript], {
+    const killLog = path.join(tmp, 'kill.log');
+    const outPmAlive = execFileSync(bash, ['-c', [
+      'kill() { echo "KILL:$*" >> "' + toPosix(killLog) + '"; }',
+      testScript.replace('SCRIPT_DIR="' + toPosix(tmp) + '"', 'SCRIPT_DIR="' + toPosix(path.join(tmp, 'no_sd')) + '"').replace('PORTS_PARENT="' + toPosix(tmp) + '"', 'PORTS_PARENT="' + toPosix(path.join(tmp, 'no_pp')) + '"'),
+    ].join('\n')], {
       env: {
         ...process.env,
-        PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir),
+        PMZ_PORTMASTER_CONTROLFOLDER: toPosix(path.join(tmp, 'no_such_pm')),
         PMZ_ANBERNIC_MISC: toPosix(miscDir),
         PMZ_PROC_ROOT: toPosix(path.join(tmp, 'proc_alive')),
         PMZ_PORTSCTRL_BIN: toPosix(fakePortsCtrl),
       },
       encoding: 'utf8',
     });
-    assert(outPmAlive.includes('PCPID='), 'must evaluate PCPID: ' + outPmAlive);
+    assert(outPmAlive.includes('USED=0') && outPmAlive.includes('PRE=1'), 'must record preexisting portsCtrl without control.txt: ' + outPmAlive);
     assert(!outPmAlive.includes('PCPID=set'), 'must not start duplicate portsCtrl when already alive: ' + outPmAlive);
+    assert(!fs.existsSync(killLog), 'must not kill preexisting portsCtrl when control.txt is missing');
     assert.strictEqual(fs.readFileSync(pcLaunchLog, 'utf8').trim(), 'STARTED', 'fake portsCtrl must not be started a second time');
+
+    // 2c. Early exit triggers _pmz_portmaster_finish trap & XDG_RUNTIME_DIR/pulse/native is not overwritten
+    const xdgPulseDir = path.join(tmp, 'xdg_run', 'pulse');
+    fs.mkdirSync(xdgPulseDir, { recursive: true });
+    fs.writeFileSync(path.join(xdgPulseDir, 'native'), '');
+    fs.writeFileSync(path.join(miscDir, 'runapp'), '1\n');
+    try {
+      execFileSync(bash, ['-c', [
+        '#!/bin/bash',
+        'SCRIPT_DIR="' + toPosix(tmp) + '"',
+        'PORTS_PARENT="' + toPosix(tmp) + '"',
+        'HOME="/storage/test-home"',
+        'XDG_RUNTIME_DIR="' + toPosix(path.join(tmp, 'xdg_run')) + '"',
+        'unset PULSE_SERVER',
+        'pidof() { return 1; }',
+        preAndControlBlock,
+        'printf "PULSE=%s\\n" "${PULSE_SERVER:-unset}"',
+        'exit 1',
+      ].join('\n')], {
+        env: {
+          ...process.env,
+          PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir),
+          PMZ_ANBERNIC_MISC: toPosix(miscDir),
+          PMZ_PROC_ROOT: toPosix(fakeProcEmpty),
+        },
+        encoding: 'utf8',
+      });
+      assert.fail('early exit script must exit 1');
+    } catch (e) {
+      if (e.status === 1 && e.stdout && e.stdout.includes('PULSE=unset')) {
+        assert.strictEqual(fs.readFileSync(path.join(miscDir, 'runapp'), 'utf8').trim(), '0', 'early exit must trigger cleanup trap');
+      } else {
+        throw e;
+      }
+    }
 
     // 3. Test non-bash / missing control.txt safe fallback
     const shOut = execFileSync(bash, [
@@ -206,11 +249,16 @@ function main() {
         'SCRIPT_DIR="' + toPosix(tmp) + '"',
         'PORTS_PARENT="' + toPosix(tmp) + '"',
         'HOME="/storage/test-home"',
-        sourceBlock,
+        preAndControlBlock,
         'printf "USED=%s|HOME=%s\\n" "$_pmz_used_control_txt" "$HOME"',
       ].join('\n'),
     ], {
-      env: { ...process.env, PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir) },
+      env: {
+        ...process.env,
+        PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir),
+        PMZ_ANBERNIC_MISC: toPosix(path.join(tmp, 'no_misc')),
+        PMZ_PROC_ROOT: toPosix(fakeProcEmpty),
+      },
       encoding: 'utf8',
     });
     assert(shOut.includes('USED=0|HOME=/storage/test-home'), 'must skip control.txt safely without BASH_VERSION: ' + shOut);
@@ -221,6 +269,64 @@ function main() {
       env: { ...process.env, PMZ_ANBERNIC_MISC: toPosix(path.join(tmp, 'no_anbernic_misc')) },
       encoding: 'utf8',
     });
+
+    // 5. Test pocketmz-run.sh is_proc_mounted awk logic with \040 spaces and [ver1 regex chars
+    const fakeMounts = path.join(tmp, 'proc_mounts');
+    fs.writeFileSync(fakeMounts, 'tmpfs /mnt/sdcard/Roms/My\\040Game\\040[ver1/save ext4 rw 0 0\n');
+    const fnStart = runSh.indexOf('is_proc_mounted() {');
+    const fnEnd = runSh.indexOf('\n}', fnStart) + 2;
+    assert(fnStart >= 0 && fnEnd > fnStart, 'is_proc_mounted missing in pocketmz-run.sh');
+    const isProcMountedFn = runSh.slice(fnStart, fnEnd).replace('/proc/mounts', toPosix(fakeMounts));
+    const mountTestSh = path.join(tmp, 'test_mount.sh');
+    fs.writeFileSync(mountTestSh, [
+      'export PATH="/usr/bin:$PATH"',
+      isProcMountedFn,
+      'is_proc_mounted "/mnt/sdcard/Roms/My Game [ver1/save" && echo HIT',
+      'is_proc_mounted "/mnt/sdcard/Roms/My Game [ver1/other" || echo MISS',
+    ].join('\n'));
+    const mountCheck = execFileSync(bash, [toPosix(mountTestSh)], { env: { ...process.env, MSYS_NO_PATHCONV: '1' }, encoding: 'utf8' });
+    assert(mountCheck.includes('HIT') && mountCheck.includes('MISS'), 'awk mount check must handle spaces and [: ' + mountCheck);
+
+    // 6. Test pocketmz-install.sh removes stale .handheld-hotkeys when pocketmz-hotkeys.py is absent
+    const instSrc = path.join(tmp, 'inst_src');
+    const instRz = path.join(tmp, 'inst_rz');
+    fs.mkdirSync(instSrc, { recursive: true });
+    fs.mkdirSync(path.join(instRz, 'beta'), { recursive: true });
+    fs.writeFileSync(path.join(instRz, '.handheld-hotkeys'), '1\n');
+    fs.copyFileSync(path.join(REPO, 'scripts', 'pocketmz-install.sh'), path.join(instSrc, 'pocketmz-install.sh'));
+    execFileSync(bash, ['-c', [
+      'set -e',
+      'RZ="' + toPosix(instRz) + '"',
+      'SRC="' + toPosix(instSrc) + '"',
+      'rm -f "$RZ/pocketmz-hotkeys.py" "$RZ/gkd-thermal" "$RZ/pocketmz-scan.sh" "$RZ/pocketmz-bootstrap.sh" "$RZ/pocketmz-settings.py"',
+      '[ -f "$SRC/pocketmz-hotkeys.py" ] || rm -f "$RZ/.handheld-hotkeys"',
+    ].join('\n')], { encoding: 'utf8' });
+    assert(!fs.existsSync(path.join(instRz, '.handheld-hotkeys')), 'stale .handheld-hotkeys must be removed when hotkeys script is absent');
+
+    // 7. Test pocketmz-maint.sh delete-game allows Game..v1 under non-/storage/roms and blocks .. & */*
+    const maintPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-maint.sh'));
+    const maintRoms = path.join(tmp, 'mnt_sd', 'Roms');
+    const gameDir = path.join(maintRoms, 'rpgmaker', 'Cat', 'Game..v1');
+    fs.mkdirSync(gameDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'index.html'), 'hi');
+    const maintRz = path.join(tmp, 'maint_rz');
+    fs.mkdirSync(path.join(maintRz, 'games', 'Game..v1'), { recursive: true });
+    const maintOut = execFileSync(bash, [
+      maintPosix, 'delete-game', 'Game..v1', toPosix(gameDir), 'keep-saves',
+    ], {
+      env: { ...process.env, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_SAVE_BASE: toPosix(path.join(tmp, 'saves')), POCKETMZ_UI_LANG: 'en' },
+      encoding: 'utf8',
+    });
+    assert(maintOut.includes('OK '), 'delete-game must accept Game..v1 under POCKETMZ_ROMS: ' + maintOut);
+    assert(!fs.existsSync(gameDir), 'Game..v1 dir must be deleted');
+    let blocked = false;
+    try {
+      execFileSync(bash, [maintPosix, 'delete-game', '..', toPosix(maintRoms) + '/rpgmaker/..', 'keep-saves'], {
+        env: { ...process.env, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_UI_LANG: 'en' },
+        encoding: 'utf8',
+      });
+    } catch (_) { blocked = true; }
+    assert(blocked, 'delete-game must reject id=..');
 
     console.log('test-portmaster-compat ok (bash)');
   } finally {

@@ -29,6 +29,6 @@ echo "saves kept in $SAVE_BASE"
 # Clean legacy per-game Ports entries if any existed from older installs
 for pf in /storage/roms/ports/*.sh; do grep -q "^# pocketmz:" "$pf" 2>/dev/null && rm -f "$pf"; done
 "$RZ/pocketmz-chroot.sh" umount all 2>/dev/null
-grep -q " $RZ/" /proc/mounts && { echo "still mounted under $RZ - reboot and run again" >&2; exit 1; }
+awk -v p="$RZ/" '{ f=$2; gsub(/\\040/, " ", f) } index(f, p) == 1 { found=1; exit } END { exit !found }' /proc/mounts && { echo "still mounted under $RZ - reboot and run again" >&2; exit 1; }
 rm -rf "$RZ"
 echo "removed $RZ"

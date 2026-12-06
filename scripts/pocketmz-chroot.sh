@@ -13,6 +13,8 @@
 # anon +60 MB per minute in battles); few arenas + a fixed mmap threshold return big blocks.
 PMZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"   # program files: rootfs.sqfs
 RZ="${POCKETMZ_DATA:-/storage/pocketmz}"                 # data: mount points, home/, rootfs/ (maintenance)
+while [ "${RZ#*//}" != "$RZ" ]; do RZ="${RZ%%//*}/${RZ#*//}"; done
+[ "$RZ" != "/" ] && RZ="${RZ%/}"
 # dev hook: file $RZ/dev-root = "dir" (use the directory) or the path of a test image
 [ -f "$RZ/dev-root" ] && { read -r DEVROOT < "$RZ/dev-root"; [ "$DEVROOT" = dir ] && POCKETMZ_USE_DIR=1; }
 if [ -n "$DEVROOT" ] && [ "$DEVROOT" != dir ]; then ROOT="$RZ/root-test"; IMAGE="$DEVROOT"
@@ -74,8 +76,12 @@ do_mount() {
 }
 
 do_umount() {
-  for r in "$RZ/root-sqfs" "$RZ/root-test" "$RZ/rootfs" "$RZ/beta/rt" "$RZ/beta/root24" "$RZ/beta/root"; do
-    for d in game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
+  for r in ${POCKETMZ_ROOT:+"$POCKETMZ_ROOT"} "$RZ/root-sqfs" "$RZ/root-test" "$RZ/rootfs" "$RZ/beta/rt" "$RZ/beta/root24" "$RZ/beta/root"; do
+    [ -n "$r" ] || continue
+    for _hm in $(awk -v p="$r/tmp/pmz-hostgl/" 'BEGIN { gsub(/ /, "\\040", p) } index($2, p) == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts 2>/dev/null | sort -r); do
+      umount -l "$_hm" 2>/dev/null || true
+    done
+    for d in opt/beta/pmzrun.js opt/beta/overlay.js opt/beta/pmzrt/memguard.js opt/beta/shots game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
       is_mounted "$r/$d" && umount -l "$r/$d"
     done
   done

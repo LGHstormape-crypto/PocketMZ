@@ -44,6 +44,7 @@ elif [ -f "$RZ/beta-runtime.sqfs" ]; then
 fi
 rm -f "$RZ/dev"                      # release mode: no debug REPL plugin in the games
 rm -f "$RZ/pocketmz-hotkeys.py" "$RZ/gkd-thermal" "$RZ/pocketmz-scan.sh" "$RZ/pocketmz-bootstrap.sh" "$RZ/pocketmz-settings.py"
+[ -f "$(dirname "$0")/pocketmz-hotkeys.py" ] || rm -f "$RZ/.handheld-hotkeys"
 ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
 mkdir -p "$ROMS_BASE/rpgmaker" 2>/dev/null || true
 echo "installed in $RZ (roms=$ROMS_BASE). Put MV/MZ game folders in $ROMS_BASE/rpgmaker and start PocketMZ from Ports."

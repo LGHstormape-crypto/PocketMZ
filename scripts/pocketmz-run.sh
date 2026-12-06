@@ -168,6 +168,8 @@ cleanup() {
     wait "$HK_PID" 2>/dev/null || true
     HK_PID=""
   fi
+  $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
+  "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
   rm -f /tmp/.process-kill-data 2>/dev/null || true
   command -v probe_stop >/dev/null 2>&1 && probe_stop
@@ -233,6 +235,10 @@ ensure_thin_copy() {
   fi
 }
 
+is_proc_mounted() {
+  awk -v m="$1" '{ f=$2; gsub(/\\040/, " ", f) } f == m { found=1; exit } END { exit !found }' /proc/mounts 2>/dev/null
+}
+
 # Saves & backups live on the game card (/storage/roms/savestates/rpgmz/<id>/) so OS reflashes never lose them.
 # Migrate any legacy saves from the thin copy safely, then bind-mount into chroot via POCKETMZ_SAVE_DIR / POCKETMZ_BACKUP_DIR.
 if [ -z "$MENU" ]; then
@@ -241,7 +247,7 @@ if [ -z "$MENU" ]; then
   BKDIR="$SAVE_ROOT/save-backups"
   mkdir -p "$SAVEDIR" "$BKDIR"
   OLD_SAVE="$POCKETMZ_GAME/${WEB}save"
-  if [ -d "$OLD_SAVE" ] && ! grep -q " $OLD_SAVE " /proc/mounts 2>/dev/null && [ -n "$(ls -A "$OLD_SAVE" 2>/dev/null)" ]; then
+  if [ -d "$OLD_SAVE" ] && ! is_proc_mounted "$OLD_SAVE" && [ -n "$(ls -A "$OLD_SAVE" 2>/dev/null)" ]; then
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
       [ -e "$_sf" ] || continue
       _bn=$(basename "$_sf")
@@ -251,7 +257,7 @@ if [ -z "$MENU" ]; then
     echo "migrated legacy saves to $SAVEDIR"
   fi
   OLD_BK="$POCKETMZ_GAME/save-backups"
-  if [ -d "$OLD_BK" ] && ! grep -q " $OLD_BK " /proc/mounts 2>/dev/null && [ -n "$(ls -A "$OLD_BK" 2>/dev/null)" ]; then
+  if [ -d "$OLD_BK" ] && ! is_proc_mounted "$OLD_BK" && [ -n "$(ls -A "$OLD_BK" 2>/dev/null)" ]; then
     for _bf in "$OLD_BK"/*; do
       [ -e "$_bf" ] || continue
       _bn=$(basename "$_bf")
@@ -266,7 +272,7 @@ if [ -z "$MENU" ]; then
   CACHEDIR="$CACHE_BASE/$ID"
   mkdir -p "$CACHEDIR"
   OLD_CACHE="$POCKETMZ_GAME/${WEB}pmz-cache"
-  if [ -d "$OLD_CACHE" ] && ! grep -q " $OLD_CACHE " /proc/mounts 2>/dev/null && [ -n "$(ls -A "$OLD_CACHE" 2>/dev/null)" ]; then
+  if [ -d "$OLD_CACHE" ] && ! is_proc_mounted "$OLD_CACHE" && [ -n "$(ls -A "$OLD_CACHE" 2>/dev/null)" ]; then
     cp -rn "$OLD_CACHE/." "$CACHEDIR/" 2>/dev/null || true
     rm -rf "$OLD_CACHE"/* 2>/dev/null || true
     echo "migrated legacy pmz-cache to $CACHEDIR"
@@ -601,6 +607,8 @@ if [ -n "$HK_PID" ]; then
   kill "$HK_PID" 2>/dev/null || true
   wait "$HK_PID" 2>/dev/null || true
   HK_PID=""
+  $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
+  "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
 fi
 probe_stop
@@ -615,6 +623,3 @@ if [ -f "$RZ/games/.watchdog-$$" ]; then
   rm -f "$RZ/games/.watchdog-$$"
   msg "内存耗尽，掌机快卡死，已结束游戏（未存档的进度会丢失）"; sleep 4
 fi
-
-$ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null
-"$PMZ/pocketmz-chroot.sh" umount

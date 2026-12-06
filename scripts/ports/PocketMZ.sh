@@ -30,15 +30,26 @@ ls -la /roms/ports/PortMaster/libs* /usr/lib/aarch64-linux-gnu/libSDL2* 2>/dev/n
 ls -la /mnt/vendor/lib /usr/lib/libSDL2* /usr/lib/libEGL* /usr/lib/libMali* /usr/lib/libmali* 2>/dev/null | head -n 40 || true
 echo "filesystems: $(awk '{print $NF}' /proc/filesystems 2>/dev/null | tr '\n' ' ')"
 
-# Expose host PulseAudio socket before control.txt / portsCtrl.dge so pactl/setPulseaudio.sh can connect
-if [ -z "${PULSE_SERVER:-}" ] && [ -S /tmp/pulse-socket ]; then
+# Re-exec as root if needed and sudo -n is available (must precede control.txt / portsCtrl.dge probes)
+if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
+  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    echo "elevating via sudo -n"
+    export PMZ_ELEVATED=1
+    exec sudo -n -E bash "$0" "$@"
+  fi
+fi
+
+# Expose host PulseAudio socket before control.txt / portsCtrl.dge only if standard XDG socket is absent
+if [ -z "${PULSE_SERVER:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-}/pulse/native" ] && [ -S /tmp/pulse-socket ]; then
   export PULSE_SERVER="unix:/tmp/pulse-socket"
 fi
 
-# Source PortMaster control.txt if available (requires bash syntax; preserves host HOME & LD_LIBRARY_PATH)
+# Register PortMaster/portsCtrl lifecycle trap before control.txt and any early exits
 _pmz_used_control_txt=0
 _pmz_portsctrl_preexisting=0
 _pmz_portsctrl_pid=""
+_pmz_audio_pid=""
+_pmz_cleaned=0
 _pmz_anbernic_misc="${PMZ_ANBERNIC_MISC:-/sys/class/anbernic_misc}"
 _pmz_portsctrl_bin="${PMZ_PORTSCTRL_BIN:-/mnt/vendor/bin/portsCtrl.dge}"
 _pmz_portsctrl_alive() {
@@ -50,6 +61,43 @@ _pmz_portsctrl_alive() {
   command -v pidof >/dev/null 2>&1 && pidof portsCtrl.dge >/dev/null 2>&1 && return 0
   return 1
 }
+_pmz_portmaster_finish() {
+  [ "$_pmz_cleaned" = 0 ] || return 0
+  _pmz_cleaned=1
+  if [ -n "$_pmz_audio_pid" ]; then
+    pkill -TERM -P "$_pmz_audio_pid" 2>/dev/null || true
+    kill "$_pmz_audio_pid" 2>/dev/null || true
+    wait "$_pmz_audio_pid" 2>/dev/null || true
+    _pmz_audio_pid=""
+  fi
+  if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
+    pm_finish >/dev/null 2>&1 || true
+  fi
+  if [ -d "$_pmz_anbernic_misc" ]; then
+    if [ -n "$_pmz_portsctrl_pid" ]; then
+      kill "$_pmz_portsctrl_pid" 2>/dev/null || true
+      wait "$_pmz_portsctrl_pid" 2>/dev/null || true
+      _pmz_portsctrl_pid=""
+    elif [ "$_pmz_portsctrl_preexisting" = 0 ]; then
+      for _pc in "${PMZ_PROC_ROOT:-/proc}"/[0-9]*/comm; do
+        [ -r "$_pc" ] || continue
+        read -r _pc_name < "$_pc" 2>/dev/null || continue
+        if [ "$_pc_name" = "portsCtrl.dge" ]; then
+          _pc_pid="${_pc%/comm}"; _pc_pid="${_pc_pid##*/}"
+          kill "$_pc_pid" 2>/dev/null || true
+        fi
+      done
+    fi
+    [ -w "$_pmz_anbernic_misc/runapp" ] && echo 0 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
+    [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 0 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
+  fi
+}
+trap _pmz_portmaster_finish EXIT INT TERM
+
+# Record preexisting portsCtrl.dge regardless of whether control.txt is found
+_pmz_portsctrl_alive && _pmz_portsctrl_preexisting=1
+
+# Source PortMaster control.txt if available (requires bash syntax; preserves host HOME & LD_LIBRARY_PATH)
 if [ -n "${BASH_VERSION:-}" ]; then
   _pmz_cf=""
   for _cf in \
@@ -59,6 +107,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
     /mnt/ports/PortMaster \
     /userdata/roms/ports/PortMaster \
     /opt/system/Tools/PortMaster \
+    /mnt/mmc/Roms/PORTS/PortMaster \
     /mnt/mmc/Ports/PortMaster \
     /mnt/mmc/MUOS/PortMaster \
     /mnt/sdcard/ports/PortMaster \
@@ -73,7 +122,6 @@ if [ -n "${BASH_VERSION:-}" ]; then
   done
   if [ -n "$_pmz_cf" ]; then
     echo "control.txt: $_pmz_cf/control.txt"
-    _pmz_portsctrl_alive && _pmz_portsctrl_preexisting=1
     _pmz_orig_home="${HOME:-}"
     _pmz_had_ld=0; _pmz_orig_ld=""
     if [ "${LD_LIBRARY_PATH+set}" = set ]; then _pmz_had_ld=1; _pmz_orig_ld="$LD_LIBRARY_PATH"; fi
@@ -88,14 +136,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
   fi
 fi
 
-# Re-exec as root if needed and sudo -n is available (required for loop mount / chroot on Stock OS)
-if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
-  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
-    echo "elevating via sudo -n"
-    export PMZ_ELEVATED=1
-    exec sudo -n -E bash "$0" "$@"
-  fi
-fi
+# Keep marker for existing tests/grep compatibility: Re-exec as root handled above
 
 # Detect POCKETMZ_DATA, POCKETMZ_ROMS, POCKETMZ_SAVE_BASE
 if [ -f "$PKG/pocketmz-env.sh" ]; then
@@ -143,40 +184,6 @@ if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "
 fi
 
 [ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
-_pmz_cleaned=0
-_pmz_audio_pid=""
-_pmz_portmaster_finish() {
-  [ "$_pmz_cleaned" = 0 ] || return 0
-  _pmz_cleaned=1
-  if [ -n "$_pmz_audio_pid" ]; then
-    pkill -TERM -P "$_pmz_audio_pid" 2>/dev/null || true
-    kill "$_pmz_audio_pid" 2>/dev/null || true
-    wait "$_pmz_audio_pid" 2>/dev/null || true
-    _pmz_audio_pid=""
-  fi
-  if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
-    pm_finish >/dev/null 2>&1 || true
-  fi
-  if [ -d "$_pmz_anbernic_misc" ]; then
-    if [ -n "$_pmz_portsctrl_pid" ]; then
-      kill "$_pmz_portsctrl_pid" 2>/dev/null || true
-      wait "$_pmz_portsctrl_pid" 2>/dev/null || true
-      _pmz_portsctrl_pid=""
-    elif [ "$_pmz_portsctrl_preexisting" = 0 ]; then
-      for _pc in "${PMZ_PROC_ROOT:-/proc}"/[0-9]*/comm; do
-        [ -r "$_pc" ] || continue
-        read -r _pc_name < "$_pc" 2>/dev/null || continue
-        if [ "$_pc_name" = "portsCtrl.dge" ]; then
-          _pc_pid="${_pc%/comm}"; _pc_pid="${_pc_pid##*/}"
-          kill "$_pc_pid" 2>/dev/null || true
-        fi
-      done
-    fi
-    [ -w "$_pmz_anbernic_misc/runapp" ] && echo 0 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
-    [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 0 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
-  fi
-}
-trap _pmz_portmaster_finish EXIT INT TERM
 if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then
   if ! _pmz_portsctrl_alive; then
     [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 1 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true

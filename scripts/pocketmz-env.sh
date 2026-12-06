@@ -126,7 +126,7 @@ pmz_detect_data() {
   # Fallback for NW.js on Stock OS with tiny rootfs and exFAT SD card: loop-mounted ext4 image on SD card
   if [ -n "$POCKETMZ_PKG" ] && [ -d "$POCKETMZ_PKG" ]; then
     local img="$POCKETMZ_PKG/pocketmz-data.img" mnt="/tmp/pmz-data"
-    if grep -q " $mnt " /proc/mounts 2>/dev/null; then
+    if awk -v m="$mnt" '{ f=$2; gsub(/\\040/, " ", f) } f == m { found=1; exit } END { exit !found }' /proc/mounts 2>/dev/null; then
       POCKETMZ_DATA="$mnt"
       export POCKETMZ_DATA
       return 0

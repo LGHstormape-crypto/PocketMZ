@@ -212,9 +212,7 @@ unshare -m sh -c "
   chroot $W/mnt /usr/sbin/ldconfig &&
   if [ '$STANDALONE' = 1 ]; then
     chroot $W/mnt /bin/sh -c 'test -x /usr/bin/node && test -f /opt/beta/pmzrt/pmzrt.node && test -f /usr/share/X11/xkb/rules/evdev' || exit 1
-    for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/lib/aarch64-linux-gnu/libudev.so.1 /usr/share/alsa; do
-      [ -e \"\$W/mnt\$_w\" ] || echo \"WARN: standalone image missing \$_w - host fallback may be needed\"
-    done
+    chroot $W/mnt /bin/sh -c 'for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/lib/aarch64-linux-gnu/librt.so.1 /usr/lib/aarch64-linux-gnu/libudev.so.1 /usr/share/alsa; do [ -e "$_w" ] || { echo "GATE FAILED: standalone image missing $_w" >&2; exit 1; }; done' || exit 1
   fi &&
   if { chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/bin/node;
        chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /opt/beta/pmzrt/pmzrt.node;

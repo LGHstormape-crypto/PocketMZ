@@ -134,12 +134,16 @@ case "$1" in
     running && fail "$(T "有游戏正在运行，请先退出" "ゲームが実行中です。先に終了してください" "a game is running")"
     ID="$2"; GDIR="${3%/}"; SMODE="${4:-keep-saves}"
     [ -n "$ID" ] || fail "$(T "缺少游戏 ID" "ゲーム ID がありません" "missing game id")"
-    case "$ID" in */*|*..*) fail "invalid id: $ID" ;; esac
+    case "$ID" in ""|.|..|*/*) fail "invalid id: $ID" ;; esac
     case "$SMODE" in keep-saves|delete-all) ;; *) fail "invalid mode: $SMODE" ;; esac
+    ROMS_ROOT="${POCKETMZ_ROMS:-/storage/roms}"
+    ROMS_ROOT="${ROMS_ROOT%/}"
     if [ -n "$GDIR" ]; then
       case "$GDIR" in
-        *..*) fail "invalid dir: $GDIR" ;;
-        /storage/roms/rpgmaker/*|/storage/roms/easyrpg/*) ;;
+        ..|../*|*/..|*/../*) fail "invalid dir: $GDIR" ;;
+      esac
+      case "$GDIR" in
+        "$ROMS_ROOT"/rpgmaker/*|"$ROMS_ROOT"/easyrpg/*|/storage/roms/rpgmaker/*|/storage/roms/easyrpg/*) ;;
         *) fail "$(T "拒绝删除非游戏目录：$GDIR" "対象外のフォルダは削除できません：$GDIR" "refusing to delete outside rpgmaker/easyrpg: $GDIR")" ;;
       esac
     fi
@@ -156,7 +160,7 @@ case "$1" in
     if [ -n "$GDIR" ] && [ -d "$GDIR" ]; then
       rm -rf "$GDIR"
       parent=$(dirname "$GDIR")
-      case "$parent" in /storage/roms/rpgmaker/*) rmdir "$parent" 2>/dev/null || true ;; esac
+      case "$parent" in "$ROMS_ROOT"/rpgmaker/*|/storage/roms/rpgmaker/*) rmdir "$parent" 2>/dev/null || true ;; esac
     fi
     rm -rf "${RZ:?}/games/${ID:?}"
     rm -f "$RZ/launcher/library/covers/${ID}-"*.png "$RZ/launcher/library/thumbs/${ID}-"*.png 2>/dev/null || true
