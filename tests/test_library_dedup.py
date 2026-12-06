@@ -317,12 +317,29 @@ def test_fuseblk_case_variants_single_listdir():
         assert roots == [("rpgmaker", lib._canonical_root(rm))], f"expected 1 root, got {roots}"
 
 
+def test_utf8_game_id_cross_mount():
+    lib = load_lib()
+    # 1. Pure CJK / Japanese + spaces + version dots, across two mount prefixes
+    p1 = "/storage/roms/rpgmaker/アルミオシオンの医術師 ver.1.21/アルミオシオンの医術師 ver.1.21"
+    p2 = "/mnt/sdcard/rpgmaker/アルミオシオンの医術師 ver.1.21/アルミオシオンの医術師 ver.1.21"
+    assert lib.game_id(p1) == "アルミオシオンの医術師 ver.1.21", lib.game_id(p1)
+    assert lib.game_id(p1) == lib.game_id(p2)
+
+    # 2. www / Game engine subdir resolves to parent folder name
+    assert lib.game_id("/mnt/sdcard/rpgmaker/中文测试游戏/www") == "中文测试游戏"
+    assert lib.game_id("/storage/roms/rpgmaker/Test Space/Game") == "Test Space"
+
+    # 3. Illegal exFAT/Windows chars replaced with _, leading/trailing spaces & trailing dots stripped
+    assert lib.game_id('/mnt/sdcard/rpgmaker/  My:Game*Name?.  ') == "My_Game_Name_"
+
+
 def main():
     test_real_duplicate_roots_and_case_variants()
     test_simulated_exfat_and_symlink_alias()
     test_stat_failure_fallback_to_realpath()
     test_rpgmz_sync_gkd_and_port_isolation()
     test_fuseblk_case_variants_single_listdir()
+    test_utf8_game_id_cross_mount()
     print("test_library_dedup ok")
 
 

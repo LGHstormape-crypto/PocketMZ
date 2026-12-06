@@ -625,6 +625,7 @@
         }
         if (cmd === "menu") { if (open) hide(); else show(); return; }
         if (cmd === "quit") { quitGame(); return; }
+        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } return; }
         if (!HANDHELD_HOTKEYS) return;
         if (cmd === "ff0") { ff = false; return; }
         if (cmd === "shot") { toast(arg ? HK.shot : HK.shotFail); return; }
@@ -638,7 +639,6 @@
             set.volume = Math.max(0, Math.min(100, set.volume + delta));
             applyVolume(); save("volume"); toast(HK.vol + set.volume + "%");
         }
-        else if (cmd === "title") { if (canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } }
         else if (cmd === "save") { if (canPush() && sceneIs("Scene_Map") && (!window.$gameParty || !$gameParty.inBattle())) { paused = false; SceneManager.push(Scene_Save); } }
         else if (cmd === "load") { if (canPush() && !sceneIs("Scene_Load")) { paused = false; SceneManager.push(Scene_Load); } }
     };
@@ -667,12 +667,12 @@
         }, true);
     }
     if (!HANDHELD_HOTKEYS && !window.pmz && navigator && typeof navigator.getGamepads === "function") {
-        let prevMenuCombo = false, prevQuitCombo = false;
+        let prevMenuCombo = false, prevQuitCombo = false, prevTitleCombo = false;
         setInterval(() => {
             let pads;
             try { pads = navigator.getGamepads(); } catch (e) { return; }
             if (!pads) return;
-            let menuCombo = false, quitCombo = false;
+            let menuCombo = false, quitCombo = false, titleCombo = false;
             for (let i = 0; i < pads.length; i++) {
                 const g = pads[i];
                 if (!g || !g.buttons || g.buttons.length < 10) continue;
@@ -680,6 +680,7 @@
                 if (!sel) continue;
                 if (g.buttons[9] && g.buttons[9].pressed) quitCombo = true;
                 if (g.buttons[2] && g.buttons[2].pressed) menuCombo = true;
+                if (g.buttons[3] && g.buttons[3].pressed) titleCombo = true;
             }
             if (quitCombo && !prevQuitCombo) {
                 if (window.Input) Input.clear();
@@ -687,9 +688,13 @@
             } else if (menuCombo && !prevMenuCombo) {
                 if (window.Input) Input.clear();
                 command("menu");
+            } else if (titleCombo && !prevTitleCombo) {
+                if (window.Input) Input.clear();
+                command("title");
             }
             prevQuitCombo = quitCombo;
             prevMenuCombo = menuCombo;
+            prevTitleCombo = titleCombo;
         }, 80);
     }
 

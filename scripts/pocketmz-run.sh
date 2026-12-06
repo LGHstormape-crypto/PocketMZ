@@ -29,12 +29,16 @@ fi
 [ -z "$L" ] && [ -n "$POCKETMZ_LAUNCHER" ] && L="$POCKETMZ_LAUNCHER"
 [ -n "$L" ] && export POCKETMZ_LAUNCHER="$L"
 game_id() {
-  local code name hash
-  code=$(printf %s "$1" | grep -o '[RVB]J[0-9]\{6,8\}' | tail -1)
-  if [ -n "$code" ]; then echo "$code"; return; fi
-  name=$(basename "$1" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | sed 's/^_//; s/_$//' | cut -c1-32)
-  hash=$(printf %s "$1" | md5sum | cut -c1-8)
-  echo "${name:+$name-}$hash"
+  local p="${1%/}" base parent
+  base=$(basename "$p")
+  case "$base" in
+    [Ww][Ww][Ww]|[Gg][Aa][Mm][Ee])
+      parent=$(basename "$(dirname "$p")")
+      [ -n "$parent" ] && [ "$parent" != "/" ] && [ "$parent" != "." ] && base="$parent" ;;
+  esac
+  python3 -c 'import re, sys
+s = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", sys.argv[1]).strip(" ").rstrip(".")
+print(s or "game")' "$base" 2>/dev/null || printf '%s\n' "$base" | tr '\\/:*?"<>|' '_' | sed 's/^ *//; s/[ .]*$//'
 }
 [ -z "$ID" ] && ID=$(game_id "$SRC")
 WEB=""; [ ! -f "$SRC/index.html" ] && [ -f "$SRC/www/index.html" ] && WEB="www/"
@@ -98,9 +102,9 @@ if [ -z "$MENU" ] && [ -z "$PMZ_SHADER" ] && [ -f "$RZ/games/$ID/game/pocketmz.j
 fi
 
 if [ "${POCKETMZ_STOP_ES:-0}" = 1 ] && [ -z "$POCKETMZ_DETACHED" ] && systemctl is-active essway | grep -qE "^(active|activating|reloading)$"; then
-  # Leave ES's process tree (stopping ES would kill it), run as unit pocketmz-<id>.
-  systemctl reset-failed "pocketmz-$ID" 2>/dev/null
-  systemd-run --unit="pocketmz-$ID" --collect --quiet \
+  # Leave ES's process tree (stopping ES would kill it), run as unit pocketmz-<pid>.
+  systemctl reset-failed "pocketmz-$$" 2>/dev/null
+  systemd-run --unit="pocketmz-$$" --collect --quiet \
     -E POCKETMZ_DETACHED=1 -E HOME="${HOME:-/storage}" -E LANG="${LANG:-C.UTF-8}" \
     -E XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}" -E WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" \
     -E SWAYSOCK="${SWAYSOCK:-/var/run/0-runtime-dir/sway-ipc.0.sock}" \

@@ -124,13 +124,15 @@ MV_HEADER_LEN = 16
 
 
 def game_id(path):
-    m = re.findall(r"[RVB]J[0-9]{6,8}", path)
-    if m:
-        return m[-1]
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(path))
-    name = re.sub(r"_+", "_", name).strip("_")[:32]
-    h = hashlib.md5(path.encode("utf-8")).hexdigest()[:8]
-    return (name + "-" if name else "") + h
+    p = os.path.normpath(str(path or "")).rstrip("/\\")
+    base = os.path.basename(p)
+    if base.lower() in ("www", "game"):
+        parent = os.path.basename(os.path.dirname(p))
+        if parent:
+            base = parent
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "_", base)
+    name = name.strip(" ").rstrip(".")
+    return name or "game"
 
 
 def walk_games(top, max_depth):

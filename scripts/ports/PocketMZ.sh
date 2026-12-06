@@ -30,6 +30,11 @@ ls -la /roms/ports/PortMaster/libs* /usr/lib/aarch64-linux-gnu/libSDL2* 2>/dev/n
 ls -la /mnt/vendor/lib /usr/lib/libSDL2* /usr/lib/libEGL* /usr/lib/libMali* /usr/lib/libmali* 2>/dev/null | head -n 40 || true
 echo "filesystems: $(awk '{print $NF}' /proc/filesystems 2>/dev/null | tr '\n' ' ')"
 
+# Expose host PulseAudio socket before control.txt / portsCtrl.dge so pactl/setPulseaudio.sh can connect
+if [ -z "${PULSE_SERVER:-}" ] && [ -S /tmp/pulse-socket ]; then
+  export PULSE_SERVER="unix:/tmp/pulse-socket"
+fi
+
 # Source PortMaster control.txt if available (requires bash syntax; preserves host HOME & LD_LIBRARY_PATH)
 _pmz_used_control_txt=0
 _pmz_portsctrl_preexisting=0

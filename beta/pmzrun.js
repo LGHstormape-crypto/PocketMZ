@@ -1715,6 +1715,13 @@ function toggleMenuCombo() {
     try { menuApi.command('menu'); } catch (e) {}
   }
 }
+function titleCombo() {
+  if (!PLAY) return;
+  const menuApi = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+  if (menuApi && typeof menuApi.command === 'function') {
+    try { menuApi.command('title'); } catch (e) {}
+  }
+}
 function handleInput(e) {
   switch (e.type) {
     case 'controlleradded': log('INPUT: controller added ' + e.name); return;
@@ -1722,8 +1729,9 @@ function handleInput(e) {
     case 'buttondown': case 'buttonup': {
       const down = e.type === 'buttondown', b = e.button;
       if (down) {
+        const firstDown = !btnDown.has(b);
         btnDown.add(b);
-        if (!HANDHELD_HOTKEYS) {
+        if (!HANDHELD_HOTKEYS && firstDown) {
           if ((b === 'start' && btnDown.has('back')) || (b === 'back' && btnDown.has('start'))) {
             releaseAllKeys(); releaseAllMouse();
             quitCombo();
@@ -1732,6 +1740,11 @@ function handleInput(e) {
           if ((b === 'x' && btnDown.has('back')) || (b === 'back' && btnDown.has('x'))) {
             releaseAllKeys(); releaseAllMouse();
             toggleMenuCombo();
+            return;
+          }
+          if ((b === 'y' && btnDown.has('back')) || (b === 'back' && btnDown.has('y'))) {
+            releaseAllKeys(); releaseAllMouse();
+            titleCombo();
             return;
           }
         }
