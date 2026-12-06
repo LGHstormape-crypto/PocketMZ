@@ -404,17 +404,26 @@ if [ "$RT" != nw ]; then
   GAME_LOCALE="${GAME_LOCALE:-ja_JP}"; export POCKETMZ_LANG="${GAME_LOCALE%%_*}"
   export POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}"
   TZ="${TZ:-$(get_setting system.timezone 2>/dev/null)}"; export TZ="${TZ:-UTC}"
-  BFAIL=/tmp/pmz-beta-fail.txt; rm -f "$BFAIL" /tmp/pmz-beta-compat.txt
+  BFAIL=/tmp/pmz-beta-fail.txt; BETA_WD_MARKER=/tmp/pmz-beta-oom-killed; rm -f "$BFAIL" /tmp/pmz-beta-compat.txt "$BETA_WD_MARKER"
   set_swappiness "${POCKETMZ_BETA_SWAPPINESS:-1}"
   echo 1 > /proc/sys/kernel/print-fatal-signals 2>/dev/null || true
   echo 1 > /proc/sys/debug/exception-trace 2>/dev/null || true
   probe_start beta
   ts "beta start"; BT0=$SECONDS
   POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
-    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt "$RZ/beta/run-pmzrun.sh"
+    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" "$RZ/beta/run-pmzrun.sh"
   BRC=$?; BDT=$((SECONDS - BT0))
   ts "beta exit $BRC after ${BDT}s"
   probe_stop
+  if [ -f "$BETA_WD_MARKER" ]; then
+    echo "β stopped by memory watchdog ($(head -c 240 "$BETA_WD_MARKER" 2>/dev/null)) - skipping NW.js fallback"
+    rm -f "$BETA_WD_MARKER" "$BFAIL" /tmp/pmz-beta-compat.txt
+    if [ -n "$CG" ] && [ -f "$CG/memory.events" ]; then
+      echo "cgroup peak: $(cat "$CG/memory.peak" 2>/dev/null) events: $(tr '\n' ' ' < "$CG/memory.events")"
+    fi
+    msg "内存不足，游戏已退出（已跳过 NW.js 回退）"; sleep 4
+    exit 1
+  fi
   BWHY=""
   if [ $BRC -eq 3 ]; then BWHY="$(head -c 300 "$BFAIL" 2>/dev/null)"; [ -z "$BWHY" ] && BWHY="exit 3"
   elif [ $BRC -ne 0 ] && [ $BDT -lt 45 ]; then
