@@ -172,7 +172,19 @@ with open(REP, 'w') as f:
 def putf(rel, src):
     p = '/opt/beta/' + rel; mkparents(p); shutil.copyfile(src, ST + p); os.chmod(ST + p, 0o755 if rel.endswith('.node') else 0o644)
 for rel in ('pmzrun.js', 'overlay.js', 'effect-lifetimes.json', 'patches/PocketMZ_Debug.js'): putf(rel, os.path.join(SRC, rel))
-for f in sorted(os.listdir(os.path.join(SRC, 'pmzrt'))): putf('pmzrt/' + f, os.path.join(SRC, 'pmzrt', f))
+src_pmzrt = os.path.join(SRC, 'pmzrt')
+if os.path.isdir(src_pmzrt):
+    for f in sorted(os.listdir(src_pmzrt)):
+        if not f.startswith('test-'): putf('pmzrt/' + f, os.path.join(src_pmzrt, f))
+REQ_PMZRT_JS = ('vfs.js', 'canvas2d.js', 'webgl.js', 'webaudio.js', 'webcompat.js', 'postproc.js', 'memguard.js')
+for req in REQ_PMZRT_JS:
+    dst_req = ST + '/opt/beta/pmzrt/' + req
+    if not os.path.isfile(dst_req):
+        fb = R + '/opt/beta/pmzrt/' + req
+        if os.path.isfile(fb):
+            putf('pmzrt/' + req, fb)
+        else:
+            raise SystemExit('MISSING required /opt/beta/pmzrt/' + req)
 putf('pmzrt/pmzrt.node', R + '/opt/beta/pmzrt/pmzrt.node')
 # Slim decode-only FFmpeg libs (built on BC-250, installed at /opt/beta/ffmpeg/lib)
 ff_dir = R + '/opt/beta/ffmpeg/lib'
@@ -204,7 +216,11 @@ unshare -m sh -c "
   if { chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/bin/node;
        chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /opt/beta/pmzrt/pmzrt.node;
        [ '$STANDALONE' != 1 ] || chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0; } | grep -i 'not found'; then echo 'MISSING LIBS'; exit 1; fi &&
-  chroot $W/mnt /usr/bin/node -e \"require('/opt/beta/pmzrt/pmzrt.node'); console.log('SOLO_PMZRT_OK', process.version)\"
+  chroot $W/mnt /usr/bin/node --check /opt/beta/pmzrun.js &&
+  for _m in vfs.js canvas2d.js webgl.js webaudio.js webcompat.js postproc.js memguard.js; do
+    chroot $W/mnt /usr/bin/node --check \"/opt/beta/pmzrt/\$_m\" || exit 1
+  done &&
+  chroot $W/mnt /usr/bin/node -e \"for (const m of ['pmzrt.node','vfs.js','canvas2d.js','webgl.js','webaudio.js','webcompat.js','postproc.js','memguard.js']) require.resolve('/opt/beta/pmzrt/' + m); require('/opt/beta/pmzrt/pmzrt.node'); console.log('SOLO_PMZRT_OK', process.version)\"
 " || { echo "verification failed"; exit 1; }
 [ -z "$(find $W/up -type c)" ] || { echo "whiteouts in the scratch upper dir"; exit 1; }
 cp -a $W/up/. $ST/ || exit 1

@@ -29,7 +29,11 @@ if [ "$BETA_ONLY" = 1 ]; then
        chroot "$SOLO_MNT" /lib/ld-linux-aarch64.so.1 --list /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0; } | grep -i 'not found'; then
     echo "GATE FAILED: missing shared libraries in $BETA_IMG" >&2; exit 1
   fi
-  chroot "$SOLO_MNT" /usr/bin/node -e "require('/opt/beta/pmzrt/pmzrt.node'); console.log('SOLO_PMZRT_OK')" || { echo "GATE FAILED: node cannot load pmzrt.node in $BETA_IMG" >&2; exit 1; }
+  chroot "$SOLO_MNT" /usr/bin/node --check /opt/beta/pmzrun.js || { echo "GATE FAILED: pmzrun.js syntax error in $BETA_IMG" >&2; exit 1; }
+  for _m in vfs.js canvas2d.js webgl.js webaudio.js webcompat.js postproc.js memguard.js; do
+    chroot "$SOLO_MNT" /usr/bin/node --check "/opt/beta/pmzrt/$_m" || { echo "GATE FAILED: missing/invalid /opt/beta/pmzrt/$_m in $BETA_IMG" >&2; exit 1; }
+  done
+  chroot "$SOLO_MNT" /usr/bin/node -e "for (const m of ['pmzrt.node','vfs.js','canvas2d.js','webgl.js','webaudio.js','webcompat.js','postproc.js','memguard.js']) require.resolve('/opt/beta/pmzrt/' + m); require('/opt/beta/pmzrt/pmzrt.node'); console.log('SOLO_PMZRT_OK')" || { echo "GATE FAILED: node cannot load pmzrt.node/modules in $BETA_IMG" >&2; exit 1; }
   solo_cleanup
   trap - EXIT
 else
