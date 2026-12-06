@@ -40,19 +40,32 @@ _pmz_used_control_txt=0
 _pmz_portsctrl_preexisting=0
 _pmz_portsctrl_pid=""
 _pmz_anbernic_misc="${PMZ_ANBERNIC_MISC:-/sys/class/anbernic_misc}"
+_pmz_portsctrl_bin="${PMZ_PORTSCTRL_BIN:-/mnt/vendor/bin/portsCtrl.dge}"
+_pmz_portsctrl_alive() {
+  for _pc in "${PMZ_PROC_ROOT:-/proc}"/[0-9]*/comm; do
+    [ -r "$_pc" ] || continue
+    read -r _pc_name < "$_pc" 2>/dev/null || continue
+    [ "$_pc_name" = "portsCtrl.dge" ] && return 0
+  done
+  command -v pidof >/dev/null 2>&1 && pidof portsCtrl.dge >/dev/null 2>&1 && return 0
+  return 1
+}
 if [ -n "${BASH_VERSION:-}" ]; then
   _pmz_cf=""
   for _cf in \
     "${PMZ_PORTMASTER_CONTROLFOLDER:-}" \
-    "$SCRIPT_DIR/PortMaster" \
-    "$PORTS_PARENT/ports/PortMaster" \
+    /storage/roms/ports/PortMaster \
     /roms/ports/PortMaster \
     /mnt/ports/PortMaster \
-    /storage/roms/ports/PortMaster \
-    /roms2/ports/PortMaster \
     /userdata/roms/ports/PortMaster \
     /opt/system/Tools/PortMaster \
-    /mnt/mmc/MUOS/PortMaster; do
+    /mnt/mmc/Ports/PortMaster \
+    /mnt/mmc/MUOS/PortMaster \
+    /mnt/sdcard/ports/PortMaster \
+    /mnt/sdcard/Ports/PortMaster \
+    /roms2/ports/PortMaster \
+    "$SCRIPT_DIR/PortMaster" \
+    "$PORTS_PARENT/ports/PortMaster"; do
     if [ -n "$_cf" ] && [ -f "$_cf/control.txt" ]; then
       _pmz_cf="$_cf"
       break
@@ -60,7 +73,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
   done
   if [ -n "$_pmz_cf" ]; then
     echo "control.txt: $_pmz_cf/control.txt"
-    pidof portsCtrl.dge >/dev/null 2>&1 && _pmz_portsctrl_preexisting=1
+    _pmz_portsctrl_alive && _pmz_portsctrl_preexisting=1
     _pmz_orig_home="${HOME:-}"
     _pmz_had_ld=0; _pmz_orig_ld=""
     if [ "${LD_LIBRARY_PATH+set}" = set ]; then _pmz_had_ld=1; _pmz_orig_ld="$LD_LIBRARY_PATH"; fi
@@ -143,23 +156,32 @@ _pmz_portmaster_finish() {
   fi
   if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
     pm_finish >/dev/null 2>&1 || true
-  elif [ -d "$_pmz_anbernic_misc" ]; then
+  fi
+  if [ -d "$_pmz_anbernic_misc" ]; then
     if [ -n "$_pmz_portsctrl_pid" ]; then
       kill "$_pmz_portsctrl_pid" 2>/dev/null || true
-    elif [ "$_pmz_used_control_txt" = 1 ] && [ "$_pmz_portsctrl_preexisting" = 0 ]; then
-      _pc_pids="$(pidof portsCtrl.dge 2>/dev/null || true)"
-      [ -n "$_pc_pids" ] && kill $_pc_pids 2>/dev/null || true
+      wait "$_pmz_portsctrl_pid" 2>/dev/null || true
+      _pmz_portsctrl_pid=""
+    elif [ "$_pmz_portsctrl_preexisting" = 0 ]; then
+      for _pc in "${PMZ_PROC_ROOT:-/proc}"/[0-9]*/comm; do
+        [ -r "$_pc" ] || continue
+        read -r _pc_name < "$_pc" 2>/dev/null || continue
+        if [ "$_pc_name" = "portsCtrl.dge" ]; then
+          _pc_pid="${_pc%/comm}"; _pc_pid="${_pc_pid##*/}"
+          kill "$_pc_pid" 2>/dev/null || true
+        fi
+      done
     fi
     [ -w "$_pmz_anbernic_misc/runapp" ] && echo 0 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
     [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 0 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
   fi
 }
 trap _pmz_portmaster_finish EXIT INT TERM
-if [ "$_pmz_used_control_txt" = 0 ] && [ -x /mnt/vendor/bin/portsCtrl.dge ] && [ -d "$_pmz_anbernic_misc" ]; then
-  [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 1 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
-  [ -w "$_pmz_anbernic_misc/runapp" ] && echo 1 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
-  if ! pidof portsCtrl.dge >/dev/null 2>&1; then
-    /mnt/vendor/bin/portsCtrl.dge >/dev/null 2>&1 &
+if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then
+  if ! _pmz_portsctrl_alive; then
+    [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 1 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true
+    [ -w "$_pmz_anbernic_misc/runapp" ] && echo 1 > "$_pmz_anbernic_misc/runapp" 2>/dev/null || true
+    "$_pmz_portsctrl_bin" >/dev/null 2>&1 &
     _pmz_portsctrl_pid=$!
   fi
 fi

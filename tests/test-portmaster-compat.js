@@ -45,8 +45,17 @@ function main() {
   assert(runPmzSh.includes('[ -n "$GCDB" ] && [ ! -f "$GCDB" ] && GCDB=""'), 'run-pmzrun.sh must clear nonexistent GCDB');
   assert(runPmzSh.includes('pmz-quirks.sh'), 'run-pmzrun.sh must source pmz-quirks.sh');
   assert(bundleSh.includes('beta/pmz-quirks.sh'), 'pocketmz-bundle.sh must include beta/pmz-quirks.sh');
+  const audioQuirkSh = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-audio-quirk.sh'), 'utf8');
   assert(bundleSh.includes('pocketmz-audio-quirk.sh'), 'pocketmz-bundle.sh must include pocketmz-audio-quirk.sh');
   assert(pocketmzSh.includes('pocketmz-audio-quirk.sh') && pocketmzSh.includes('_pmz_audio_pid'), 'PocketMZ.sh must manage audio quirk daemon lifecycle');
+  assert(!audioQuirkSh.includes('set-sink-volume'), 'pocketmz-audio-quirk.sh must not overwrite sink volumes handled by setPulseaudio.sh');
+  assert(audioQuirkSh.includes('move-sink-input') && audioQuirkSh.includes('set-sink-mute'), 'pocketmz-audio-quirk.sh must migrate sink-inputs and unmute default sink');
+  assert(!pocketmzSh.includes('"_pmz_used_control_txt" = 0 ] && [ -x /mnt/vendor/bin/portsCtrl.dge'), 'PocketMZ.sh must use runtime process probe instead of _pmz_used_control_txt=0');
+  assert(pocketmzSh.includes('_pmz_portsctrl_alive'), 'PocketMZ.sh must check /proc/[0-9]*/comm via _pmz_portsctrl_alive');
+  const idxSys = pocketmzSh.indexOf('/roms/ports/PortMaster');
+  const idxSd = pocketmzSh.indexOf('/mnt/sdcard/Ports/PortMaster');
+  const idxScript = pocketmzSh.indexOf('"$SCRIPT_DIR/PortMaster"');
+  assert(idxSys > 0 && idxSd > idxSys && idxScript > idxSys, 'system PortMaster paths must precede removable SD / script-local paths');
   assert(quirksSh.includes('Rockchip RK3568 DEEP LP3 V10'), 'pmz-quirks.sh must gate by RG DS Plus device-tree');
 
   const bash = findBash();
@@ -135,6 +144,13 @@ function main() {
     assert(trapStart >= 0 && trapEnd > trapStart, 'trap block missing in PocketMZ.sh');
     const trapBlock = pocketmzSh.slice(trapStart, trapEnd);
 
+    const fakeProcEmpty = path.join(tmp, 'proc_empty');
+    fs.mkdirSync(fakeProcEmpty, { recursive: true });
+    const fakePortsCtrl = path.join(tmp, 'fake_portsCtrl.sh');
+    const pcLaunchLog = path.join(tmp, 'pc_launch.log');
+    fs.writeFileSync(fakePortsCtrl, '#!/bin/sh\necho STARTED >> "' + toPosix(pcLaunchLog) + '"\nsleep 30\n');
+    fs.chmodSync(fakePortsCtrl, 0o755);
+
     const testScript = [
       '#!/bin/bash',
       'SCRIPT_DIR="' + toPosix(tmp) + '"',
@@ -144,7 +160,7 @@ function main() {
       'pidof() { return 1; }',
       sourceBlock,
       trapBlock,
-      'printf "HOME=%s|LD=%s|USED=%s|GCDB=%s\\n" "$HOME" "$LD_LIBRARY_PATH" "$_pmz_used_control_txt" "${SDL_GAMECONTROLLERCONFIG_FILE:-}"',
+      'printf "HOME=%s|LD=%s|USED=%s|GCDB=%s|PCPID=%s\\n" "$HOME" "$LD_LIBRARY_PATH" "$_pmz_used_control_txt" "${SDL_GAMECONTROLLERCONFIG_FILE:-}" "${_pmz_portsctrl_pid:+set}"',
       '_pmz_portmaster_finish',
       'printf "RUNAPP=%s|ESCKEY=%s\\n" "$(tr -d "\\n" < "' + toPosix(miscDir) + '/runapp")" "$(tr -d "\\n" < "' + toPosix(miscDir) + '/nds_esckey")"',
     ].join('\n');
@@ -154,11 +170,32 @@ function main() {
         ...process.env,
         PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir),
         PMZ_ANBERNIC_MISC: toPosix(miscDir),
+        PMZ_PROC_ROOT: toPosix(fakeProcEmpty),
+        PMZ_PORTSCTRL_BIN: toPosix(fakePortsCtrl),
       },
       encoding: 'utf8',
     });
-    assert(outPm.includes('HOME=/storage/test-home|LD=/orig/lib|USED=1|GCDB=/gamecontrollerdb.txt'), 'HOME & LD_LIBRARY_PATH must be restored: ' + outPm);
+    assert(outPm.includes('HOME=/storage/test-home|LD=/orig/lib|USED=1|GCDB=/gamecontrollerdb.txt|PCPID=set'), 'HOME/LD restored & portsCtrl started when not alive: ' + outPm);
     assert(outPm.includes('RUNAPP=0|ESCKEY=0'), 'fallback cleanup must reset runapp=0 and nds_esckey=0: ' + outPm);
+    assert.strictEqual(fs.readFileSync(pcLaunchLog, 'utf8').trim(), 'STARTED', 'fake portsCtrl must be started once');
+
+    // 2b. When portsCtrl.dge is already alive in /proc/<pid>/comm, must NOT start a duplicate
+    const fakeProcAlive = path.join(tmp, 'proc_alive', '9999');
+    fs.mkdirSync(fakeProcAlive, { recursive: true });
+    fs.writeFileSync(path.join(fakeProcAlive, 'comm'), 'portsCtrl.dge\n');
+    const outPmAlive = execFileSync(bash, ['-c', testScript], {
+      env: {
+        ...process.env,
+        PMZ_PORTMASTER_CONTROLFOLDER: toPosix(pmDir),
+        PMZ_ANBERNIC_MISC: toPosix(miscDir),
+        PMZ_PROC_ROOT: toPosix(path.join(tmp, 'proc_alive')),
+        PMZ_PORTSCTRL_BIN: toPosix(fakePortsCtrl),
+      },
+      encoding: 'utf8',
+    });
+    assert(outPmAlive.includes('PCPID='), 'must evaluate PCPID: ' + outPmAlive);
+    assert(!outPmAlive.includes('PCPID=set'), 'must not start duplicate portsCtrl when already alive: ' + outPmAlive);
+    assert.strictEqual(fs.readFileSync(pcLaunchLog, 'utf8').trim(), 'STARTED', 'fake portsCtrl must not be started a second time');
 
     // 3. Test non-bash / missing control.txt safe fallback
     const shOut = execFileSync(bash, [
