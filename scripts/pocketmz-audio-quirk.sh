@@ -14,7 +14,7 @@ SPK_SINK="${PMZ_SPK_SINK:-alsa_output.1.stereo-fallback}"
 HP_SINK="${PMZ_HP_SINK:-alsa_output.0.HiFi__Speaker__sink}"
 
 get_default_sink() {
-  pactl info 2>/dev/null | sed -n 's/^Default Sink: *//p' | head -n 1 | tr -d '\r.'
+  pactl info 2>/dev/null | sed -n 's/^Default Sink: *//p' | head -n 1 | tr -d '\r'
 }
 
 get_sink_vol() {
@@ -24,10 +24,13 @@ get_sink_vol() {
 move_streams_to_default() {
   _def=$(get_default_sink)
   [ -n "$_def" ] || return 0
+  _def_idx=$(pactl list short sinks 2>/dev/null | awk -v name="$_def" '$2==name {print $1; exit}')
   pactl set-sink-mute "$_def" 0 2>/dev/null || true
   for _id in $(pactl list short sink-inputs 2>/dev/null | awk '{print $1}'); do
     _cur_sink=$(pactl list short sink-inputs 2>/dev/null | awk -v id="$_id" '$1==id {print $2}')
-    [ "$_cur_sink" != "$_def" ] && pactl move-sink-input "$_id" "$_def" 2>/dev/null || true
+    if [ -z "$_def_idx" ] || [ "$_cur_sink" != "$_def_idx" ]; then
+      pactl move-sink-input "$_id" "$_def" 2>/dev/null || true
+    fi
   done
 }
 
@@ -62,25 +65,21 @@ while IFS= read -r _ev; do
       move_streams_to_default
       ;;
     *"on sink "*)
-      _def=$(get_default_sink)
       _spk_v=$(get_sink_vol "$SPK_SINK")
       _hp_v=$(get_sink_vol "$HP_SINK")
       if [ -n "$_spk_v" ] && [ -n "$_hp_v" ]; then
-        if [ "$_def" = "$HP_SINK" ] && [ "$_spk_v" != "$LAST_SPK_VOL" ]; then
+        if [ "$_spk_v" != "$LAST_SPK_VOL" ]; then
           LAST_SPK_VOL="$_spk_v"
           if [ "$_hp_v" != "$_spk_v" ]; then
             LAST_HP_VOL="$_spk_v"
             pactl set-sink-volume "$HP_SINK" "${_spk_v}%" 2>/dev/null || true
           fi
-        elif [ "$_def" = "$SPK_SINK" ] && [ "$_hp_v" != "$LAST_HP_VOL" ]; then
+        elif [ "$_hp_v" != "$LAST_HP_VOL" ]; then
           LAST_HP_VOL="$_hp_v"
           if [ "$_spk_v" != "$_hp_v" ]; then
             LAST_SPK_VOL="$_hp_v"
             pactl set-sink-volume "$SPK_SINK" "${_hp_v}%" 2>/dev/null || true
           fi
-        else
-          LAST_SPK_VOL="$_spk_v"
-          LAST_HP_VOL="$_hp_v"
         fi
       fi
       ;;
