@@ -301,11 +301,28 @@ def test_rpgmz_sync_gkd_and_port_isolation():
         assert files2 == ["Alpha MZ Title.rpgmz"], f"expected Beta MV cleaned up, got {files2}"
 
 
+def test_fuseblk_case_variants_single_listdir():
+    lib = load_lib()
+    with tempfile.TemporaryDirectory() as tmp:
+        sd = os.path.join(tmp, "sdcard")
+        rm = os.path.join(sd, "rpgmaker")
+        gdir = os.path.join(rm, "TestGame")
+        os.makedirs(os.path.join(gdir, "js"), exist_ok=True)
+        with open(os.path.join(gdir, "index.html"), "w", encoding="utf-8") as f:
+            f.write("<html></html>")
+        with open(os.path.join(gdir, "js", "rmmz_core.js"), "w", encoding="utf-8") as f:
+            f.write("// mz")
+        with mock.patch.dict(os.environ, {"POCKETMZ_ROMS": sd}, clear=False):
+            roots = lib._detect_roots()
+        assert roots == [("rpgmaker", lib._canonical_root(rm))], f"expected 1 root, got {roots}"
+
+
 def main():
     test_real_duplicate_roots_and_case_variants()
     test_simulated_exfat_and_symlink_alias()
     test_stat_failure_fallback_to_realpath()
     test_rpgmz_sync_gkd_and_port_isolation()
+    test_fuseblk_case_variants_single_listdir()
     print("test_library_dedup ok")
 
 

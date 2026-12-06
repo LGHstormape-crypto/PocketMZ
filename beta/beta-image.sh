@@ -146,7 +146,8 @@ for k in sorted(pk):
 if STANDALONE:
     for d in ('/proc', '/sys', '/dev', '/tmp', '/run', '/mnt', '/root', '/game', '/gamesrc'):
         os.makedirs(ST + d, exist_ok=True)
-    for sl, tgt in (('/bin', 'usr/bin'), ('/lib', 'usr/lib'), ('/sbin', 'usr/sbin')):
+    for sl, tgt in (('/bin', 'usr/bin'), ('/lib', 'usr/lib'), ('/sbin', 'usr/sbin'), ('/var/run', '../run')):
+        mkparents(sl)
         if not os.path.lexists(ST + sl): os.symlink(tgt, ST + sl)
     for p in ('/usr/bin/dash', '/usr/bin/sh', '/usr/bin/env', '/usr/bin/node', '/usr/sbin/ldconfig',
               '/etc/passwd', '/etc/group', '/etc/nsswitch.conf', '/etc/hosts', '/etc/ld.so.conf', '/etc/localtime'):

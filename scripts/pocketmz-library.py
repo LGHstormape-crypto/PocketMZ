@@ -93,14 +93,23 @@ def _detect_roots():
     cands = [base] if base else []
     cands += ["/storage/roms", "/mnt/sdcard/Roms", "/mnt/sdcard/roms", "/mnt/mmc/Roms", "/mnt/mmc/roms", "/roms"]
     raw = []
+    targets = {"rpgmaker": "rpgmaker", "easyrpg": "easyrpg"}
     for b in cands:
         if not b or not os.path.isdir(b):
             continue
-        for kind, names in [("rpgmaker", ("rpgmaker", "RPGMAKER", "RpgMaker")), ("easyrpg", ("easyrpg", "EASYRPG", "EasyRPG"))]:
-            for n in names:
-                p = os.path.join(b, n)
-                if os.path.isdir(p):
-                    raw.append((kind, p))
+        try:
+            entries = sorted(os.listdir(b), key=lambda s: (0 if s.islower() else 1, s))
+        except OSError:
+            continue
+        seen_kinds = set()
+        for name in entries:
+            kind = targets.get(name.lower())
+            if not kind or kind in seen_kinds:
+                continue
+            p = os.path.join(b, name)
+            if os.path.isdir(p):
+                seen_kinds.add(kind)
+                raw.append((kind, p))
     return dedup_roots(raw) or [("rpgmaker", "/storage/roms/rpgmaker"), ("easyrpg", "/storage/roms/easyrpg")]
 
 

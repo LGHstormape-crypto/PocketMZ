@@ -37,16 +37,18 @@ function evalWatchdogTick(meminfoText, statusText, opts = {}) {
   const ps = opts.ps ?? 140;
   const cr = opts.cr ?? 90;
   const mAvail = /MemAvailable:\s+(\d+)/.exec(meminfoText);
+  const mStotal = /SwapTotal:\s+(\d+)/.exec(meminfoText);
   const mSfree = /SwapFree:\s+(\d+)/.exec(meminfoText);
   const mRss = /VmRSS:\s+(\d+)/.exec(statusText);
   const mSwap = /VmSwap:\s+(\d+)/.exec(statusText);
   if (!mAvail) return 'skip';
   const avail = Math.floor(Number(mAvail[1]) / 1024);
+  const stotal = mStotal ? Math.floor(Number(mStotal[1]) / 1024) : 400;
   const sfree = mSfree ? Math.floor(Number(mSfree[1]) / 1024) : 999999;
   const rss = mRss ? Math.floor(Number(mRss[1]) / 1024) : 0;
   const pswap = mSwap ? Math.floor(Number(mSwap[1]) / 1024) : 0;
   if (avail < cr) return 'crit-avail';
-  if (avail < av && (sfree < sf || pswap >= ps || rss >= pr)) return 'low-avail+pressure';
+  if (avail < av && ((stotal > 0 && sfree < sf) || pswap >= ps || rss >= pr)) return 'low-avail+pressure';
   return 'ok';
 }
 
@@ -69,6 +71,11 @@ assert.strictEqual(
 assert.strictEqual(
   evalWatchdogTick('MemAvailable: 138240 kB\nSwapFree: 200000 kB\n', 'VmRSS: 481280 kB\nVmSwap: 100000 kB\n'),
   'low-avail+pressure'
+);
+// No-swap device (SwapTotal=0, SwapFree=0) with avail=135MB and normal RSS -> must NOT trigger
+assert.strictEqual(
+  evalWatchdogTick('MemAvailable: 138240 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n', 'VmRSS: 220000 kB\nVmSwap: 0 kB\n'),
+  'ok'
 );
 
 console.log('test-beta-watchdog ok');
