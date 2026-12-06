@@ -13,11 +13,32 @@ PORTS="${1:-/storage/PocketMZ-ports-$VER}"
 OUT="$PORTS/PocketMZ/pocketmz.tar"
 mkdir -p "$PORTS/PocketMZ"
 [ "$BETA_ONLY" = 1 ] || [ -f "$RZ/rootfs.sqfs" ] || { echo "no $RZ/rootfs.sqfs" >&2; exit 1; }
-[ -f "$RZ/beta-runtime.sqfs" ] || { echo "no $RZ/beta-runtime.sqfs (build with beta/beta-image.sh)" >&2; exit 1; }
+BETA_IMG="$RZ/beta-runtime.sqfs"
+if [ "$BETA_ONLY" = 1 ]; then
+  BETA_IMG="${POCKETMZ_BETA_STANDALONE:-$RZ/beta-runtime-standalone.sqfs}"
+  [ -f "$BETA_IMG" ] || { echo "no standalone beta image at $BETA_IMG (build with beta/beta-image.sh --standalone)" >&2; exit 1; }
+  echo "Verifying standalone beta image ($BETA_IMG)..."
+  SOLO_MNT="/tmp/pmz-bundle-solo-$$"
+  mkdir -p "$SOLO_MNT"
+  mount -t squashfs -o loop,ro "$BETA_IMG" "$SOLO_MNT" || { rmdir "$SOLO_MNT" 2>/dev/null || true; echo "standalone squashfs mount failed" >&2; exit 1; }
+  solo_cleanup() { umount "$SOLO_MNT" 2>/dev/null || true; rmdir "$SOLO_MNT" 2>/dev/null || true; }
+  trap solo_cleanup EXIT
+  [ -e "$SOLO_MNT/bin/sh" ] && [ -x "$SOLO_MNT/usr/bin/node" ] && [ -f "$SOLO_MNT/opt/beta/pmzrt/pmzrt.node" ] || { echo "GATE FAILED: missing /bin/sh, node, or pmzrt.node in $BETA_IMG" >&2; exit 1; }
+  if { chroot "$SOLO_MNT" /lib/ld-linux-aarch64.so.1 --list /usr/bin/node;
+       chroot "$SOLO_MNT" /lib/ld-linux-aarch64.so.1 --list /opt/beta/pmzrt/pmzrt.node;
+       chroot "$SOLO_MNT" /lib/ld-linux-aarch64.so.1 --list /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0; } | grep -i 'not found'; then
+    echo "GATE FAILED: missing shared libraries in $BETA_IMG" >&2; exit 1
+  fi
+  chroot "$SOLO_MNT" /usr/bin/node -e "require('/opt/beta/pmzrt/pmzrt.node'); console.log('SOLO_PMZRT_OK')" || { echo "GATE FAILED: node cannot load pmzrt.node in $BETA_IMG" >&2; exit 1; }
+  solo_cleanup
+  trap - EXIT
+else
+  [ -f "$BETA_IMG" ] || { echo "no $BETA_IMG (build with beta/beta-image.sh)" >&2; exit 1; }
+fi
 cd "$RZ"
 LIST=""
-[ "$BETA_ONLY" = 1 ] || LIST="rootfs.sqfs"
-for f in beta-runtime.sqfs VERSION patches launcher vendor ports README.md LICENSE THIRD-PARTY.txt pocketmz.gptk \
+[ "$BETA_ONLY" = 1 ] || LIST="rootfs.sqfs beta-runtime.sqfs"
+for f in VERSION patches launcher vendor ports README.md LICENSE THIRD-PARTY.txt pocketmz.gptk \
          pocketmz-env.sh pocketmz-run.sh pocketmz-menu.sh pocketmz-mkgame.sh pocketmz-chroot.sh pocketmz-install.sh pocketmz-maint.sh \
          pocketmz-uninstall.sh pocketmz-betascan.sh pocketmz-pack.sh pocketmz-licenses.sh \
          pocketmz-launcher.py pocketmz-library.py pocketmz-pad.py pocketmz-fonts.py \
@@ -29,7 +50,15 @@ done
 [ -f pocketmz-cache-trim.py ] && LIST="$LIST pocketmz-cache-trim.py"
 [ -f pocketmz-sysinfo.sh ] && LIST="$LIST pocketmz-sysinfo.sh"
 [ -f THIRD_PARTY_LICENSES.md ] && LIST="$LIST THIRD_PARTY_LICENSES.md"
-tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py $LIST
+if [ "$BETA_ONLY" = 1 ]; then
+  STAGE_TAR="/tmp/pmz-beta-bundle-$$"
+  rm -rf "$STAGE_TAR" && mkdir -p "$STAGE_TAR"
+  cp -f "$BETA_IMG" "$STAGE_TAR/beta-runtime.sqfs"
+  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py -C "$STAGE_TAR" beta-runtime.sqfs -C "$RZ" $LIST
+  rm -rf "$STAGE_TAR"
+else
+  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py $LIST
+fi
 cp "$RZ/VERSION" "$PORTS/PocketMZ/VERSION"
 cp "$RZ/ports/PocketMZ.sh" "$PORTS/PocketMZ.sh"
 chmod +x "$PORTS/PocketMZ.sh"
