@@ -54,7 +54,11 @@ if [ "$BETA_ONLY" = 1 ]; then
   STAGE_TAR="/tmp/pmz-beta-bundle-$$"
   rm -rf "$STAGE_TAR" && mkdir -p "$STAGE_TAR"
   cp -f "$BETA_IMG" "$STAGE_TAR/beta-runtime.sqfs"
-  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py -C "$STAGE_TAR" beta-runtime.sqfs -C "$RZ" $LIST
+  for f in $LIST; do
+    mkdir -p "$STAGE_TAR/$(dirname "$f")"
+    cp -a "$RZ/$f" "$STAGE_TAR/$f"
+  done
+  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py -C "$STAGE_TAR" beta-runtime.sqfs $LIST
   rm -rf "$STAGE_TAR"
 else
   tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py $LIST

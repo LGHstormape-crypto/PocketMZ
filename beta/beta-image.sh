@@ -74,7 +74,7 @@ def ldd(f):
     r = []
     for l in out.splitlines():
         t = l.split('=>')[-1].split()
-        if t and t[0].startswith('/'): r.append(norm(t[0]))
+        if t and t[0].startswith('/'): r.append(norm(os.path.normpath(t[0])))
     return r
 libs = set()
 ldd_targets = ['/usr/bin/node', '/opt/beta/pmzrt/pmzrt.node']
@@ -180,6 +180,7 @@ if os.path.isdir(ff_dir):
     for fn in sorted(os.listdir(ff_dir)):
         if '.so' not in fn: continue
         sp, dp = os.path.join(ff_dir, fn), os.path.join(ST + '/opt/beta/ffmpeg/lib', fn)
+        if os.path.lexists(dp): continue
         if os.path.islink(sp): os.symlink(os.readlink(sp), dp)
         elif os.path.isfile(sp): shutil.copy2(sp, dp)
     os.makedirs(ST + '/etc/ld.so.conf.d', exist_ok=True)
