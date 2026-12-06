@@ -213,7 +213,7 @@ unshare -m sh -c "
   if [ '$STANDALONE' = 1 ]; then
     chroot $W/mnt /bin/sh -c 'test -x /usr/bin/node && test -f /opt/beta/pmzrt/pmzrt.node' || exit 1
     for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/share/alsa; do
-      [ -e "$W/mnt$_w" ] || echo "WARN: standalone image missing $_w (host fallback may be needed)"
+      [ -e \"\$W/mnt\$_w\" ] || echo \"WARN: standalone image missing \$_w - host fallback may be needed\"
     done
   fi &&
   if { chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/bin/node;
