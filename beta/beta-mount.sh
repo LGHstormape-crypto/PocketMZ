@@ -6,13 +6,22 @@
 # beta-mount.sh umount  -> unmount rt (and everything bound below it) and its image; used by pocketmz-install.sh before the image is replaced
 # beta-mount.sh root    -> /storage/pocketmz/beta/root    DEV (Debian trixie rootfs dir + β upper: Node 20, gcc, SDL, cairo ...)
 # beta-mount.sh root24  -> /storage/pocketmz/beta/root24  DEV (the above + upper24: Node 24 from Debian forky)
-RZ="${POCKETMZ_DATA:-/storage/pocketmz}"; B="$RZ/beta"; N=${1:-root}
+_pmz_norm() {
+  _p="$1"
+  while [ "${_p#*//}" != "$_p" ]; do _p="${_p%%//*}/${_p#*//}"; done
+  [ "$_p" != "/" ] && _p="${_p%/}"
+  printf '%s\n' "$_p"
+}
+RZ=$(_pmz_norm "${POCKETMZ_DATA:-/storage/pocketmz}"); B="$RZ/beta"; N=${1:-root}
 IMG=$RZ/beta-runtime.sqfs
 case "$N" in
   auto) if [ -f "$IMG" ]; then N=rt; elif [ -d $B/upper24 ]; then N=root24; else echo "no β runtime installed" >&2; exit 1; fi ;;
 esac
 R=$B/$N
-is_mounted() { grep -q " $1 " /proc/mounts; }
+is_mounted() {
+  _m=$(_pmz_norm "$1")
+  awk -v m="$_m" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts
+}
 rt_umount() {   # everything mounted at or below $B/rt, deepest first, then the image
   for m in $(awk -v p="$B/rt" '$2==p || index($2,p"/")==1 {print $2}' /proc/mounts | sort -r); do umount -l "$m" 2>/dev/null; done
   is_mounted $B/rt-img && umount -l $B/rt-img

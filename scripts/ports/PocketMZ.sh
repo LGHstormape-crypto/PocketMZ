@@ -53,14 +53,19 @@ if [ -f "$PKG/pocketmz-env.sh" ]; then
   . "$PKG/pocketmz-env.sh"
 else
   # Fallback before first install if pocketmz-env.sh is only inside pocketmz.tar
+  _pmz_home="${HOME:-/root}"
+  [ "$_pmz_home" = "/" ] && _pmz_home=""
   if [ -d /storage ] && [ -w /storage ] && [ "$(df -Pm /storage 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
     export POCKETMZ_DATA="${POCKETMZ_DATA:-/storage/pocketmz}"
   elif [ -d "${HOME:-/root}" ] && [ -w "${HOME:-/root}" ] && [ "$(df -Pm "${HOME:-/root}" 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
-    export POCKETMZ_DATA="${POCKETMZ_DATA:-${HOME:-/root}/.pocketmz}"
+    export POCKETMZ_DATA="${POCKETMZ_DATA:-$_pmz_home/.pocketmz}"
   else
     export POCKETMZ_DATA="${POCKETMZ_DATA:-/tmp/pocketmz}"
   fi
 fi
+while [ "${POCKETMZ_DATA#*//}" != "$POCKETMZ_DATA" ]; do POCKETMZ_DATA="${POCKETMZ_DATA%%//*}/${POCKETMZ_DATA#*//}"; done
+[ "$POCKETMZ_DATA" != "/" ] && POCKETMZ_DATA="${POCKETMZ_DATA%/}"
+export POCKETMZ_DATA
 RZ="$POCKETMZ_DATA"
 echo "resolved POCKETMZ_DATA=$RZ POCKETMZ_ROMS=$POCKETMZ_ROMS POCKETMZ_SAVE_BASE=$POCKETMZ_SAVE_BASE"
 

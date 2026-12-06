@@ -65,13 +65,22 @@ pmz_detect_roms() {
   export POCKETMZ_ROMS
 }
 
+pmz_norm_path() {
+  local p="$1"
+  while [ "${p#*//}" != "$p" ]; do p="${p%%//*}/${p#*//}"; done
+  [ "$p" != "/" ] && p="${p%/}"
+  printf '%s\n' "$p"
+}
+
 pmz_detect_data() {
   if [ -n "$POCKETMZ_DATA" ] && pmz_can_symlink "$POCKETMZ_DATA"; then
+    POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_DATA")
     export POCKETMZ_DATA
     return 0
   fi
-  local c free
-  for c in /storage/pocketmz "${HOME:-/root}/.pocketmz" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
+  local c free home_data
+  home_data=$(pmz_norm_path "${HOME:-/root}/.pocketmz")
+  for c in /storage/pocketmz "$home_data" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
     [ -n "$c" ] || continue
     if [ -d "$c/games" ] && pmz_can_symlink "$c"; then
       free=$(pmz_free_mb "$c")
@@ -82,7 +91,7 @@ pmz_detect_data() {
       fi
     fi
   done
-  for c in /storage/pocketmz "${HOME:-/root}/.pocketmz" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
+  for c in /storage/pocketmz "$home_data" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
     [ -n "$c" ] || continue
     local parent
     parent=$(dirname "$c")
@@ -151,6 +160,8 @@ pmz_detect_data() {
 pmz_detect_esudo
 pmz_detect_roms
 pmz_detect_data
+POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_DATA")
+export POCKETMZ_DATA
 if [ -z "$POCKETMZ_SAVE_BASE" ]; then
   if [ -d "$POCKETMZ_ROMS" ]; then
     POCKETMZ_SAVE_BASE="$POCKETMZ_ROMS/savestates/rpgmz"
