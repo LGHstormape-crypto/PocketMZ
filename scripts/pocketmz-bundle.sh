@@ -23,7 +23,7 @@ if [ "$BETA_ONLY" = 1 ]; then
   mount -t squashfs -o loop,ro "$BETA_IMG" "$SOLO_MNT" || { rmdir "$SOLO_MNT" 2>/dev/null || true; echo "standalone squashfs mount failed" >&2; exit 1; }
   solo_cleanup() { umount "$SOLO_MNT" 2>/dev/null || true; rmdir "$SOLO_MNT" 2>/dev/null || true; }
   trap solo_cleanup EXIT
-  [ -e "$SOLO_MNT/bin/sh" ] && [ -x "$SOLO_MNT/usr/bin/node" ] && [ -f "$SOLO_MNT/opt/beta/pmzrt/pmzrt.node" ] || { echo "GATE FAILED: missing /bin/sh, node, or pmzrt.node in $BETA_IMG" >&2; exit 1; }
+  [ -e "$SOLO_MNT/bin/sh" ] && [ -x "$SOLO_MNT/usr/bin/node" ] && [ -f "$SOLO_MNT/opt/beta/pmzrt/pmzrt.node" ] && [ -f "$SOLO_MNT/usr/share/X11/xkb/rules/evdev" ] || { echo "GATE FAILED: missing /bin/sh, node, pmzrt.node, or /usr/share/X11/xkb/rules/evdev in $BETA_IMG" >&2; exit 1; }
   for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/share/alsa; do
     [ -e "$SOLO_MNT$_w" ] || echo "WARN: standalone image missing $_w"
   done

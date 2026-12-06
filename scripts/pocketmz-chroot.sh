@@ -92,13 +92,22 @@ case "$1" in
        # env -i keeps the game environment clean; exported POCKETMZ_* switches (games/<id>/env, tests)
        # go in as NAME=value arguments after the defaults below, so they win
        for n in $(env | sed -n 's/^\(POCKETMZ_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "v=\${$n}"; set -- "$n=$v" "$@"; done
-       exec chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
-         MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
-         POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}" POCKETMZ_IMG_SCALE="${POCKETMZ_IMG_SCALE:-auto}" POCKETMZ_UI_LANG="${POCKETMZ_UI_LANG:-zh_CN}" TZ="${TZ:-UTC}" POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}" LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE="${POCKETMZ_LANG:-ja}" FC_LANG="${POCKETMZ_LANG:-ja}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}" \
-         WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" DISPLAY="${DISPLAY:-:0.0}" \
-         DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/bus" \
-         PULSE_SERVER="unix:${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/pulse/native" \
-         "$@" ;;
+        _ps="${PULSE_SERVER:-}"
+        if [ -z "$_ps" ]; then
+          _xrd="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}"
+          if [ -S "$_xrd/pulse/native" ]; then _ps="unix:$_xrd/pulse/native"
+          elif [ -S /run/pulse/native ]; then _ps="unix:/run/pulse/native"
+          elif [ -S /tmp/pulse-socket ]; then _ps="unix:/tmp/pulse-socket"
+          else _ps="unix:$_xrd/pulse/native"
+          fi
+        fi
+        exec chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+          MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
+          POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}" POCKETMZ_IMG_SCALE="${POCKETMZ_IMG_SCALE:-auto}" POCKETMZ_UI_LANG="${POCKETMZ_UI_LANG:-zh_CN}" TZ="${TZ:-UTC}" POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}" LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE="${POCKETMZ_LANG:-ja}" FC_LANG="${POCKETMZ_LANG:-ja}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}" \
+          WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" DISPLAY="${DISPLAY:-:0.0}" \
+          DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/bus" \
+          PULSE_SERVER="$_ps" \
+          "$@" ;;
   shell) do_mount; exec chroot "$ROOT" /bin/bash -l ;;
   *) echo "usage: $0 mount|umount|run <cmd>|shell" >&2; exit 2 ;;
 esac
