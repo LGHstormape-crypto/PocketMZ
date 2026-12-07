@@ -27,7 +27,7 @@ assert(mountSh.includes('awk -v m="$_m"'), 'beta-mount.sh is_mounted must normal
 if (fs.existsSync('/bin/sh')) {
   const script = `
 set -e
-${mountSh.split('\n').slice(8, 25).join('\n')}
+${mountSh.match(/_pmz_norm\(\) \{[\s\S]*?\n\}/)[0]}
 test "$(_pmz_norm '//.pocketmz')" = "/.pocketmz"
 test "$(_pmz_norm '///storage//pocketmz/')" = "/storage/pocketmz"
 test "$(_pmz_norm '/')" = "/"
