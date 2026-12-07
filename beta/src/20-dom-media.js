@@ -311,13 +311,42 @@ class FakeImage extends FakeElement {
     } else if (s.startsWith('data:')) {
       setImmediate(() => { const i = s.indexOf('base64,'); done(i >= 0 ? Buffer.from(s.slice(i + 7), 'base64') : Buffer.alloc(0)); });
     } else if (s) {
-      vfs.readFile(resolvePath(s), (e, d) => e ? done(null, true) : done(d));
+      vfsReadQueued(resolvePath(s), (e, d) => e ? done(null, true) : done(d));
     }
   }
   decode() { return Promise.resolve(); }
 }
+const VFS_MAX_INFLIGHT = Math.max(1, parseInt((typeof proc !== 'undefined' && proc.env && proc.env.PMZ_VFS_CONCURRENCY) || '6', 10) || 6);
+let vfsInflight = 0;
+const vfsReadQueue = [];
+function drainVfsReadQueue() {
+  while (vfsInflight < VFS_MAX_INFLIGHT && vfsReadQueue.length > 0) {
+    const job = vfsReadQueue.shift();
+    vfsInflight++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      vfsInflight = Math.max(0, vfsInflight - 1);
+      drainVfsReadQueue();
+    };
+    try {
+      vfs.readFile(job.path, (e, d) => {
+        release();
+        job.cb(e, d);
+      });
+    } catch (err) {
+      release();
+      job.cb(err);
+    }
+  }
+}
+function vfsReadQueued(p, cb) {
+  vfsReadQueue.push({ path: p, cb });
+  drainVfsReadQueue();
+}
 function readFileWithAudioFallback(p, cb) {
-  vfs.readFile(p, (e, d) => {
+  vfsReadQueued(p, (e, d) => {
     if (!e || e.code !== 'ENOENT') return cb(e, d);
     let alts = null;
     if (/\.ogg$/i.test(p)) alts = [p.slice(0, -4) + '.m4a', p.slice(0, -4) + '.mp3', p.slice(0, -4) + '.wav'];
@@ -325,7 +354,7 @@ function readFileWithAudioFallback(p, cb) {
     else if (/\.m4a$/i.test(p)) alts = [p.slice(0, -4) + '.ogg'];
     else if (/\.rpgmvm$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvo'];
     if (alts) {
-      for (const a of alts) { if (vfs.existsSync(a)) return vfs.readFile(a, cb); }
+      for (const a of alts) { if (vfs.existsSync(a)) return vfsReadQueued(a, cb); }
     }
     cb(e, d);
   });

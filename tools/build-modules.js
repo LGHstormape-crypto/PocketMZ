@@ -76,6 +76,7 @@ const TARGETS = [
       'patches/src/fixes/23-party-traits-cache.js',
       'patches/src/fixes/24-nrp-stateex-cache.js',
       'patches/src/fixes/25-battle-gauge-opt.js',
+      'patches/src/fixes/26-ll-standing-picture.js',
       'patches/src/fixes/99-footer.js',
     ],
   },
