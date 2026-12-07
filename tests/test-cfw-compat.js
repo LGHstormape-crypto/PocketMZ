@@ -71,9 +71,13 @@ function toBashPath(p) {
       fs.mkdirSync(path.join(fakeRoms, 'rpgmaker', 'TestGame'), { recursive: true });
       const fakePkg = path.join(tmp, 'pkg');
       fs.mkdirSync(fakePkg, { recursive: true });
+      const fakeBin = path.join(tmp, 'bin');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      // Stub ln -s to fail so Linux CI runners also exercise the no-symlink beta-only fallback
+      fs.writeFileSync(path.join(fakeBin, 'ln'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
       const envBp = toBashPath(path.join(REPO, 'scripts', 'pocketmz-env.sh'));
       const r = spawnSync(BASH, ['-c', `
-        export HOME="${toBashPath(tmp)}" POCKETMZ_ROMS="" PORTS_PARENT="${toBashPath(fakeRoms)}" POCKETMZ_PKG="${toBashPath(fakePkg)}" POCKETMZ_DATA="/tmp/pocketmz"
+        export PATH="${toBashPath(fakeBin)}:$PATH" HOME="/nonexistent" POCKETMZ_ROMS="" PORTS_PARENT="${toBashPath(fakeRoms)}" POCKETMZ_PKG="${toBashPath(fakePkg)}" POCKETMZ_DATA="/tmp/pocketmz"
         . "${envBp}"
         printf 'ROMS=%s\nDATA=%s\nSAVE=%s\n' "$POCKETMZ_ROMS" "$POCKETMZ_DATA" "$POCKETMZ_SAVE_BASE"
       `], { encoding: 'utf8', timeout: 30000 });

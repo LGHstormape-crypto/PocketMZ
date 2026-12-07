@@ -59,4 +59,7 @@ description: Build, validate, deploy, and release the universal PortMaster editi
   3. `pocketmz-audio-quirk.sh` 按 `/proc/device-tree/model` 与 `compatible` 白名单准确命中/不命中；
   4. RG DS Plus 上确认 `portsCtrl.dge` 单实例运行且携带 `PULSE_SERVER`；退出后 `ORPHANS=0`、`runapp=0`、`nds_esckey=0`；
   5. `640x480` / `720x720` / `1024x768` 等分辨率下 `displayMode`、`PMZ_SHADER=sharp->off` 与虚拟鼠标 `Select+L1` 正常。
-- **发版前检查**：生成 `SHA256SUMS` 并核验 `PocketMZ-beta-only-<VERSION>.tar.gz`、`beta-runtime-standalone.sqfs`（及双核心全量包若适用）完整；**未经用户明确指令，严禁执行 `git push` 或 `gh release`**。
+- **发版前检查**：
+  - 正式发版必须同时核对 Beta-only 与 Full 双核心版资产，避免覆盖/删除旧 Release 后断档；
+  - 生成 `SHA256SUMS` 并核验 `PocketMZ-beta-only-<VERSION>.tar.gz`、`PocketMZ-full-<VERSION>.tar.gz` 与 `beta-runtime-standalone.sqfs` 完整；
+  - **未经用户明确指令，严禁执行 `git push` 或 `gh release`**。
