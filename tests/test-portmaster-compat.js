@@ -309,6 +309,11 @@ function main() {
 
     // 7. Test pocketmz-maint.sh delete-game allows Game..v1 under non-/storage/roms and blocks .. & */*
     const maintPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-maint.sh'));
+    const maintBin = path.join(tmp, 'maint_bin');
+    fs.mkdirSync(maintBin, { recursive: true });
+    fs.writeFileSync(path.join(maintBin, 'pidof'), '#!/bin/sh\nexit 1\n');
+    fs.chmodSync(path.join(maintBin, 'pidof'), 0o755);
+    const maintPath = toPosix(maintBin) + ':' + (process.env.PATH || '');
     const maintRoms = path.join(tmp, 'mnt_sd', 'Roms');
     const gameDir = path.join(maintRoms, 'rpgmaker', 'Cat', 'Game..v1');
     fs.mkdirSync(gameDir, { recursive: true });
@@ -318,7 +323,7 @@ function main() {
     const maintOut = execFileSync(bash, [
       maintPosix, 'delete-game', 'Game..v1', toPosix(gameDir), 'keep-saves',
     ], {
-      env: { ...process.env, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_SAVE_BASE: toPosix(path.join(tmp, 'saves')), POCKETMZ_UI_LANG: 'en' },
+      env: { ...process.env, PATH: maintPath, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_SAVE_BASE: toPosix(path.join(tmp, 'saves')), POCKETMZ_UI_LANG: 'en' },
       encoding: 'utf8',
     });
     assert(maintOut.includes('OK '), 'delete-game must accept Game..v1 under POCKETMZ_ROMS: ' + maintOut);
@@ -326,7 +331,7 @@ function main() {
     let blocked = false;
     try {
       execFileSync(bash, [maintPosix, 'delete-game', '..', toPosix(maintRoms) + '/rpgmaker/..', 'keep-saves'], {
-        env: { ...process.env, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_UI_LANG: 'en' },
+        env: { ...process.env, PATH: maintPath, POCKETMZ_DATA: toPosix(maintRz), POCKETMZ_ROMS: toPosix(maintRoms), POCKETMZ_UI_LANG: 'en' },
         encoding: 'utf8',
       });
     } catch (_) { blocked = true; }
