@@ -64,6 +64,9 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     os.path.join(RZ, "root-sqfs/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    os.path.join(RZ, "beta/rt/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf",
+    "/usr/share/banana/banana/fonts/Inter-Regular.ttf",
     "/usr/config/emulationstation/resources/DroidSansFallbackFull.ttf",
     "/mnt/vendor/deep/nnddss/assets/fonts/SourceHanSansSC-Normal.ttf",
     "/mnt/vendor/bin/default.ttf",
@@ -818,7 +821,7 @@ class Menu:
                 self.font_path = p
                 break
         if not self.font_path:
-            for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/roms/ports/PortMaster", "/roms2/ports/PortMaster", "/userdata/roms/ports/PortMaster", "/mnt/mmc/MUOS/PortMaster", os.path.join(HERE, "launcher")):
+            for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/usr/share/banana/rnds/fonts", "/usr/share/banana/banana/fonts", "/roms/ports/PortMaster", "/roms2/ports/PortMaster", "/userdata/roms/ports/PortMaster", "/mnt/mmc/MUOS/PortMaster", os.path.join(HERE, "launcher")):
                 if not os.path.isdir(rdir):
                     continue
                 for root, _, files in os.walk(rdir):

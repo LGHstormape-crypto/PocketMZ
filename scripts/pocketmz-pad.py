@@ -25,6 +25,7 @@ ES_INPUT_CANDIDATES = (
 SYS_GCDB_CANDIDATES = (
     "/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt",
     "/usr/config/SDL-GameControllerDB/gamecontrollerdb.txt",
+    "/usr/share/banana/portmaster/gamecontrollerdb.txt",
     "/roms/ports/PortMaster/gamecontrollerdb.txt",
     "/roms2/ports/PortMaster/gamecontrollerdb.txt",
     "/userdata/roms/ports/PortMaster/gamecontrollerdb.txt",
@@ -207,6 +208,16 @@ def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
     es_p = es_path or first_existing(ES_INPUT_CANDIDATES)
     sys_p = sys_gcdb_path or (cf_db if cf_db and os.path.isfile(cf_db) else first_existing(SYS_GCDB_CANDIDATES))
     env_cfg = os.environ.get("SDL_GAMECONTROLLERCONFIG", "").strip()
+    mod_banana = os.environ.get("PMZ_MOD_BANANA_OS", "/usr/share/banana/portmaster/mod_BananaOS.txt")
+    banana_line = ""
+    if not es_p and mod_banana and os.path.isfile(mod_banana):
+        try:
+            m = re.search(r'^BANANA_PAD_MAPPING="([^"]+)"', open(mod_banana, "r", encoding="utf-8", errors="replace").read(), re.M)
+            if m:
+                guid_m = re.search(r'^BANANA_PAD_GUID="([^"]+)"', open(mod_banana, "r", encoding="utf-8", errors="replace").read(), re.M)
+                banana_line = m.group(1).replace("${BANANA_PAD_GUID}", guid_m.group(1) if guid_m else "190000004b4800000111000000010000")
+        except OSError:
+            pass
 
     def mtime_str(p):
         try:
@@ -214,7 +225,7 @@ def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
         except OSError:
             return "0"
 
-    header = f"# pmz-pad:{mtime_str(es_p)}:{mtime_str(sys_p)}:{len(env_cfg)}"
+    header = f"# pmz-pad:{mtime_str(es_p)}:{mtime_str(sys_p)}:{len(env_cfg)}:{1 if banana_line else 0}"
     if os.path.isfile(out_path):
         try:
             with open(out_path, "r", encoding="utf-8") as f:
@@ -225,6 +236,9 @@ def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
             pass
 
     lines = build_db(es_p, sys_p)
+    if banana_line:
+        b_guid = banana_line.split(",", 1)[0]
+        lines = [banana_line] + [ln for ln in lines if not ln.startswith(b_guid + ",")]
     if not es_p and env_cfg:
         env_lines = [ln.strip() for ln in env_cfg.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
         if env_lines:
