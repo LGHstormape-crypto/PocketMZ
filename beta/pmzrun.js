@@ -1327,8 +1327,16 @@ def('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.
 def('location', { href: 'file://' + GAME + '/index.html', protocol: 'file:', host: '', hostname: '', pathname: GAME + '/index.html', search: '', hash: '', origin: 'file://', reload: noop });
 def('addEventListener', (t, f) => addL(winListeners, t, f)); def('removeEventListener', (t, f) => remL(winListeners, t, f));
 def('dispatchEvent', ev => { fire(winListeners, ev.type, ev); });
-def('innerWidth', 640); def('innerHeight', 480); def('outerWidth', 640); def('outerHeight', 480); def('devicePixelRatio', 1);
-def('screen', { width: 640, height: 480, availWidth: 640, availHeight: 480 });
+const getDW = () => (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth > 0) ? glInfo.drawableWidth : 640;
+const getDH = () => (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight > 0) ? glInfo.drawableHeight : 480;
+function defDyn(k, getter) { Object.defineProperty(globalThis, k, { get: getter, configurable: true, enumerable: true }); }
+defDyn('innerWidth', getDW); defDyn('innerHeight', getDH); defDyn('outerWidth', getDW); defDyn('outerHeight', getDH); def('devicePixelRatio', 1);
+def('screen', {
+  get width() { return getDW(); },
+  get height() { return getDH(); },
+  get availWidth() { return getDW(); },
+  get availHeight() { return getDH(); },
+});
 def('scrollTo', noop); def('focus', noop); def('alert', noop); def('close', noop); def('open', noop);
 def('getComputedStyle', () => new Proxy({}, { get: () => '' }));
 def('matchMedia', () => ({ matches: false, addListener: noop, removeListener: noop, addEventListener: noop }));
@@ -1496,6 +1504,12 @@ function overlayFrame(gameDrew, now) {
       return { x0, y0, w: Math.min(640 - x0 * 2, vw), h: Math.min(480 - y0 * 2, vh) };
     };
     ov = require(path.join(BETA_DIR, 'overlay.js')).create({ doc, getCursor, getViewport });
+    if (typeof ov.setTransform === 'function') {
+      const dw0 = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640;
+      const dh0 = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480;
+      const ws0 = Math.min(dw0 / ov.W, dh0 / ov.H);
+      ov.setTransform((dw0 - ov.W * ws0) / 2, (dh0 - ov.H * ws0) / 2, ws0);
+    }
     ovTex = PIXI.Texture.from(ov.canvas); ovSprite = new PIXI.Sprite(ovTex); ovCont = new PIXI.Container(); ovCont.addChild(ovSprite);
     // warm-up at boot (invisible): texture allocation / first render of the overlay path cost ~0.7 s when the menu is opened for the first time
     const R0 = MV ? Graphics._renderer : Graphics.app.renderer, last0 = R0._lastObjectRendered; ovSprite.alpha = 0; ovTex.baseTexture.update();
@@ -1524,9 +1538,11 @@ function overlayFrame(gameDrew, now) {
       const dw = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640;
       const dh = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480;
       const ws = Math.min(dw / ov.W, dh / ov.H), wx = (dw - ov.W * ws) / 2, wy = (dh - ov.H * ws) / 2;
+      if (typeof ov.setTransform === 'function') ov.setTransform(wx, wy, ws);
       ovSprite.scale.set(ws * gw / Math.max(1, rect.width), ws * gh / Math.max(1, rect.height));
       ovSprite.position.set((wx - rect.left) * gw / Math.max(1, rect.width), (wy - rect.top) * gh / Math.max(1, rect.height));
     } else {
+      if (typeof ov.setTransform === 'function') ov.setTransform(0, 0, 1);
       const s = Math.min(ov.W / gw, ov.H / gh);
       ovSprite.scale.set(1 / s);
       ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);

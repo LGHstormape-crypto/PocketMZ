@@ -245,9 +245,19 @@ function create(opts) {
     ctx.restore();
   }
 
+  let tfWx = 0, tfWy = 0, tfWs = 1;
+  function setTransform(wx, wy, ws) {
+    tfWx = Number.isFinite(wx) ? wx : 0;
+    tfWy = Number.isFinite(wy) ? wy : 0;
+    tfWs = (Number.isFinite(ws) && ws > 0) ? ws : 1;
+  }
+
   function drawCursor(cur) {
+    const ws = tfWs > 0 ? tfWs : 1;
+    const ox = (cur.x - tfWx) / ws;
+    const oy = (cur.y - tfWy) / ws;
     ctx.save();
-    ctx.translate(cur.x + 0.5, cur.y + 0.5);
+    ctx.translate(ox + 0.5, oy + 0.5);
     ctx.beginPath();
     ctx.moveTo(0, 0); ctx.lineTo(0, 17); ctx.lineTo(4.5, 13); ctx.lineTo(7.5, 19);
     ctx.lineTo(10, 17.8); ctx.lineTo(7, 11.8); ctx.lineTo(12.5, 11.8);
@@ -259,7 +269,7 @@ function create(opts) {
     ctx.restore();
   }
 
-  const api = { canvas, update, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
+  const api = { canvas, update, setTransform, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
   let lastInterDomSig = '', lastCurSig = '';
   const isFpsElem = (el, css, txt) => !!(el && el.tagName === 'DIV' &&
     (el.id === 'pmzFps' || (css.left === '4px' && css.top === '4px')) &&

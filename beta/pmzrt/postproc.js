@@ -122,6 +122,14 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
     if (fs) { try { pmz.deleteShader(fs); } catch (_) {} fs = 0; }
     texW = 0; texH = 0; compiledMode = '';
     uTex = -1; uTexSize = -1; uOutSize = -1;
+    if (gl) {
+      if (!gl._fb) {
+        try { pmz.bindFramebuffer(0x8D40, 0); } catch (_) {}
+      }
+      gl._clearFrames = 3;
+      if (typeof gl._applyViewport === 'function') gl._applyViewport();
+      if (typeof gl._applyScissor === 'function') gl._applyScissor();
+    }
   }
 
   function ensureResources(gl, cw, ch) {
