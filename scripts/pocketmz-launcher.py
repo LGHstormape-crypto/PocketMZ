@@ -112,6 +112,12 @@ I18N = {
         "del_ask": lambda t: "删除「%s」？\n会删除原游戏文件夹和运行副本。" % t,
         "del_keep": "删游戏(保留存档)", "del_all": "连存档彻底删除",
         "del_all_confirm": lambda t: "确定连同「%s」的存档一起彻底删除？此操作无法恢复！" % t,
+        "reset_game_btn": "重置此游戏设置（保留存档）",
+        "reset_game_ask": lambda t: "重置「%s」的 PocketMZ 设置（滤镜、分辨率、显示模式等）？\n存档与游戏本体将完整保留。" % t,
+        "reset_game_ok": "已重置此游戏设置（存档已保留）。",
+        "reset_all": "重置所有设置（保留全部存档）",
+        "reset_all_ask": "将全局默认设置恢复为出厂默认值，并清除全部单游戏单独设置（滤镜/分辨率/显示模式等）？\n全部存档与游戏本体将完整保留。",
+        "reset_all_ok": "已重置所有设置（全部存档已保留）。",
         "deleting": "正在删除…",
         "settings": "设置", "scan": "刷新游戏列表", "defaults": "游戏默认设置", "saves": "存档",
         "runtime": "运行环境", "about": "关于", "exit": "返回游戏列表",
@@ -149,6 +155,12 @@ I18N = {
         "del_ask": lambda t: "「%s」を削除しますか？\nゲーム本体とコピーを削除します。" % t,
         "del_keep": "ゲーム削除(セーブ残す)", "del_all": "セーブも含め完全削除",
         "del_all_confirm": lambda t: "「%s」のセーブデータも完全に削除しますか？元に戻せません！" % t,
+        "reset_game_btn": "このゲームの設定をリセット（セーブ保持）",
+        "reset_game_ask": lambda t: "「%s」の PocketMZ 設定（シェーダー・解像度・画面表示など）をリセットしますか？\nセーブデータとゲーム本体はそのまま残ります。" % t,
+        "reset_game_ok": "このゲームの設定をリセットしました（セーブは保持）。",
+        "reset_all": "すべての設定をリセット（全セーブ保持）",
+        "reset_all_ask": "既定設定を初期化し、すべてのゲームの個別設定をリセットしますか？\nすべてのセーブデータとゲーム本体はそのまま残ります。",
+        "reset_all_ok": "すべての設定をリセットしました（全セーブは保持）。",
         "deleting": "削除中…",
         "settings": "設定", "scan": "リスト更新", "defaults": "ゲームの既定設定", "saves": "セーブデータ",
         "runtime": "実行環境", "about": "このアプリについて", "exit": "ゲーム一覧に戻る",
@@ -187,6 +199,12 @@ I18N = {
         "del_ask": lambda t: "Delete \"%s\"?\nRemoves the game folder and thin copy." % t,
         "del_keep": "Delete (keep saves)", "del_all": "Delete with saves",
         "del_all_confirm": lambda t: "Permanently delete \"%s\" AND all its saves? This cannot be undone!" % t,
+        "reset_game_btn": "Reset game settings (keep saves)",
+        "reset_game_ask": lambda t: "Reset PocketMZ settings for \"%s\" (shader, scale, display mode)?\nSaves and game files are kept." % t,
+        "reset_game_ok": "Game settings reset (saves kept).",
+        "reset_all": "Reset all settings (keep all saves)",
+        "reset_all_ask": "Reset global defaults and all per-game PocketMZ settings?\nAll saves and game files are kept.",
+        "reset_all_ok": "All settings reset (all saves kept).",
         "deleting": "Deleting…",
         "settings": "Settings", "scan": "Refresh game list", "defaults": "Game defaults", "saves": "Saves",
         "runtime": "Runtime", "about": "About", "exit": "Back to games",
@@ -281,6 +299,48 @@ def save_settings(s):
     except OSError as e:
         sys.stderr.write("write settings.json failed: %s\n" % e)
         return False
+
+
+def _unlink_if_exists(path):
+    try:
+        if os.path.isfile(path) or os.path.islink(path):
+            os.unlink(path)
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def reset_game_settings(gid, data_root=None):
+    """Remove per-game pocketmz.json and env only; never touch saves or game data."""
+    root = data_root or RZ
+    gbase = os.path.join(root, "games", str(gid))
+    removed = 0
+    for rel in (os.path.join("game", "pocketmz.json"), "env"):
+        if _unlink_if_exists(os.path.join(gbase, rel)):
+            removed += 1
+    return removed
+
+
+def reset_all_settings(data_root=None):
+    """Reset global settings.json to DEFAULTS and clear all per-game settings; never touch saves."""
+    global RZ
+    old_rz = RZ
+    if data_root:
+        RZ = data_root
+    try:
+        s = dict(DEFAULTS)
+        ok = save_settings(s)
+        games_dir = os.path.join(RZ, "games")
+        cleared = 0
+        if os.path.isdir(games_dir):
+            for entry in os.listdir(games_dir):
+                gpath = os.path.join(games_dir, entry)
+                if os.path.isdir(gpath):
+                    cleared += reset_game_settings(entry, data_root=RZ)
+        return ok, s, cleared
+    finally:
+        RZ = old_rz
 
 
 def read_version():
@@ -407,6 +467,35 @@ def selftest():
     assert (dw, dh, len(drgba)) == (2, 2, 16)
     assert drgba[:8] == b"\x01\x02\x03\x04\x05\x06\x07\x08"
     assert drgba[8:16] == b"\x10\x20\x30\x40\x11\x22\x33\x44"
+    # verify reset_game_settings & reset_all_settings keep saves and game data untouched
+    for gid in ("g1", "g2"):
+        os.makedirs(os.path.join(RZ, "games", gid, "game", "www", "save"), exist_ok=True)
+        os.makedirs(os.path.join(RZ, "games", gid, "game", "data"), exist_ok=True)
+        os.makedirs(os.path.join(RZ, "games", gid, "save-backups"), exist_ok=True)
+        with open(os.path.join(RZ, "games", gid, "game", "pocketmz.json"), "w") as f:
+            f.write('{"shader":"sharp","displayMode":"cover"}')
+        with open(os.path.join(RZ, "games", gid, "env"), "w") as f:
+            f.write("POCKETMZ_DISPLAY_MODE=integer\n")
+        with open(os.path.join(RZ, "games", gid, "game", "www", "save", "file1.rpgsave"), "w") as f:
+            f.write("save-" + gid)
+        with open(os.path.join(RZ, "games", gid, "game", "data", "System.json"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(RZ, "games", gid, "save-backups", "bk.txt"), "w") as f:
+            f.write("bk-" + gid)
+    assert reset_game_settings("g1") == 2
+    assert not os.path.exists(os.path.join(RZ, "games", "g1", "game", "pocketmz.json"))
+    assert not os.path.exists(os.path.join(RZ, "games", "g1", "env"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g1", "game", "www", "save", "file1.rpgsave"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g1", "save-backups", "bk.txt"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g1", "game", "data", "System.json"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g2", "game", "pocketmz.json"))
+    save_settings(dict(DEFAULTS, displayMode="cover", smooth=True, defaultFps=60))
+    ok_all, s_all, cleared_all = reset_all_settings()
+    assert ok_all and s_all == DEFAULTS and load_settings() == DEFAULTS and cleared_all == 2
+    assert not os.path.exists(os.path.join(RZ, "games", "g2", "game", "pocketmz.json"))
+    assert not os.path.exists(os.path.join(RZ, "games", "g2", "env"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g2", "game", "www", "save", "file1.rpgsave"))
+    assert os.path.isfile(os.path.join(RZ, "games", "g2", "game", "data", "System.json"))
     print("launcher+settings selftest ok")
     return 0
 
@@ -1539,7 +1628,19 @@ class Menu:
              "show": lambda v: {"nw": "NW.js", "beta": "β" if has_nw() else "β (β-only)", "auto": T["rt_auto"]}.get(v, "β (β-only)")},
             {"label": T["d_test"], "cycle": "testMode", "opts": [False, True],
              "show": lambda v: T["on"] if v else T["off"]},
+            {"label": T["reset_all"], "fn": self.do_reset_all},
         ], note=T["d_note"], hint=T["hint_cycle"])
+
+    def do_reset_all(self):
+        def finish():
+            ok, s, _ = reset_all_settings()
+            if ok:
+                self.cfg = s
+                self.apply_language()
+                if len(self.stack) > 1:
+                    self.stack[1] = self.defaults_page()
+            self.show_result(ok, T["reset_all_ok"] if ok else T["exit_code"].format(1))
+        self.confirm_modal(T["reset_all_ask"], finish, warn=True)
 
     def saves_page(self):
         return self.page(T["saves"], [
@@ -1716,14 +1817,19 @@ class Menu:
 
             self.run_async(T["deleting"], work, done)
 
+        def do_reset_game():
+            reset_game_settings(gid)
+            self.show_result(True, T["reset_game_ok"])
+
         self.modal = {
             "text": T["del_ask"](title), "rows": None, "warn": False, "on_close": None,
             "buttons": [
+                (T["reset_game_btn"], lambda: self.confirm_modal(T["reset_game_ask"](title), do_reset_game), False),
                 (T["del_keep"], lambda: run_del("keep-saves"), False),
                 (T["del_all"], lambda: self.confirm_modal(T["del_all_confirm"](title), lambda: run_del("delete-all"), warn=True), True),
                 (T["cancel"], lambda: None, False),
             ],
-            "btn_idx": 2,
+            "btn_idx": 3,
         }
         self.dirty = True
 

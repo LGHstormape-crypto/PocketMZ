@@ -89,13 +89,22 @@ function fragmentSource(mode) {
 
 function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
   let mode = 'off';
-  let fbo = 0, tex = 0, rb = 0, vbo = 0, prog = 0, vs = 0, fs = 0;
+  let fbo = 0, tex = 0, rb = 0, vbo = 0, ppVao = 0, prog = 0, vs = 0, fs = 0;
   let uTex = -1, uTexSize = -1, uOutSize = -1;
   let texW = 0, texH = 0, texFilter = 0x2601, compiledMode = '';
+
+  function currentVaoId(gl) {
+    if (gl && gl._bound && gl._bound.vao) return gl._bound.vao._id || 0;
+    if (gl && gl._hasVao && typeof pmz.getIntegerv === 'function') {
+      try { return pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+    return 0;
+  }
 
   function dispose() {
     const gl = getGL();
     if (gl) gl._defaultFboId = 0;
+    if (ppVao) { try { if (typeof pmz.deleteVertexArray === 'function') pmz.deleteVertexArray(ppVao); } catch (_) {} ppVao = 0; }
     if (fbo) { try { pmz.deleteFramebuffer(fbo); } catch (_) {} fbo = 0; }
     if (tex) { try { pmz.deleteTexture(tex); } catch (_) {} tex = 0; }
     if (rb) { try { pmz.deleteRenderbuffer(rb); } catch (_) {} rb = 0; }
@@ -108,11 +117,32 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
   }
 
   function ensureResources(gl, cw, ch) {
+    const useVao = !!(gl && gl._hasVao && typeof pmz.createVertexArray === 'function' && typeof pmz.bindVertexArray === 'function');
     if (!vbo) {
       vbo = pmz.createBuffer();
       const prevAb = gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+      const prevVaoId = useVao ? currentVaoId(gl) : 0;
+      if (useVao && !ppVao) {
+        ppVao = pmz.createVertexArray();
+        pmz.bindVertexArray(ppVao);
+      }
       pmz.bindBuffer(0x8892, vbo);
       pmz.bufferData(0x8892, new Float32Array([-1, -1, 3, -1, -1, 3]), 0x88E4);
+      if (ppVao) {
+        pmz.enableVertexAttribArray(0);
+        pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+        pmz.bindVertexArray(prevVaoId);
+      }
+      pmz.bindBuffer(0x8892, prevAb);
+    } else if (useVao && !ppVao) {
+      const prevAb = gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+      const prevVaoId = currentVaoId(gl);
+      ppVao = pmz.createVertexArray();
+      pmz.bindVertexArray(ppVao);
+      pmz.bindBuffer(0x8892, vbo);
+      pmz.enableVertexAttribArray(0);
+      pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+      pmz.bindVertexArray(prevVaoId);
       pmz.bindBuffer(0x8892, prevAb);
     }
     if (compiledMode !== mode) {
@@ -216,6 +246,9 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const prevFb = gl._fb ? gl._fb._id : (gl._defaultFboId || 0);
       const prevProg = gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
       const prevAb = gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+      const canBindVao = typeof pmz.bindVertexArray === 'function';
+      const useVao = !!(gl._hasVao && canBindVao);
+      const prevVaoId = useVao ? currentVaoId(gl) : 0;
       const prevActUnit = gl._activeUnit || 0;
       pmz.activeTexture(0x84C0);
       const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
@@ -223,12 +256,16 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const prevBlend = pmz.isEnabled(0x0BE2);
       const prevDepth = pmz.isEnabled(0x0B71);
       const prevStencil = pmz.isEnabled(0x0B90);
+      const prevCull = pmz.isEnabled(0x0B44);
+      const prevColorMask = typeof pmz.getBooleanv === 'function' ? pmz.getBooleanv(0x0C22, 4) : null;
 
       pmz.bindFramebuffer(0x8D40, 0);
       if (prevScissor) pmz.disable(0x0C11);
       if (prevBlend) pmz.disable(0x0BE2);
       if (prevDepth) pmz.disable(0x0B71);
       if (prevStencil) pmz.disable(0x0B90);
+      if (prevCull) pmz.disable(0x0B44);
+      if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 
       pmz.viewport(0, 0, dw, dh);
       pmz.clearColor(0, 0, 0, 1);
@@ -246,15 +283,25 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       if (uTexSize >= 0) pmz.uniform2f(uTexSize, cw, ch);
       if (uOutSize >= 0) pmz.uniform2f(uOutSize, m[2], m[3]);
 
-      pmz.bindBuffer(0x8892, vbo);
-      pmz.enableVertexAttribArray(0);
-      pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+      if (useVao && ppVao) {
+        pmz.bindVertexArray(ppVao);
+      } else {
+        if (canBindVao && (useVao || prevVaoId)) pmz.bindVertexArray(0);
+        pmz.bindBuffer(0x8892, vbo);
+        pmz.enableVertexAttribArray(0);
+        pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+      }
       pmz.drawArrays(0x0004, 0, 3);
 
+      if (useVao) pmz.bindVertexArray(prevVaoId);
       pmz.bindBuffer(0x8892, prevAb);
       pmz.bindTexture(0x0DE1, prevTex0);
       pmz.activeTexture(0x84C0 + prevActUnit);
       pmz.useProgram(prevProg);
+      if (prevColorMask && typeof pmz.colorMask === 'function') {
+        pmz.colorMask(!!prevColorMask[0], !!prevColorMask[1], !!prevColorMask[2], !!prevColorMask[3]);
+      }
+      if (prevCull) pmz.enable(0x0B44);
       if (prevScissor) pmz.enable(0x0C11);
       if (prevBlend) pmz.enable(0x0BE2);
       if (prevDepth) pmz.enable(0x0B71);
