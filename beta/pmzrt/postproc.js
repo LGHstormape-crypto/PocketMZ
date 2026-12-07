@@ -11,10 +11,18 @@ const VERTEX_SRC = [
   '}',
 ].join('\n');
 
+const PREC_HEADER = [
+  '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+  'precision highp float;',
+  '#else',
+  'precision mediump float;',
+  '#endif',
+].join('\n');
+
 function fragmentSource(mode) {
   if (mode === 'sharp') {
     return [
-      'precision mediump float;',
+      PREC_HEADER,
       'uniform sampler2D u_tex;',
       'uniform vec2 u_texSize;',
       'uniform vec2 u_outSize;',
@@ -32,7 +40,7 @@ function fragmentSource(mode) {
   }
   if (mode === 'lcd') {
     return [
-      'precision mediump float;',
+      PREC_HEADER,
       'uniform sampler2D u_tex;',
       'uniform vec2 u_texSize;',
       'uniform vec2 u_outSize;',
@@ -49,7 +57,7 @@ function fragmentSource(mode) {
   }
   if (mode === 'crt') {
     return [
-      'precision mediump float;',
+      PREC_HEADER,
       'uniform sampler2D u_tex;',
       'uniform vec2 u_texSize;',
       'uniform vec2 u_outSize;',
@@ -65,7 +73,7 @@ function fragmentSource(mode) {
   }
   if (mode === 'cas') {
     return [
-      'precision mediump float;',
+      PREC_HEADER,
       'uniform sampler2D u_tex;',
       'uniform vec2 u_texSize;',
       'uniform vec2 u_outSize;',
@@ -287,6 +295,10 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       if (uTexSize >= 0) pmz.uniform2f(uTexSize, cw, ch);
       if (uOutSize >= 0) pmz.uniform2f(uOutSize, m[2], m[3]);
 
+      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
+      const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);
+      const prevAttr0 = (curVaoObj && curVaoObj._attribState) ? curVaoObj._attribState[0] : null;
+
       if (useVao && ppVao) {
         pmz.bindVertexArray(ppVao);
       } else {
@@ -297,7 +309,17 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       }
       pmz.drawArrays(0x0004, 0, 3);
 
-      if (useVao) pmz.bindVertexArray(prevVaoId);
+      if (useVao && ppVao) {
+        pmz.bindVertexArray(prevVaoId);
+      } else {
+        if (prevAttr0 && prevAttr0.buf && !prevAttr0.buf._deleted && prevAttr0.buf._id) {
+          pmz.bindBuffer(0x8892, prevAttr0.buf._id);
+          pmz.vertexAttribPointer(0, prevAttr0.size, prevAttr0.type, prevAttr0.normalized, prevAttr0.stride, prevAttr0.offset);
+        }
+        if (!prevAttr0En && typeof pmz.disableVertexAttribArray === 'function') {
+          pmz.disableVertexAttribArray(0);
+        }
+      }
       pmz.bindBuffer(0x8892, prevAb);
       pmz.bindTexture(0x0DE1, prevTex0);
       pmz.activeTexture(0x84C0 + prevActUnit);

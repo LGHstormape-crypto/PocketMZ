@@ -20,13 +20,21 @@ import xml.etree.ElementTree as ET
 ES_INPUT_CANDIDATES = (
     "/storage/.config/emulationstation/es_input.cfg",
     "/usr/config/emulationstation/es_input.cfg",
+    "/userdata/system/configs/emulationstation/es_input.cfg",
 )
 SYS_GCDB_CANDIDATES = (
     "/storage/.config/SDL-GameControllerDB/gamecontrollerdb.txt",
     "/usr/config/SDL-GameControllerDB/gamecontrollerdb.txt",
     "/roms/ports/PortMaster/gamecontrollerdb.txt",
+    "/roms2/ports/PortMaster/gamecontrollerdb.txt",
+    "/userdata/roms/ports/PortMaster/gamecontrollerdb.txt",
     "/opt/system/Tools/PortMaster/gamecontrollerdb.txt",
+    "/mnt/mmc/MUOS/PortMaster/gamecontrollerdb.txt",
+    "/mnt/sdcard/MUOS/PortMaster/gamecontrollerdb.txt",
+    "/mnt/union/ROMS/Ports/PortMaster/gamecontrollerdb.txt",
     "/mnt/mmc/Roms/PORTS/PortMaster/gamecontrollerdb.txt",
+    "/mnt/sdcard/Ports/PortMaster/gamecontrollerdb.txt",
+    "/mnt/mmc/Ports/PortMaster/gamecontrollerdb.txt",
 )
 OUT_DB = os.environ.get("PMZ_PAD_DB") or "/tmp/pmz-gamecontrollerdb.txt"
 
@@ -194,8 +202,11 @@ def build_db(es_path, sys_gcdb_path):
 
 
 def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
+    cf = os.environ.get("controlfolder", "").strip()
+    cf_db = os.path.join(cf, "gamecontrollerdb.txt") if cf else ""
     es_p = es_path or first_existing(ES_INPUT_CANDIDATES)
-    sys_p = sys_gcdb_path or first_existing(SYS_GCDB_CANDIDATES)
+    sys_p = sys_gcdb_path or (cf_db if cf_db and os.path.isfile(cf_db) else first_existing(SYS_GCDB_CANDIDATES))
+    env_cfg = os.environ.get("SDL_GAMECONTROLLERCONFIG", "").strip()
 
     def mtime_str(p):
         try:
@@ -203,7 +214,7 @@ def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
         except OSError:
             return "0"
 
-    header = f"# pmz-pad:{mtime_str(es_p)}:{mtime_str(sys_p)}"
+    header = f"# pmz-pad:{mtime_str(es_p)}:{mtime_str(sys_p)}:{len(env_cfg)}"
     if os.path.isfile(out_path):
         try:
             with open(out_path, "r", encoding="utf-8") as f:
@@ -214,6 +225,11 @@ def ensure_db(out_path=OUT_DB, es_path=None, sys_gcdb_path=None):
             pass
 
     lines = build_db(es_p, sys_p)
+    if not es_p and env_cfg:
+        env_lines = [ln.strip() for ln in env_cfg.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        if env_lines:
+            seen = set(env_lines)
+            lines = env_lines + [ln for ln in lines if ln not in seen]
     if not lines:
         return sys_p or ""
 

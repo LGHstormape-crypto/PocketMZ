@@ -179,7 +179,7 @@ class WebGLRenderingContext {
     this._exts = null; this._extObjs = {}; this.stubs = new Set();
     this._reg = { buf: new Map(), tex: new Map(), prog: new Map(), vao: new Map(), rb: new Map() };   // GL name -> WeakRef(wrapper), for getParameter(*_BINDING)
     this._activeUnit = 0;
-    this._defVao = { _eb: null, _attribs: [] };
+    this._defVao = { _eb: null, _attribs: [], _attribEnabled: {}, _attribState: {} };
     this._bound = { ab: null, tex2d: new Array(32).fill(null), texCube: new Array(32).fill(null), rb: null, prog: null, vao: null };
     this._allowFlush = !!(opts.allowFlush || (typeof process !== 'undefined' && process && process.env && process.env.PMZ_ALLOW_GL_FLUSH === '1'));
     this._gcStats = { buf: 0, tex: 0, fb: 0, rb: 0, prog: 0, shader: 0, vao: 0 };
@@ -825,10 +825,23 @@ class WebGLRenderingContext {
   uniformMatrix4fv(l, t, v) { if (l) this._pmz.uniformMatrix4fv(l._id, t, f32(v)); }
 
   // ---- vertex attributes / drawing ----
-  enableVertexAttribArray(i) { this._pmz.enableVertexAttribArray(i); }
-  disableVertexAttribArray(i) { this._pmz.disableVertexAttribArray(i); }
+  enableVertexAttribArray(i) {
+    const vao = this._bound.vao || this._defVao;
+    if (!vao._attribEnabled) vao._attribEnabled = {};
+    vao._attribEnabled[i] = true;
+    this._pmz.enableVertexAttribArray(i);
+  }
+  disableVertexAttribArray(i) {
+    const vao = this._bound.vao || this._defVao;
+    if (!vao._attribEnabled) vao._attribEnabled = {};
+    vao._attribEnabled[i] = false;
+    this._pmz.disableVertexAttribArray(i);
+  }
   vertexAttribPointer(i, s, t, n, st, o) {
-    (this._bound.vao || this._defVao)._attribs[i] = this._bound.ab;
+    const vao = this._bound.vao || this._defVao;
+    vao._attribs[i] = this._bound.ab;
+    if (!vao._attribState) vao._attribState = {};
+    vao._attribState[i] = { buf: this._bound.ab, size: s, type: t, normalized: !!n, stride: st, offset: o };
     this._pmz.vertexAttribPointer(i, s, t, n, st, o);
   }
   vertexAttrib1f(i, x) { this._pmz.vertexAttrib1f(i, x); }

@@ -76,6 +76,35 @@ FONT_CANDIDATES = [
 GAMEPAD_DB = os.environ.get("SDL_GAMECONTROLLERCONFIG_FILE") or "/tmp/pmz-gamecontrollerdb.txt"
 PROJECT_URL = "https://github.com/LGHstormape-crypto/PocketMZ"
 
+def layout_modal_buttons(bws, maxw, bgap, bh, bgap_y):
+    """Arrange modal buttons in 1 row, or 2x2 grid when 4 buttons exceed maxw."""
+    n = len(bws)
+    if n == 0:
+        return 1, [], 0, 0
+    row_w = sum(bws) + bgap * (n - 1)
+    if n == 4 and row_w > maxw:
+        half = max(24, (maxw - bgap) // 2)
+        col_w = [min(max(bws[0], bws[2]), half), min(max(bws[1], bws[3]), half)]
+        grid_w = col_w[0] + bgap + col_w[1]
+        rects = [
+            (0, 0, col_w[0], bh),
+            (col_w[0] + bgap, 0, col_w[1], bh),
+            (0, bh + bgap_y, col_w[0], bh),
+            (col_w[0] + bgap, bh + bgap_y, col_w[1], bh),
+        ]
+        return 2, rects, grid_w, 2 * bh + bgap_y
+    if row_w > maxw:
+        cap = max(24, (maxw - bgap * (n - 1)) // n)
+        bws = [min(w, cap) for w in bws]
+        row_w = sum(bws) + bgap * (n - 1)
+    rects = []
+    rx = 0
+    for w in bws:
+        rects.append((rx, 0, w, bh))
+        rx += w + bgap
+    return n, rects, row_w, bh
+
+
 # ---------- colours ----------
 BG = (0x14, 0x16, 0x1c)
 CARD = (0x23, 0x27, 0x33)
@@ -1866,12 +1895,17 @@ class Menu:
                 self.rrect_border(px, y, pw, row_h, S(6), S(2), ACCENT, CARD_SEL)
             else:
                 self.rrect(px, y, pw, row_h, S(6), CARD)
-            self.put(it["label"], 18, TEXT, px + S(16), y, row_h)
+            v_str = ""
             if "cycle" in it:
-                v = it["show"](self.cfg.get(it["cycle"]))
+                v_str = it["show"](self.cfg.get(it["cycle"]))
                 if i == pg["idx"]:
-                    v = "◀  " + v + "  ▶"
-                self.put(v, 18, ACCENT, px, y, row_h, "r", pw - S(16))
+                    v_str = "◀  " + v_str + "  ▶"
+            val_max = max(S(80), pw // 2 - S(16))
+            val_w = min(val_max, self.text_w(v_str, self.fs(18))) if v_str else S(24)
+            lbl_max = max(S(100), pw - S(48) - val_w)
+            self.put(self.fit(it["label"], self.fs(18), lbl_max), 18, TEXT, px + S(16), y, row_h)
+            if "cycle" in it:
+                self.put(self.fit(v_str, self.fs(18), val_max), 18, ACCENT, px, y, row_h, "r", pw - S(16))
             elif it.get("sub"):
                 self.put("›", 18, ACCENT if i == pg["idx"] else SECOND, px, y, row_h, "r", pw - S(16))
         yy = y0 + len(shown) * (row_h + gap) + S(4)
@@ -1895,13 +1929,15 @@ class Menu:
         buttons = d["buttons"]
         bh = int(px * 1.4) + S(8)
         bgap = S(12)
+        bgap_y = S(8)
         bws = [max(S(72), self.text_w(lbl, px) + 2 * S(12)) for lbl, _, _ in buttons]
-        row_w = sum(bws) + bgap * (len(bws) - 1)
+        cols, rects, btn_area_w, btn_area_h = layout_modal_buttons(bws, maxw, bgap, bh, bgap_y)
+        d["_cols"] = cols
         tw = max((self.text_w(ln, px) for ln in lines), default=0)
-        inner = min(maxw, max(tw, rows_w, row_w))
+        inner = min(maxw, max(tw, rows_w, btn_area_w))
         bw_ = inner + 2 * (pad_x + bd)
         body_h = lh * len(lines) + lh * len(rows) + (S(6) if lines and rows else 0)
-        bh_ = 2 * (pad_y + bd) + body_h + S(14) + bh
+        bh_ = 2 * (pad_y + bd) + body_h + S(14) + btn_area_h
         bx = (self.W - bw_) // 2
         by = (self.H - bh_) // 2
         edge = WARN if d["warn"] else ACCENT
@@ -1918,13 +1954,13 @@ class Menu:
             self.put(self.fit(v, px, vw), 15, TEXT, rx + lw + S(24), y, lh)
             y += lh
         y += S(14)
-        x = bx + (bw_ - row_w) // 2
-        for n, ((lbl, _, is_warn), w) in enumerate(zip(buttons, bws)):
+        x0 = bx + (bw_ - btn_area_w) // 2
+        for n, ((lbl, _, is_warn), (brx, bry, rw, rh)) in enumerate(zip(buttons, rects)):
             on = n == d["btn_idx"]
             bg = (WARN_BG if is_warn else ACCENT) if on else PANEL
-            self.rrect(x, y, w, bh, S(6), bg)
-            self.put(lbl, 15, WHITE if on else SECOND, x, y, bh, "c", w)
-            x += w + bgap
+            bx_btn, by_btn = x0 + brx, y + bry
+            self.rrect(bx_btn, by_btn, rw, rh, S(6), bg)
+            self.put(self.fit(lbl, px, max(S(24), rw - 2 * S(6))), 15, WHITE if on else SECOND, bx_btn, by_btn, rh, "c", rw)
 
     def draw_busy(self, text):
         S = self.S
@@ -1949,6 +1985,24 @@ class Menu:
         if self.modal:
             d = self.modal
             nbtn = len(d["buttons"])
+            if nbtn == 4 and d.get("_cols") == 2:
+                if a in ("left", "right"):
+                    d["btn_idx"] ^= 1
+                elif a in ("up", "down"):
+                    d["btn_idx"] ^= 2
+                elif a == "ok":
+                    _, cb, _ = d["buttons"][d["btn_idx"]]
+                    on_close = d["on_close"]
+                    self.modal = None
+                    cb()
+                    if on_close:
+                        on_close()
+                elif a == "back":
+                    self.modal = None
+                else:
+                    return
+                self.dirty = True
+                return
             if a in ("left", "up") and nbtn > 1:
                 d["btn_idx"] = (d["btn_idx"] - 1) % nbtn
             elif a in ("right", "down") and nbtn > 1:

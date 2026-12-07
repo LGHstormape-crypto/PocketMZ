@@ -90,12 +90,42 @@ const trig = { lefttrigger: false, righttrigger: false };
 const inputStats = { keydown: 0, keyup: 0, swallowed: 0, mousemove: 0, mousedown: 0, mouseup: 0 };
 const isMenuOpen = () => !!(ids.pmzMenu && !ids.pmzMenu.hidden);
 
-// ---------- virtual mouse (right stick + L3/R3 + physical USB/BT mouse) ----------
+// ---------- virtual mouse (right stick + L3/R3 + Select+L1 toggle + physical USB/BT mouse) ----------
 const vmouse = {
-  x: 320, y: 240, rx: 0, ry: 0,
+  x: 320, y: 240, rx: 0, ry: 0, lx: 0, ly: 0,
   left: false, right: false,
   btnSources: { left: new Set(), right: new Set() },
   visibleUntil: 0, lastStep: 0, initedPos: false, lastIntX: -1, lastIntY: -1,
+};
+let vmouseMode = false;
+const dpadMouse = { up: false, down: false, left: false, right: false };
+function setVirtualMouseMode(on, silent) {
+  const next = !!on;
+  if (next === vmouseMode) return vmouseMode;
+  vmouseMode = next;
+  releaseAllKeys();
+  releaseAllMouse();
+  dpadMouse.up = dpadMouse.down = dpadMouse.left = dpadMouse.right = false;
+  for (const dir of ['up', 'down', 'left', 'right']) stick[dir] = false;
+  const now = nowMs();
+  if (vmouseMode) {
+    ensureMousePos();
+    vmouse.visibleUntil = now + 3000;
+    moveMouseTo(vmouse.x, vmouse.y, now, true);
+  }
+  if (!silent) {
+    const menuApi = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+    if (menuApi && typeof menuApi.command === 'function') {
+      try { menuApi.command('vmouse ' + (vmouseMode ? '1' : '0')); } catch (e) {}
+    }
+  }
+  log('INPUT: vmouseMode=' + (vmouseMode ? '1' : '0'));
+  return vmouseMode;
+}
+globalThis.__pmzVmouse = {
+  get: () => vmouseMode,
+  set: (v, silent) => setVirtualMouseMode(v, silent),
+  toggle: () => setVirtualMouseMode(!vmouseMode),
 };
 function mouseBounds() {
   const dw = (glInfo && glInfo.drawableWidth) || 640, dh = (glInfo && glInfo.drawableHeight) || 480;
@@ -198,7 +228,29 @@ function stepVirtualMouse(now) {
     if (vmouse.left || vmouse.right) releaseAllMouse();
     return;
   }
-  if (rightStickMode !== 'mouse' || dt <= 0) return;
+  if (dt <= 0) return;
+  if (vmouseMode) {
+    const dx = (dpadMouse.right ? 1 : 0) - (dpadMouse.left ? 1 : 0);
+    const dy = (dpadMouse.down ? 1 : 0) - (dpadMouse.up ? 1 : 0);
+    if (dx || dy) {
+      const mag = Math.hypot(dx, dy);
+      const speed = 360 * mouseSpeedScale;
+      ensureMousePos();
+      moveMouseTo(vmouse.x + (dx / mag) * speed * dt, vmouse.y + (dy / mag) * speed * dt, now, false);
+      return;
+    }
+    const lnx = vmouse.lx / 32767, lny = vmouse.ly / 32767;
+    const lmag = Math.hypot(lnx, lny);
+    const DZ = 0.22;
+    if (lmag > DZ) {
+      ensureMousePos();
+      const t = Math.min(1, (lmag - DZ) / (1 - DZ));
+      const speed = (55 + 305 * t * t) * mouseSpeedScale;
+      moveMouseTo(vmouse.x + (lnx / lmag) * speed * dt, vmouse.y + (lny / lmag) * speed * dt, now, false);
+      return;
+    }
+  }
+  if (rightStickMode !== 'mouse') return;
   const nx = vmouse.rx / 32767, ny = vmouse.ry / 32767;
   const mag = Math.hypot(nx, ny);
   const DZ = 0.22;
@@ -209,7 +261,7 @@ function stepVirtualMouse(now) {
   moveMouseTo(vmouse.x + (nx / mag) * speed * dt, vmouse.y + (ny / mag) * speed * dt, now, false);
 }
 function getCursor() {
-  if (isMenuOpen() || nowMs() > vmouse.visibleUntil) return null;
+  if (isMenuOpen() || (!vmouseMode && nowMs() > vmouse.visibleUntil)) return null;
   ensureMousePos();
   return { x: Math.round(vmouse.x), y: Math.round(vmouse.y), down: vmouse.left || vmouse.right };
 }
@@ -277,9 +329,21 @@ function handleInput(e) {
             titleCombo();
             return;
           }
+          if ((b === 'leftshoulder' && btnDown.has('back')) || (b === 'back' && btnDown.has('leftshoulder'))) {
+            if (typeof setVirtualMouseMode === 'function') setVirtualMouseMode(!vmouseMode);
+            return;
+          }
         }
       } else {
         btnDown.delete(b);
+      }
+      if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+        if (b === 'dpup' || b === 'dpdown' || b === 'dpleft' || b === 'dpright') {
+          dpadMouse[b.slice(2)] = down;
+          return;
+        }
+        if (b === 'a') { (down ? mousePress : mouseRelease)('vmouse:a', 'left'); return; }
+        if (b === 'b') { (down ? mousePress : mouseRelease)('vmouse:b', 'right'); return; }
       }
       handleMapped(b, down);
       return; }
@@ -290,7 +354,14 @@ function handleInput(e) {
         handleMapped(a, on); return;
       }
       if (a === 'leftx' || a === 'lefty') {
+        if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
         const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';   // dead zone: on at 50 %, off at 35 % (hysteresis)
+        if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+          for (const dir of [neg, pos]) {
+            if (stick[dir]) { stick[dir] = false; const k = inputMap['stick:' + dir]; if (k) keyRelease('stick:' + dir, k); }
+          }
+          return;
+        }
         for (const [dir, active] of [[neg, v < -(stick[neg] ? 11500 : 16384)], [pos, v > (stick[pos] ? 11500 : 16384)]]) {
           if (active === stick[dir]) continue; stick[dir] = active;
           const k = inputMap['stick:' + dir]; if (k) (active ? keyPress : keyRelease)('stick:' + dir, k);
