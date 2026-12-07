@@ -7,7 +7,7 @@ working) and sends commands to the game over 127.0.0.1:9334 (PocketMZ_Menu.js co
 F1 is only visible here (gptokeyb has no name for it). Started / stopped by pocketmz-run.sh.
 
 Protocol, one line each: "f2 1" / "f2 0" (the game drops its keys while F2 is held, so F2+A
-does not also press OK), then: menu quit title save load slow ff1 ff0 pause fps vol+ vol- shot.
+does not also press OK), then: menu quit title save load slow ff1 ff0 pause fps vol+ vol- shot vmouse.
 Screenshots are taken here with grim (into /storage/roms/screenshots).
 
 Usage: pocketmz-hotkeys.py [device]   (default: the device named retrogame_joypad)
@@ -21,7 +21,7 @@ BTN = {305: "a", 304: "b", 307: "x", 308: "y", 310: "l1", 311: "r1", 312: "l2", 
        544: "up", 545: "down", 546: "left", 547: "right", 704: "f1"}
 # button pressed while F2 is held -> command
 COMBO = {"f1": "menu", "start": "quit", "select": "title", "l3": "save", "r3": "load",
-         "l1": "slow", "r1": "ff1", "a": "pause", "x": "shot", "y": "fps", "up": "vol+", "down": "vol-"}
+         "l1": "slow", "r1": "ff1", "a": "pause", "b": "vmouse", "x": "shot", "y": "fps", "up": "vol+", "down": "vol-"}
 EVENT = struct.Struct("llHHi")          # struct input_event on 64-bit: timeval, type, code, value
 GAME_COMMS = {"MainThread", "node", "nw"}
 

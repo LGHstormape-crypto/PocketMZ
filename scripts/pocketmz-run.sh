@@ -418,6 +418,22 @@ probe_stop() {
   rm -f /tmp/pmz-engine-probe.jsonl
   unset PMZ_PROBE_FILE
 }
+HK_PID=""
+hotkeys_start() {
+  [ -z "$MENU" ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$PMZ/pocketmz-hotkeys.py" ] || return 0
+  kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
+  command -v set_kill >/dev/null 2>&1 && set_kill set "${1:--9 nw}"
+  POCKETMZ_TITLE="$(basename -- "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
+  HK_PID=$!
+}
+hotkeys_stop() {
+  if [ -n "$HK_PID" ]; then
+    kill "$HK_PID" 2>/dev/null || true
+    wait "$HK_PID" 2>/dev/null || true
+    HK_PID=""
+    command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+  fi
+}
 # facts for the in-game menu's runtime item (the game's root does not see /storage): global default, β installed (image or dev overlay)
 case "$(gset runtime)" in nw|beta|auto) export POCKETMZ_RT_GLOBAL="$(gset runtime)" ;; *) export POCKETMZ_RT_GLOBAL=auto ;; esac
 if [ -x "$RZ/beta/run-pmzrun.sh" ] && { [ -f "$RZ/beta-runtime.sqfs" ] || [ -d "$RZ/beta/upper24" ]; }; then export POCKETMZ_BETA_INST=1; else export POCKETMZ_BETA_INST=0; fi
@@ -458,11 +474,13 @@ if [ "$RT" != nw ]; then
   echo 1 > /proc/sys/kernel/print-fatal-signals 2>/dev/null || true
   echo 1 > /proc/sys/debug/exception-trace 2>/dev/null || true
   probe_start beta
+  hotkeys_start "MainThread node"
   ts "beta start"; BT0=$SECONDS
   POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
     PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" "$RZ/beta/run-pmzrun.sh"
   BRC=$?; BDT=$((SECONDS - BT0))
   ts "beta exit $BRC after ${BDT}s"
+  hotkeys_stop
   probe_stop
   if [ -f "$BETA_WD_MARKER" ]; then
     echo "β stopped by memory watchdog ($(head -c 240 "$BETA_WD_MARKER" 2>/dev/null)) - skipping NW.js fallback"
@@ -635,12 +653,7 @@ echo "args: $(echo $NW_ARGS)"
 # Pass-through controls for NW.js (α fallback): -hotkey guide avoids swallowing Select (Shift)
 # so Select+X (menu) and Select+Start (quit) are handled directly by PocketMZ_Menu.js.
 # When POCKETMZ_HANDHELD_HOTKEYS=1 (internal handheld mode), also start pocketmz-hotkeys.py for F2 combos.
-if [ -z "$MENU" ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$PMZ/pocketmz-hotkeys.py" ]; then
-  kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
-  command -v set_kill >/dev/null 2>&1 && set_kill set "-9 nw"
-  POCKETMZ_TITLE="$(basename -- "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
-  HK_PID=$!
-fi
+hotkeys_start "-9 nw"
 set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 ts "nw start"
@@ -648,12 +661,9 @@ ts "nw start"
 NW_RC=$?
 ts "nw exit $NW_RC"
 if [ -n "$HK_PID" ]; then
-  kill "$HK_PID" 2>/dev/null || true
-  wait "$HK_PID" 2>/dev/null || true
-  HK_PID=""
+  hotkeys_stop
   $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
   "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
-  command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
 fi
 if [ "$NW_RC" -ne 0 ]; then
   msg "游戏运行异常退出 (rc=$NW_RC)"

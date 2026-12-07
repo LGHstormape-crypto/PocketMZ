@@ -37,7 +37,7 @@
         restore: "戻す", restored: "セーブを戻しました。タイトル画面に戻ります。", failed: "失敗しました：", ok: "OK",
         prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
         keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
-        stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (Select+L1)", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
+        stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
         stickMouse: "マウスポインタ", stickArrows: "矢印キー", none: "なし", arrows: "矢印キー",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
         reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
@@ -54,7 +54,7 @@
         restore: "Restore", restored: "Saves restored. Back to the title screen.", failed: "Failed: ", ok: "OK",
         prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
         keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
-        stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (Select+L1)", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
+        stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
         stickMouse: "Mouse pointer", stickArrows: "Arrow keys", none: "Nothing", arrows: "Arrow keys",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
         reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
@@ -71,7 +71,7 @@
         restore: "恢复", restored: "存档已恢复，回到标题画面。", failed: "失败：", ok: "好",
         prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
         keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
-        stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (Select+L1)", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
+        stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
         stickMouse: "鼠标指针", stickArrows: "方向键", none: "无", arrows: "方向键",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
         reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
@@ -614,9 +614,10 @@
     // Universal Port combos: Select + X toggles the PocketMZ menu, Select + Start quits.
     // On β, beta/pmzrun.js invokes PMZ_MENU.command("menu") directly; on NW.js, poll W3C Gamepad API.
     // When POCKETMZ_HANDHELD_HOTKEYS=1 (internal handheld mode), also connect to pocketmz-hotkeys.py on 127.0.0.1:9334.
-    const HK = ui.startsWith("ja") ? { pause: "一時停止", resume: "再開", slowOn: "スロー：オン", slowOff: "スロー：オフ", ff: "早送り", shot: "スクリーンショット保存", shotFail: "スクリーンショット失敗", vol: "音量 ", vmouseOn: "仮想マウス：オン (Select+L1)", vmouseOff: "仮想マウス：オフ" }
-        : ui.startsWith("en") ? { pause: "Paused", resume: "Resumed", slowOn: "Slow motion: on", slowOff: "Slow motion: off", ff: "Fast forward", shot: "Screenshot saved", shotFail: "Screenshot failed", vol: "Volume ", vmouseOn: "Virtual mouse: On (Select+L1)", vmouseOff: "Virtual mouse: Off" }
-        : { pause: "暂停", resume: "继续", slowOn: "慢动作：开", slowOff: "慢动作：关", ff: "快进", shot: "截图已保存", shotFail: "截图失败", vol: "音量 ", vmouseOn: "虚拟鼠标模式：开 (Select+L1)", vmouseOff: "虚拟鼠标模式：关" };
+    const VM_KEY = HANDHELD_HOTKEYS ? "F2+B" : "Select+L1";
+    const HK = ui.startsWith("ja") ? { pause: "一時停止", resume: "再開", slowOn: "スロー：オン", slowOff: "スロー：オフ", ff: "早送り", shot: "スクリーンショット保存", shotFail: "スクリーンショット失敗", vol: "音量 ", vmouseOn: "仮想マウス：オン (" + VM_KEY + ")", vmouseOff: "仮想マウス：オフ" }
+        : ui.startsWith("en") ? { pause: "Paused", resume: "Resumed", slowOn: "Slow motion: on", slowOff: "Slow motion: off", ff: "Fast forward", shot: "Screenshot saved", shotFail: "Screenshot failed", vol: "Volume ", vmouseOn: "Virtual mouse: On (" + VM_KEY + ")", vmouseOff: "Virtual mouse: Off" }
+        : { pause: "暂停", resume: "继续", slowOn: "慢动作：开", slowOff: "慢动作：关", ff: "快进", shot: "截图已保存", shotFail: "截图失败", vol: "音量 ", vmouseOn: "虚拟鼠标模式：开 (" + VM_KEY + ")", vmouseOff: "虚拟鼠标模式：关" };
     const canPush = () => !!(window.SceneManager && SceneManager._scene && !SceneManager.isSceneChanging() && !sceneIs("Scene_Boot"));
     const hkLog = [];
     const command = line => {
@@ -633,7 +634,14 @@
             return;
         }
         if (cmd === "menu") { if (open) hide(); else show(); return; }
-        if (cmd === "vmouse") { toast(arg === "1" ? HK.vmouseOn : HK.vmouseOff); return; }
+        if (cmd === "vmouse") {
+            if (arg === undefined && globalThis.__pmzVmouse && typeof globalThis.__pmzVmouse.toggle === "function") {
+                globalThis.__pmzVmouse.toggle();
+                return;
+            }
+            toast(arg === "1" ? HK.vmouseOn : HK.vmouseOff);
+            return;
+        }
         if (cmd === "quit") { quitGame(); return; }
         if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } return; }
         if (!HANDHELD_HOTKEYS) return;
