@@ -384,7 +384,8 @@ def sync_rpgmz_launchers(games, launch_dir=None, cfg_globs=None, runner_path=Non
 def main():
     os.makedirs(os.path.join(OUT, "covers"), exist_ok=True)
     cache_file = os.path.join(OUT, "scan-cache.json")
-    cache = read_json(cache_file) or {}
+    raw_cache = read_json(cache_file) or {}
+    cache = raw_cache.get("entries") if raw_cache.get("id_schema") == 2 and isinstance(raw_cache.get("entries"), dict) else {}
     new_cache = {}
     games, seen_paths, seen_keys = [], set(), set()
     for root_name, root in dedup_roots(ROOTS):
@@ -460,15 +461,15 @@ def main():
     games.sort(key=lambda g: (g["category"], g["title"]))
     lib_file = os.path.join(OUT, "library.json")
     old = read_json(lib_file)
-    if not (old and old.get("games") == games):     # unchanged: no rewrite (the menu reloads on change)
-        data = {"generated": int(time.time()), "games": games}
+    if not (old and old.get("id_schema") == 2 and old.get("games") == games):     # unchanged: no rewrite (the menu reloads on change)
+        data = {"id_schema": 2, "generated": int(time.time()), "games": games}
         tmp = lib_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, lib_file)
     try:
         with open(cache_file + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(new_cache, f, ensure_ascii=False)
+            json.dump({"id_schema": 2, "entries": new_cache}, f, ensure_ascii=False)
         os.replace(cache_file + ".tmp", cache_file)
     except OSError:
         pass

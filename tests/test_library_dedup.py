@@ -333,6 +333,40 @@ def test_utf8_game_id_cross_mount():
     assert lib.game_id('/mnt/sdcard/rpgmaker/  My:Game*Name?.  ') == "My_Game_Name_"
 
 
+def test_legacy_cache_and_library_invalidation():
+    lib = load_lib()
+    with tempfile.TemporaryDirectory() as tmp:
+        roms = os.path.join(tmp, "storage", "roms")
+        rm = os.path.join(roms, "rpgmaker")
+        gdir = os.path.join(rm, "アルミオシオンの医術師 ver.1.21", "アルミオシオンの医術師 ver.1.21")
+        make_mz_game(gdir, "アルミオシオンの医術師 ver1.21")
+
+        out_dir = os.path.join(tmp, "out")
+        os.makedirs(out_dir, exist_ok=True)
+        # Seed legacy library.json and scan-cache.json without id_schema
+        with open(os.path.join(out_dir, "library.json"), "w", encoding="utf-8") as f:
+            json.dump({"generated": 1, "games": [{"id": "ver.1.21-132ecc32", "dir": gdir}]}, f)
+        with open(os.path.join(out_dir, "scan-cache.json"), "w", encoding="utf-8") as f:
+            json.dump({rm: {"mtime": 9999999999, "games": []}}, f)
+
+        lib.RZ = os.path.join(tmp, "rz")
+        lib.OUT = out_dir
+        lib.LAUNCH_DIR = os.path.join(tmp, "no_rpgmz")
+        lib.ES_CFG_GLOBS = ()
+        lib.ROOTS = [("rpgmaker", rm)]
+        lib.main()
+
+        with open(os.path.join(out_dir, "library.json"), encoding="utf-8") as f:
+            new_lib = json.load(f)
+        assert new_lib.get("id_schema") == 2, new_lib
+        assert len(new_lib["games"]) == 1, new_lib
+        assert new_lib["games"][0]["id"] == "アルミオシオンの医術師 ver.1.21", new_lib["games"][0]
+
+        with open(os.path.join(out_dir, "scan-cache.json"), encoding="utf-8") as f:
+            new_cache = json.load(f)
+        assert new_cache.get("id_schema") == 2 and isinstance(new_cache.get("entries"), dict), new_cache
+
+
 def main():
     test_real_duplicate_roots_and_case_variants()
     test_simulated_exfat_and_symlink_alias()
@@ -340,6 +374,7 @@ def main():
     test_rpgmz_sync_gkd_and_port_isolation()
     test_fuseblk_case_variants_single_listdir()
     test_utf8_game_id_cross_mount()
+    test_legacy_cache_and_library_invalidation()
     print("test_library_dedup ok")
 
 
