@@ -367,6 +367,50 @@ def test_legacy_cache_and_library_invalidation():
         assert new_cache.get("id_schema") == 2 and isinstance(new_cache.get("entries"), dict), new_cache
 
 
+def test_stale_rpgmz_non_es_and_schema1_dedup():
+    with tempfile.TemporaryDirectory() as tmp:
+        lib = load_lib()
+        roms = os.path.join(tmp, "roms")
+        rm = os.path.join(roms, "rpgmaker")
+        gdir = os.path.join(rm, "AlphaMZ")
+        make_mz_game(gdir, "Alpha MZ Title")
+
+        launch_dir = os.path.join(tmp, "rpgmz")
+        os.makedirs(launch_dir, exist_ok=True)
+        # Cross-device leftover .rpgmz files with schema-1 ID and old /storage/roms path
+        with open(os.path.join(launch_dir, "Alpha MZ Title.rpgmz"), "w", encoding="utf-8") as f:
+            f.write("# RPG Maker MZ\ndir=/storage/roms/rpgmaker/AlphaMZ\nid=AlphaMZ-deadbeef\n")
+        with open(os.path.join(launch_dir, "OrphanGame.rpgmz"), "w", encoding="utf-8") as f:
+            f.write("# RPG Maker MZ\ndir=/storage/roms/rpgmaker/OrphanGame\nid=OrphanGame-12345678\n")
+
+        out_dir = os.path.join(tmp, "out")
+        rz_dir = os.path.join(tmp, "rz")
+        os.makedirs(rz_dir, exist_ok=True)
+        lib.RZ = rz_dir
+        lib.OUT = out_dir
+        lib.LAUNCH_DIR = launch_dir
+        lib.ES_CFG_GLOBS = ()
+        lib.ROOTS = [("rpgmaker", rm)]
+
+        # a. Non-ES mode (_should_sync_rpgmz returns False): zero missing/duplicate entries
+        with mock.patch.object(lib, "_should_sync_rpgmz", return_value=False):
+            lib.main()
+        with open(os.path.join(out_dir, "library.json"), encoding="utf-8") as f:
+            games_a = json.load(f)["games"]
+        assert len(games_a) == 1, f"non-ES mode must not surface stale .rpgmz: {games_a}"
+        assert games_a[0]["id"] == "AlphaMZ" and not games_a[0].get("missing")
+
+        # b. ES mode (sync_rpgmz_launchers active): dedup schema-1 match by title/folder, keep true orphan missing
+        with mock.patch.object(lib, "sync_rpgmz_launchers", return_value=(0, 0, 0)):
+            lib.main()
+        with open(os.path.join(out_dir, "library.json"), encoding="utf-8") as f:
+            games_b = json.load(f)["games"]
+        ids_b = {g["id"]: g for g in games_b}
+        assert len(games_b) == 2, f"expected 1 real + 1 true orphan in ES mode, got {games_b}"
+        assert "AlphaMZ" in ids_b and "AlphaMZ-deadbeef" not in ids_b
+        assert "OrphanGame-12345678" in ids_b and ids_b["OrphanGame-12345678"].get("missing") is True
+
+
 def main():
     test_real_duplicate_roots_and_case_variants()
     test_simulated_exfat_and_symlink_alias()
@@ -375,6 +419,7 @@ def main():
     test_fuseblk_case_variants_single_listdir()
     test_utf8_game_id_cross_mount()
     test_legacy_cache_and_library_invalidation()
+    test_stale_rpgmz_non_es_and_schema1_dedup()
     print("test_library_dedup ok")
 
 

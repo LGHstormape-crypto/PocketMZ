@@ -458,10 +458,17 @@ def main():
                                         os.path.join(OUT, "covers", gid + "-2.png"))
             games.append(entry)
     sync_res = sync_rpgmz_launchers(games)
-    # Also surface stale .rpgmz launchers whose original game folder is gone so the user can delete them cleanly
+    # Also surface stale .rpgmz launchers whose original game folder is gone (only in ES .rpgmz sync mode)
     launch_dir = LAUNCH_DIR
     seen_ids = {g["id"] for g in games}
-    if os.path.isdir(launch_dir):
+    seen_titles = {g["title"] for g in games if g.get("title")}
+    seen_folders = set()
+    for g in games:
+        if g.get("folder"):
+            seen_folders.add(g["folder"])
+        if g.get("dir"):
+            seen_folders.add(os.path.basename(os.path.normpath(g["dir"]).rstrip("/\\")))
+    if sync_res is not None and os.path.isdir(launch_dir):
         for fn in sorted(os.listdir(launch_dir)):
             if not fn.endswith(".rpgmz"):
                 continue
@@ -473,12 +480,14 @@ def main():
                 continue
             if not gid:
                 gid = game_id(gdir) if gdir else os.path.splitext(fn)[0]
-            if gid in seen_ids:
+            stem = os.path.splitext(fn)[0]
+            gfolder = os.path.basename(os.path.normpath(gdir).rstrip("/\\")) if gdir else ""
+            if gid in seen_ids or stem in seen_titles or (gfolder and gfolder in seen_folders):
                 continue
             seen_ids.add(gid)
             log = os.path.join(RZ, "games", gid, "run.log")
             games.append({
-                "id": gid, "title": os.path.splitext(fn)[0], "kind": "missing",
+                "id": gid, "title": stem, "kind": "missing",
                 "dir": gdir, "launcher": fpath, "root": "rpgmz", "category": "",
                 "folder": os.path.basename(gdir) if gdir else fn, "locale": "",
                 "width": 0, "height": 0,
