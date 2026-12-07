@@ -169,6 +169,8 @@ class WebGLRenderingContext {
     this._attrs = Object.assign({ alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true,
       preserveDrawingBuffer: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false, desynchronized: false }, attrs || {});
     this._flipY = false; this._premul = false;
+    this._colorMask = [true, true, true, true];
+    this._clearColor = [0, 0, 0, 1];
     this._fb = null;                                    // currently bound WebGLFramebuffer (null = default/window)
     this._defaultFboId = 0;                             // 0 = window, >0 = postproc offscreen FBO
     this._defaultFbDirty = false;                       // true once this frame draws/clears the default framebuffer (skip swap on untouched frames)
@@ -387,10 +389,10 @@ class WebGLRenderingContext {
   blendFunc(a, b) { this._pmz.blendFunc(a, b); }
   blendFuncSeparate(a, b, c, d) { this._pmz.blendFuncSeparate(a, b, c, d); }
   clear(m) { if (!this._fb) this._defaultFbDirty = true; this._pmz.clear(m); }
-  clearColor(r, g, b, a) { this._pmz.clearColor(r, g, b, a); }
+  clearColor(r, g, b, a) { this._clearColor = [r, g, b, a]; this._pmz.clearColor(r, g, b, a); }
   clearDepth(d) { this._pmz.clearDepth(d); }
   clearStencil(s) { this._pmz.clearStencil(s); }
-  colorMask(r, g, b, a) { this._pmz.colorMask(r, g, b, a); }
+  colorMask(r, g, b, a) { this._colorMask = [!!r, !!g, !!b, !!a]; this._pmz.colorMask(r, g, b, a); }
   cullFace(m) { this._pmz.cullFace(m); }
   depthFunc(f) { this._pmz.depthFunc(f); }
   depthMask(m) { this._pmz.depthMask(m); }

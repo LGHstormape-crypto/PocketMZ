@@ -209,6 +209,8 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       texW = cw; texH = ch;
     }
     gl._defaultFboId = fbo;
+    if (typeof gl._applyViewport === 'function') gl._applyViewport();
+    if (typeof gl._applyScissor === 'function') gl._applyScissor();
     return true;
   }
 
@@ -257,7 +259,8 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const prevDepth = pmz.isEnabled(0x0B71);
       const prevStencil = pmz.isEnabled(0x0B90);
       const prevCull = pmz.isEnabled(0x0B44);
-      const prevColorMask = typeof pmz.getBooleanv === 'function' ? pmz.getBooleanv(0x0C22, 4) : null;
+      const prevColorMask = Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : [true, true, true, true];
+      const prevClearColor = Array.isArray(gl._clearColor) ? gl._clearColor.slice(0, 4) : [0, 0, 0, 1];
 
       pmz.bindFramebuffer(0x8D40, 0);
       if (prevScissor) pmz.disable(0x0C11);
@@ -270,6 +273,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       pmz.viewport(0, 0, dw, dh);
       pmz.clearColor(0, 0, 0, 1);
       pmz.clear(0x4000);
+      pmz.clearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
 
       pmz.viewport(m[0], m[1], m[2], m[3]);
       pmz.useProgram(prog);

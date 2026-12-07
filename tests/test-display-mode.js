@@ -237,16 +237,18 @@ function findBash() {
       if (gameEnvText) fs.writeFileSync(envFile, gameEnvText);
       else if (fs.existsSync(envFile)) fs.unlinkSync(envFile);
 
-      const rzPosix = rz.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
-      const gPosix = path.join(rz, 'games', 'g1').replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+      const envLines = Object.entries(envExtra || {}).map(([k, v]) => `export ${k}='${String(v)}'`);
       const script = [
-        `RZ="${rzPosix}"`,
-        `G="${gPosix}"`,
+        ...envLines,
+        `RZ="$PWD/rz"`,
+        `G="$PWD/rz/games/g1"`,
         `[ -f "$G/env" ] && { set -a; . "$G/env"; set +a; }`,
         snippet,
         `printf '%s' "$POCKETMZ_DISPLAY_MODE"`,
       ].join('\n');
-      return execFileSync(bash, ['-c', script], {
+      return execFileSync(bash, ['-s'], {
+        cwd: tmp,
+        input: script + '\n',
         encoding: 'utf8',
         env: Object.assign({ PATH: process.env.PATH }, envExtra),
       });
@@ -258,7 +260,7 @@ function findBash() {
     assert.strictEqual(runCheck({}, { displayMode: 'cover' }, { displayMode: 'fit' }, 'POCKETMZ_DISPLAY_MODE=integer\n'), 'fit', 'pocketmz.json wins over env & settings.json');
     assert.strictEqual(runCheck({ POCKETMZ_ES_DISPLAY_MODE: 'cover' }, { displayMode: 'fit' }, { displayMode: 'integer' }, 'POCKETMZ_DISPLAY_MODE=fit\n'), 'cover', 'ES override wins over all');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch (_) {}
   }
 })();
 

@@ -5,6 +5,7 @@ const path = require('path');
 
 const REPO = path.resolve(__dirname, '..');
 const postproc = require(path.join(REPO, 'beta', 'pmzrt', 'postproc.js'));
+const webgl = require(path.join(REPO, 'beta', 'pmzrt', 'webgl.js'));
 
 function makeMockPmz(opts) {
   let nextId = 10;
@@ -77,15 +78,21 @@ function makeMockPmz(opts) {
     uniform1i: () => {},
     uniform2f: () => {},
     viewport: () => {},
-    clearColor: () => {},
+    clearColor: (r, g, b, a) => calls.push(['clearColor', r, g, b, a]),
     clear: () => {},
     drawArrays: () => calls.push(['drawArrays', 'vao=' + boundVao, 'cull=' + cullEnabled, 'mask=' + colorMask.join(',')]),
     isEnabled: c => (c === 0x0B44 ? cullEnabled : false),
     enable: c => { if (c === 0x0B44) cullEnabled = true; },
     disable: c => { if (c === 0x0B44) cullEnabled = false; },
     colorMask: (r, g, b, a) => { colorMask = [!!r, !!g, !!b, !!a]; },
-    getBooleanv: (p) => (p === 0x0C22 ? colorMask.slice() : [false]),
+    getBooleanv: (p) => (p === 0x0C22 ? (opts.fakeGetBooleanvZero ? [0, 0, 0, 0] : colorMask.slice()) : [false]),
     getIntegerv: (p) => (p === 0x85B5 ? [boundVao] : [0]),
+    getFloatv: () => new Float32Array([0, 0, 0, 1]),
+    getString: () => 'FakeGL',
+    getShaderPrecisionFormat: () => [23, 23, 127],
+    viewport: () => {},
+    scissor: () => {},
+    bindRenderbuffer: () => {},
   };
 
   return {
@@ -109,6 +116,8 @@ function makeMockPmz(opts) {
     _hasVao: true,
     _fb: null,
     _defaultFboId: 0,
+    _colorMask: [true, false, true, false],
+    _clearColor: [0, 0, 0, 1],
     _activeUnit: 0,
     _bound: {
       ab: { _id: 55 },
@@ -167,6 +176,8 @@ function makeMockPmz(opts) {
     _hasVao: false,
     _fb: null,
     _defaultFboId: 0,
+    _colorMask: [true, false, true, false],
+    _clearColor: [0, 0, 0, 1],
     _activeUnit: 0,
     _bound: { ab: { _id: 88 }, prog: null, rb: null, vao: null, tex2d: [] },
     _map: () => [0, 0, 640, 480],
@@ -183,6 +194,52 @@ function makeMockPmz(opts) {
   assert.strictEqual(pp.beginFrame(), true);
   assert.strictEqual(pp.present(), true);
   assert.strictEqual(m.state().boundAb, 88);
+  pp.dispose();
+})();
+
+// 3. Unreliable getBooleanv(0x0C22,4)=[0,0,0,0] must not lock GPU colorMask; JS mirror & viewport/scissor sync
+(function testColorMaskMirrorAndViewportSync() {
+  const m = makeMockPmz({
+    initialVao: 0,
+    initialAb: 0,
+    initialCull: false,
+    initialColorMask: [true, true, true, true],
+    fakeGetBooleanvZero: true,
+  });
+  const gl = new webgl.WebGLRenderingContext(
+    { width: 816, height: 624 },
+    {},
+    { pmz: m.pmz, drawableWidth: 1024, drawableHeight: 768, hasVao: false }
+  );
+  let vpApplied = 0, scApplied = 0;
+  const origVp = gl._applyViewport.bind(gl);
+  const origSc = gl._applyScissor.bind(gl);
+  gl._applyViewport = () => { vpApplied++; origVp(); };
+  gl._applyScissor = () => { scApplied++; origSc(); };
+
+  const pp = postproc.create({
+    pmz: m.pmz,
+    getGL: () => gl,
+    getDrawable: () => ({ width: 1024, height: 768 }),
+  });
+  pp.setMode('lcd');
+  assert.strictEqual(pp.beginFrame(), true);
+  assert(vpApplied >= 1, 'ensureResources synced viewport after _defaultFboId switch');
+  assert(scApplied >= 1, 'ensureResources synced scissor after _defaultFboId switch');
+
+  // Even when pmz.getBooleanv(0x0C22, 4) returns [0,0,0,0], colorMask must remain [true,true,true,true]
+  assert.strictEqual(pp.present(), true);
+  assert.deepStrictEqual(m.state().colorMask, [true, true, true, true]);
+
+  // Explicit game colorMask & clearColor must be restored accurately
+  gl.colorMask(true, false, true, true);
+  gl.clearColor(0.25, 0.5, 0.75, 0.8);
+  m.calls.length = 0;
+  assert.strictEqual(pp.present(), true);
+  assert.deepStrictEqual(m.state().colorMask, [true, false, true, true]);
+  const ccCalls = m.calls.filter(c => c[0] === 'clearColor');
+  assert.deepStrictEqual(ccCalls[ccCalls.length - 1], ['clearColor', 0.25, 0.5, 0.75, 0.8]);
+
   pp.dispose();
 })();
 
