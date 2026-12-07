@@ -20,11 +20,26 @@ esac
 R=$B/$N
 is_mounted() {
   _m=$(_pmz_norm "$1")
-  awk -v m="$_m" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts
+  PMZ_MNT_TARGET="$_m" awk '
+    function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
+    BEGIN { t = ENVIRON["PMZ_MNT_TARGET"] }
+    unesc($2) == t { f=1; exit }
+    END { exit !f }
+  ' /proc/mounts
 }
 rt_umount() {   # everything mounted at or below $B/rt, deepest first, then the image
-  for m in $(awk -v p="$B/rt" '$2==p || index($2,p"/")==1 {print $2}' /proc/mounts | sort -r); do umount -l "$m" 2>/dev/null; done
-  is_mounted $B/rt-img && umount -l $B/rt-img
+  _old_ifs="$IFS"
+  IFS='
+'
+  for m in $(PMZ_MNT_TARGET="$B/rt" awk '
+    function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
+    BEGIN { p = ENVIRON["PMZ_MNT_TARGET"] }
+    { u = unesc($2); if (u == p || index(u, p "/") == 1) print u }
+  ' /proc/mounts | sort -r); do
+    umount -l "$m" 2>/dev/null
+  done
+  IFS="$_old_ifs"
+  is_mounted "$B/rt-img" && umount -l "$B/rt-img"
   return 0
 }
 case "$N" in
@@ -34,7 +49,7 @@ case "$N" in
     # standalone β-only mode when neither rootfs.sqfs nor rootfs/ exists: mount beta-runtime.sqfs directly on $R
     if [ ! -f "$RZ/rootfs.sqfs" ] && [ ! -d "$RZ/rootfs" ]; then
       if is_mounted "$R"; then
-        LD=$(awk -v m="$R" '$2==m {print $1}' /proc/mounts | head -1); LD=${LD##*/}
+        LD=$(PMZ_MNT_TARGET="$R" awk 'function u(s,r,i,c,b){b="\134";r="";for(i=1;i<=length(s);i++){c=substr(s,i,4);if(c==b"040"){r=r" ";i+=3}else if(c==b"011"){r=r"\t";i+=3}else if(c==b"012"){r=r"\n";i+=3}else if(c==b"134"){r=r b;i+=3}else r=r substr(s,i,1)}return r} u($2)==ENVIRON["PMZ_MNT_TARGET"]{print $1; exit}' /proc/mounts); LD=${LD##*/}
         BF=$(cat /sys/block/$LD/loop/backing_file 2>/dev/null)
         [ "$BF" = "$(readlink -f "$IMG")" ] || rt_umount
       fi
@@ -51,8 +66,8 @@ case "$N" in
       is_mounted $LOW || mount -t squashfs -o loop,ro $RZ/rootfs.sqfs $LOW || exit 1
     fi
     # a replaced image (install / rebuild): the loop device still holds the old file -> remount
-    if is_mounted $B/rt-img; then
-      LD=$(awk -v m="$B/rt-img" '$2==m {print $1}' /proc/mounts | head -1); LD=${LD##*/}
+    if is_mounted "$B/rt-img"; then
+      LD=$(PMZ_MNT_TARGET="$B/rt-img" awk 'function u(s,r,i,c,b){b="\134";r="";for(i=1;i<=length(s);i++){c=substr(s,i,4);if(c==b"040"){r=r" ";i+=3}else if(c==b"011"){r=r"\t";i+=3}else if(c==b"012"){r=r"\n";i+=3}else if(c==b"134"){r=r b;i+=3}else r=r substr(s,i,1)}return r} u($2)==ENVIRON["PMZ_MNT_TARGET"]{print $1; exit}' /proc/mounts); LD=${LD##*/}
       BF=$(cat /sys/block/$LD/loop/backing_file 2>/dev/null)
       [ "$BF" = "$(readlink -f $IMG)" ] || rt_umount
     fi
@@ -66,6 +81,6 @@ case "$N" in
   root24) O="lowerdir=$B/upper:$RZ/rootfs,upperdir=$B/upper24,workdir=$B/work24" ;;
   *) echo "unknown root $N" >&2; exit 1 ;;
 esac
-grep -q " $R " /proc/mounts || mount -t overlay overlay -o "$O" "$R" || exit 1
-grep -q " $R " /proc/mounts || exit 1
+is_mounted "$R" || mount -t overlay overlay -o "$O" "$R" || exit 1
+is_mounted "$R" || exit 1
 echo "$R"

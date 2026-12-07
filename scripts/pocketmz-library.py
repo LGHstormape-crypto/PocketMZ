@@ -17,7 +17,7 @@ same as pocketmz-scan.sh, so saves in /storage/pocketmz/games/<id>/ match).
 import glob, hashlib, json, os, re, sys, time, urllib.request
 
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")   # data dir (games/<id>/run.log)
-LAUNCH_DIR = os.environ.get("POCKETMZ_RPGMZ_DIR", "/storage/roms/rpgmz")
+LAUNCH_DIR = os.environ.get("POCKETMZ_RPGMZ_DIR", os.path.join(os.environ.get("POCKETMZ_ROMS") or "/storage/roms", "rpgmz"))
 ES_CFG_GLOBS = (
     "/storage/.config/emulationstation/es_systems.cfg",
     "/storage/.config/emulationstation/es_systems_*.cfg",
@@ -91,7 +91,19 @@ def dedup_roots(roots):
 def _detect_roots():
     base = os.environ.get("POCKETMZ_ROMS", "").strip()
     cands = [base] if base else []
-    cands += ["/storage/roms", "/mnt/sdcard/Roms", "/mnt/sdcard/roms", "/mnt/mmc/Roms", "/mnt/mmc/roms", "/roms"]
+    cands += [
+        "/storage/roms",
+        "/userdata/roms",
+        "/mnt/union/ROMS",
+        "/mnt/sdcard/ROMS",
+        "/mnt/sdcard/Roms",
+        "/mnt/sdcard/roms",
+        "/mnt/mmc/ROMS",
+        "/mnt/mmc/Roms",
+        "/mnt/mmc/roms",
+        "/roms",
+        "/roms2",
+    ]
     raw = []
     targets = {"rpgmaker": "rpgmaker", "easyrpg": "easyrpg"}
     for b in cands:
@@ -131,8 +143,23 @@ def game_id(path):
         if parent:
             base = parent
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "_", base)
-    name = name.strip(" ").rstrip(".")
-    return name or "game"
+    name = name.lstrip(" ").rstrip(" .")
+    if not name:
+        return "game"
+    raw = name.encode("utf-8")
+    if len(raw) > 180:
+        h = hashlib.sha1(raw).hexdigest()[:8]
+        out = []
+        b = 0
+        for ch in name:
+            cb = len(ch.encode("utf-8"))
+            if b + cb > 171:
+                break
+            out.append(ch)
+            b += cb
+        prefix = "".join(out).rstrip(" .") or "game"
+        name = f"{prefix}_{h}"
+    return name
 
 
 def walk_games(top, max_depth):

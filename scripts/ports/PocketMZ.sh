@@ -30,6 +30,13 @@ ls -la /roms/ports/PortMaster/libs* /usr/lib/aarch64-linux-gnu/libSDL2* 2>/dev/n
 ls -la /mnt/vendor/lib /usr/lib/libSDL2* /usr/lib/libEGL* /usr/lib/libMali* /usr/lib/libmali* 2>/dev/null | head -n 40 || true
 echo "filesystems: $(awk '{print $NF}' /proc/filesystems 2>/dev/null | tr '\n' ' ')"
 
+# Preserve non-root user audio/runtime dirs across sudo -n elevation
+[ -n "${HOME:-}" ] && [ -z "${PMZ_ORIG_USER_HOME:-}" ] && export PMZ_ORIG_USER_HOME="$HOME"
+[ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${PMZ_ORIG_XDG_RUNTIME_DIR:-}" ] && export PMZ_ORIG_XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+if [ -z "${PULSE_SERVER:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/pulse/native" ]; then
+  export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+fi
+
 # Re-exec as root if needed and sudo -n is available (must precede control.txt / portsCtrl.dge probes)
 if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
   if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
@@ -40,8 +47,13 @@ if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
 fi
 
 # Expose host PulseAudio socket before control.txt / portsCtrl.dge only if standard XDG socket is absent
-if [ -z "${PULSE_SERVER:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-}/pulse/native" ] && [ -S /tmp/pulse-socket ]; then
-  export PULSE_SERVER="unix:/tmp/pulse-socket"
+if [ -z "${PULSE_SERVER:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-}/pulse/native" ]; then
+  for _ps_cand in /run/user/*/pulse/native /run/pulse/native /tmp/pulse-socket; do
+    if [ -S "$_ps_cand" ]; then
+      export PULSE_SERVER="unix:$_ps_cand"
+      break
+    fi
+  done
 fi
 
 # Register PortMaster/portsCtrl lifecycle trap before control.txt and any early exits
@@ -101,18 +113,22 @@ _pmz_portsctrl_alive && _pmz_portsctrl_preexisting=1
 if [ -n "${BASH_VERSION:-}" ]; then
   _pmz_cf=""
   for _cf in \
+    "${controlfolder:-}" \
     "${PMZ_PORTMASTER_CONTROLFOLDER:-}" \
     /storage/roms/ports/PortMaster \
     /roms/ports/PortMaster \
+    /roms2/ports/PortMaster \
     /mnt/ports/PortMaster \
     /userdata/roms/ports/PortMaster \
     /opt/system/Tools/PortMaster \
     /mnt/mmc/Roms/PORTS/PortMaster \
     /mnt/mmc/Ports/PortMaster \
     /mnt/mmc/MUOS/PortMaster \
+    /mnt/sdcard/MUOS/PortMaster \
     /mnt/sdcard/ports/PortMaster \
     /mnt/sdcard/Ports/PortMaster \
-    /roms2/ports/PortMaster \
+    /mnt/union/ROMS/Ports/PortMaster \
+    /mnt/union/Roms/PORTS/PortMaster \
     "$SCRIPT_DIR/PortMaster" \
     "$PORTS_PARENT/ports/PortMaster"; do
     if [ -n "$_cf" ] && [ -f "$_cf/control.txt" ]; then
@@ -138,19 +154,40 @@ fi
 
 # Keep marker for existing tests/grep compatibility: Re-exec as root handled above
 
+notify() {
+  echo "NOTIFY: $1" >&2
+  if [ -x /usr/bin/sdl2notify ]; then
+    /usr/bin/sdl2notify --center "$1" 255 255 255 "${2:-2}" >/dev/null 2>&1 || true
+  elif command -v mako-notify >/dev/null 2>&1; then
+    mako-notify "$1" >/dev/null 2>&1 || true
+  fi
+}
+
 # Detect POCKETMZ_DATA, POCKETMZ_ROMS, POCKETMZ_SAVE_BASE
 if [ -f "$PKG/pocketmz-env.sh" ]; then
   . "$PKG/pocketmz-env.sh"
-else
+elif [ -z "${POCKETMZ_DATA:-}" ]; then
   # Fallback before first install if pocketmz-env.sh is only inside pocketmz.tar
-  _pmz_home="${HOME:-/root}"
+  _pmz_home="${HOME:-}"
   [ "$_pmz_home" = "/" ] && _pmz_home=""
+  _pmz_write_ok() {
+    mkdir -p "$1" 2>/dev/null || return 1
+    _w="$1/.pmz_w_$$"
+    (: > "$_w") 2>/dev/null && { rm -f "$_w" 2>/dev/null; return 0; }
+    rm -f "$_w" 2>/dev/null || true
+    return 1
+  }
   if [ -d /storage ] && [ -w /storage ] && [ "$(df -Pm /storage 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
-    export POCKETMZ_DATA="${POCKETMZ_DATA:-/storage/pocketmz}"
-  elif [ -d "${HOME:-/root}" ] && [ -w "${HOME:-/root}" ] && [ "$(df -Pm "${HOME:-/root}" 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
-    export POCKETMZ_DATA="${POCKETMZ_DATA:-$_pmz_home/.pocketmz}"
+    export POCKETMZ_DATA="/storage/pocketmz"
+  elif [ -d /userdata ] && [ -w /userdata ] && [ "$(df -Pm /userdata 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
+    export POCKETMZ_DATA="/userdata/pocketmz"
+  elif [ ! -f "$PKG/rootfs.sqfs" ] && [ -d "$PKG" ] && [ "$(df -Pm "$PKG" 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null && _pmz_write_ok "$PKG/data"; then
+    export POCKETMZ_DATA="$PKG/data"
+  elif [ -n "$_pmz_home" ] && [ -d "$_pmz_home" ] && [ -w "$_pmz_home" ] && [ "$(df -Pm "$_pmz_home" 2>/dev/null | awk 'NR==2 {print $4}')" -ge 180 ] 2>/dev/null; then
+    export POCKETMZ_DATA="$_pmz_home/.pocketmz"
   else
-    export POCKETMZ_DATA="${POCKETMZ_DATA:-/tmp/pocketmz}"
+    notify "PocketMZ: 未找到 >=180MB 可写持久化存储空间，无法安装\nNo >=180MB writable storage found" 5
+    exit 1
   fi
 fi
 while [ "${POCKETMZ_DATA#*//}" != "$POCKETMZ_DATA" ]; do POCKETMZ_DATA="${POCKETMZ_DATA%%//*}/${POCKETMZ_DATA#*//}"; done
@@ -158,8 +195,6 @@ while [ "${POCKETMZ_DATA#*//}" != "$POCKETMZ_DATA" ]; do POCKETMZ_DATA="${POCKET
 export POCKETMZ_DATA
 RZ="$POCKETMZ_DATA"
 echo "resolved POCKETMZ_DATA=$RZ POCKETMZ_ROMS=$POCKETMZ_ROMS POCKETMZ_SAVE_BASE=$POCKETMZ_SAVE_BASE"
-
-notify() { [ -x /usr/bin/sdl2notify ] && /usr/bin/sdl2notify --center "$1" 255 255 255 "${2:-2}" >/dev/null 2>&1; echo "NOTIFY: $1"; }
 
 if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "$PKG/VERSION" "$RZ/VERSION" 2>/dev/null; }; then
   if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then
@@ -184,6 +219,23 @@ if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "
 fi
 
 [ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
+if [ "${PMZ_SKIP_PREFLIGHT:-0}" != 1 ]; then
+  if [ -f "$RZ/rootfs.sqfs" ] || [ -f "$RZ/beta-runtime.sqfs" ]; then
+    if [ "$(id -u)" != 0 ] && ! { command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; }; then
+      notify "需要 root 权限或免密 sudo -n 才能挂载运行环境\nRoot or passwordless sudo required" 5
+      exit 1
+    fi
+    if [ -r /proc/filesystems ] && ! grep -qw squashfs /proc/filesystems 2>/dev/null; then
+      notify "内核缺少 squashfs 支持，无法挂载运行环境\nKernel lacks squashfs support" 5
+      exit 1
+    fi
+  fi
+  _pmz_xrd="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}"
+  if [ -z "${DISPLAY:-}" ] && [ ! -S "$_pmz_xrd/${WAYLAND_DISPLAY:-wayland-1}" ] && [ ! -e /dev/dri/card0 ] && [ ! -e /dev/fb0 ]; then
+    notify "未检测到可用显示设备 (Wayland/X11/DRM)\nNo display backend found" 5
+    exit 1
+  fi
+fi
 if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then
   if ! _pmz_portsctrl_alive; then
     [ -w "$_pmz_anbernic_misc/nds_esckey" ] && echo 1 > "$_pmz_anbernic_misc/nds_esckey" 2>/dev/null || true

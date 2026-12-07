@@ -30,15 +30,28 @@ fi
 [ -n "$L" ] && export POCKETMZ_LAUNCHER="$L"
 game_id() {
   local p="${1%/}" base parent
-  base=$(basename "$p")
+  base=$(basename -- "$p")
   case "$base" in
     [Ww][Ww][Ww]|[Gg][Aa][Mm][Ee])
-      parent=$(basename "$(dirname "$p")")
+      parent=$(basename -- "$(dirname -- "$p")")
       [ -n "$parent" ] && [ "$parent" != "/" ] && [ "$parent" != "." ] && base="$parent" ;;
   esac
-  python3 -c 'import re, sys
-s = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", sys.argv[1]).strip(" ").rstrip(".")
-print(s or "game")' "$base" 2>/dev/null || printf '%s\n' "$base" | tr '\\/:*?"<>|' '_' | sed 's/^ *//; s/[ .]*$//'
+  python3 -c 'import hashlib, re, sys
+s = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", sys.argv[1]).lstrip(" ").rstrip(" .")
+if not s:
+    s = "game"
+elif len(s.encode("utf-8")) > 180:
+    h = hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
+    out, b = [], 0
+    for ch in s:
+        cb = len(ch.encode("utf-8"))
+        if b + cb > 171:
+            break
+        out.append(ch)
+        b += cb
+    prefix = "".join(out).rstrip(" .") or "game"
+    s = prefix + "_" + h
+print(s)' "$base" 2>/dev/null || printf '%s\n' "$base" | tr '\\/:*?"<>|\t\r\n' '_' | sed 's/^ *//; s/[ .]*$//'
 }
 [ -z "$ID" ] && ID=$(game_id "$SRC")
 WEB=""; [ ! -f "$SRC/index.html" ] && [ -f "$SRC/www/index.html" ] && WEB="www/"
@@ -119,7 +132,7 @@ if [ "${POCKETMZ_STOP_ES:-0}" = 1 ] && [ -z "$POCKETMZ_DETACHED" ] && systemctl 
   echo "systemd-run failed, running inside ES" >&2
 fi
 
-if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ]; then
+if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ] || [ -f /userdata/system/configs/emulationstation/es_input.cfg ]; then
   GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
   [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
 elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && { [ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" ] || [ ! -f "$SDL_GAMECONTROLLERCONFIG_FILE" ]; }; then
@@ -127,15 +140,27 @@ elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && { [ -z "${SDL_GAMECONTROLLERCONFI
   [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
 fi
 GPTOKEYB=$(command -v gptokeyb 2>/dev/null || true)
-[ -z "$GPTOKEYB" ] && [ -x /storage/roms/ports/PortMaster/gptokeyb ] && GPTOKEYB=/storage/roms/ports/PortMaster/gptokeyb
-[ -z "$GPTOKEYB" ] && [ -x /roms/ports/PortMaster/gptokeyb ] && GPTOKEYB=/roms/ports/PortMaster/gptokeyb
-ESUDO=""
+for _gp_cand in "${controlfolder:+$controlfolder/gptokeyb}" /storage/roms/ports/PortMaster/gptokeyb /roms/ports/PortMaster/gptokeyb /roms2/ports/PortMaster/gptokeyb /userdata/roms/ports/PortMaster/gptokeyb /mnt/mmc/MUOS/PortMaster/gptokeyb /mnt/sdcard/Ports/PortMaster/gptokeyb; do
+  [ -z "$GPTOKEYB" ] && [ -n "$_gp_cand" ] && [ -x "$_gp_cand" ] && GPTOKEYB="$_gp_cand" && break
+done
+if [ "$(id -u 2>/dev/null)" = 0 ]; then
+  ESUDO=""
+elif [ -z "${ESUDO:-}" ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  ESUDO="sudo -n"
+fi
 
 mkdir -p "$RZ/games/$ID"
 exec > "$LOG" 2>&1
 echo "start $(date) uptime=$(cut -d' ' -f1 /proc/uptime) src=$SRC"
 
-msg() { command -v mako-notify >/dev/null && mako-notify "$1"; echo "$1"; }
+msg() {
+  echo "$1" >&2
+  if command -v mako-notify >/dev/null 2>&1; then
+    mako-notify "$1" >/dev/null 2>&1 || true
+  elif [ -x /usr/bin/sdl2notify ]; then
+    /usr/bin/sdl2notify --center "$1" 255 255 255 4 >/dev/null 2>&1 || true
+  fi
+}
 
 GPU_DRV=$(get_setting gpu.driver 2>/dev/null)
 
@@ -240,7 +265,7 @@ ensure_thin_copy() {
 }
 
 is_proc_mounted() {
-  awk -v m="$1" '{ f=$2; gsub(/\\040/, " ", f) } f == m { found=1; exit } END { exit !found }' /proc/mounts 2>/dev/null
+  PMZ_MNT_TARGET="$1" awk 'function u(s,r,i,c,b){b="\134";r="";for(i=1;i<=length(s);i++){c=substr(s,i,4);if(c==b"040"){r=r" ";i+=3}else if(c==b"011"){r=r"\t";i+=3}else if(c==b"012"){r=r"\n";i+=3}else if(c==b"134"){r=r b;i+=3}else r=r substr(s,i,1)}return r} u($2)==ENVIRON["PMZ_MNT_TARGET"]{f=1;exit} END{exit !f}' /proc/mounts 2>/dev/null
 }
 
 # Saves & backups live on the game card (/storage/roms/savestates/rpgmz/<id>/) so OS reflashes never lose them.
@@ -254,7 +279,7 @@ if [ -z "$MENU" ]; then
   if [ -d "$OLD_SAVE" ] && ! is_proc_mounted "$OLD_SAVE" && [ -n "$(ls -A "$OLD_SAVE" 2>/dev/null)" ]; then
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
       [ -e "$_sf" ] || continue
-      _bn=$(basename "$_sf")
+      _bn=$(basename -- "$_sf")
       [ -e "$SAVEDIR/$_bn" ] || cp -r "$_sf" "$SAVEDIR/$_bn"
     done
     rm -rf "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]* 2>/dev/null || true
@@ -377,7 +402,7 @@ probe_start() {
     export PMZ_PROBE_FILE=/tmp/pmz-engine-probe.jsonl
     python3 "$PMZ/pocketmz-probe.py" --record \
       --out "$RZ/telemetry/$(date +%Y%m%d-%H%M%S)_${ID}_${1}.jsonl" \
-      --game "$ID" --title "$(basename "${L:-$SRC}" .rpgmz)" --rt "$1" \
+      --game "$ID" --title "$(basename -- "${L:-$SRC}" .rpgmz)" --rt "$1" \
       --engine-log /tmp/pmz-engine-probe.jsonl --interval 5 --watch-pid $$ \
       > "$RZ/games/$ID/probe.log" 2>&1 &
     PROBE_PID=$!
@@ -590,7 +615,13 @@ echo "game locale $GAME_LOCALE"
 
 # Chromium trimmed for 1 GB RAM: GPU thread in the browser process, no zygote,
 # one renderer, no crash reporter, no background services.
-NW_ARGS="--no-sandbox --ozone-platform=wayland --ignore-gpu-blocklist --enable-gpu-rasterization
+_nw_ozone=""
+if [ -S "${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/${WAYLAND_DISPLAY:-wayland-1}" ]; then
+  _nw_ozone="--ozone-platform=wayland"
+elif [ -n "${DISPLAY:-}" ]; then
+  _nw_ozone="--ozone-platform=x11"
+fi
+NW_ARGS="--no-sandbox $_nw_ozone --ignore-gpu-blocklist --enable-gpu-rasterization
  --in-process-gpu --no-zygote --renderer-process-limit=1 --disable-breakpad --disable-accelerated-2d-canvas
  --disable-background-networking --disable-component-update --disable-sync --disable-default-apps
  --disable-features=Translate,OptimizationHints,MediaRouter,OnDeviceModelService,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Vulkan,AudioServiceOutOfProcess
@@ -607,14 +638,15 @@ echo "args: $(echo $NW_ARGS)"
 if [ -z "$MENU" ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$PMZ/pocketmz-hotkeys.py" ]; then
   kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill set "-9 nw"
-  POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
+  POCKETMZ_TITLE="$(basename -- "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
   HK_PID=$!
 fi
 set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 ts "nw start"
 "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
-ts "nw exit $?"
+NW_RC=$?
+ts "nw exit $NW_RC"
 if [ -n "$HK_PID" ]; then
   kill "$HK_PID" 2>/dev/null || true
   wait "$HK_PID" 2>/dev/null || true
@@ -622,6 +654,10 @@ if [ -n "$HK_PID" ]; then
   $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
   "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
+fi
+if [ "$NW_RC" -ne 0 ]; then
+  msg "游戏运行异常退出 (rc=$NW_RC)"
+  exit "$NW_RC"
 fi
 probe_stop
 swap_tune_off

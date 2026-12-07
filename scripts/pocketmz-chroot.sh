@@ -23,14 +23,23 @@ elif [ -f "$PMZ/rootfs.sqfs" ] && [ "$POCKETMZ_USE_DIR" != 1 ]; then ROOT="$RZ/r
 else ROOT="$RZ/rootfs"; fi
 
 is_mounted() {
-  awk -v m="$1" 'BEGIN { gsub(/ /, "\\040", m) } $2 == m { f=1; exit } END { exit !f }' /proc/mounts
+  PMZ_MNT_TARGET="$1" awk '
+    function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
+    BEGIN { t = ENVIRON["PMZ_MNT_TARGET"] }
+    unesc($2) == t { f=1; exit }
+    END { exit !f }
+  ' /proc/mounts 2>/dev/null
 }
 
 umount_tree() { # unmount <mountpoint> and any submounts under it, deepest first
   local p="$1" m old_ifs="$IFS"
   IFS='
 '
-  for m in $(awk -v p="$p" 'BEGIN { gsub(/ /, "\\040", p) } $2 == p || index($2, p "/") == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts | sort -r); do
+  for m in $(PMZ_MNT_TARGET="$p" awk '
+    function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
+    BEGIN { p = ENVIRON["PMZ_MNT_TARGET"] }
+    { u = unesc($2); if (u == p || index(u, p "/") == 1) print u }
+  ' /proc/mounts 2>/dev/null | sort -r); do
     umount "$m"
   done
   IFS="$old_ifs"
@@ -58,6 +67,23 @@ do_mount() {
   [ -z "$IMAGE" ] && cp -f /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null
   mkdir -p "$RZ/home"
   is_mounted "$ROOT/root" || mount --bind "$RZ/home" "$ROOT/root"
+  # Pass through host ALSA configs for pure-ALSA CFWs (ArkOS / muOS)
+  if [ -f /etc/asound.conf ]; then
+    if [ -e "$ROOT/etc/asound.conf" ]; then
+      is_mounted "$ROOT/etc/asound.conf" || { mount --bind /etc/asound.conf "$ROOT/etc/asound.conf" 2>/dev/null && mount -o remount,bind,ro "$ROOT/etc/asound.conf" 2>/dev/null || true; }
+    elif [ -w "$ROOT/etc" ]; then
+      cp -f /etc/asound.conf "$ROOT/etc/asound.conf" 2>/dev/null || true
+    fi
+  fi
+  _pmz_asoundrc=""
+  for _arc in "${PMZ_ORIG_USER_HOME:-}/.asoundrc" "${HOME:-}/.asoundrc"; do
+    [ -n "$_arc" ] && [ -f "$_arc" ] && { _pmz_asoundrc="$_arc"; break; }
+  done
+  if [ -n "$_pmz_asoundrc" ]; then
+    cp -f "$_pmz_asoundrc" "$RZ/home/.asoundrc" 2>/dev/null || true
+  elif [ -f /etc/asound.conf ] && [ ! -e "$ROOT/etc/asound.conf" ]; then
+    cp -f /etc/asound.conf "$RZ/home/.asoundrc" 2>/dev/null || true
+  fi
   [ -n "$POCKETMZ_GAME" ] && bind_to "$POCKETMZ_GAME" game
   if [ -n "$POCKETMZ_GAME" ] && [ -n "$POCKETMZ_SAVE_DIR" ]; then
     mkdir -p "$POCKETMZ_SAVE_DIR" "$POCKETMZ_GAME/${POCKETMZ_WEB}save"
@@ -78,10 +104,18 @@ do_mount() {
 do_umount() {
   for r in ${POCKETMZ_ROOT:+"$POCKETMZ_ROOT"} "$RZ/root-sqfs" "$RZ/root-test" "$RZ/rootfs" "$RZ/beta/rt" "$RZ/beta/root24" "$RZ/beta/root"; do
     [ -n "$r" ] || continue
-    for _hm in $(awk -v p="$r/tmp/pmz-hostgl/" 'BEGIN { gsub(/ /, "\\040", p) } index($2, p) == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts 2>/dev/null | sort -r); do
+    _old_ifs="$IFS"
+    IFS='
+'
+    for _hm in $(PMZ_MNT_TARGET="$r/tmp/pmz-hostgl/" awk '
+      function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
+      BEGIN { p = ENVIRON["PMZ_MNT_TARGET"] }
+      { u = unesc($2); if (index(u, p) == 1) print u }
+    ' /proc/mounts 2>/dev/null | sort -r); do
       umount -l "$_hm" 2>/dev/null || true
     done
-    for d in game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
+    IFS="$_old_ifs"
+    for d in etc/asound.conf game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
       is_mounted "$r/$d" && umount -l "$r/$d"
     done
   done
@@ -99,20 +133,25 @@ case "$1" in
        # go in as NAME=value arguments after the defaults below, so they win
        for n in $(env | sed -n 's/^\(POCKETMZ_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "v=\${$n}"; set -- "$n=$v" "$@"; done
         _ps="${PULSE_SERVER:-}"
+        case "$_ps" in
+          unix:*) [ -S "${_ps#unix:}" ] || _ps="" ;;
+        esac
         if [ -z "$_ps" ]; then
           _xrd="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}"
-          if [ -S "$_xrd/pulse/native" ]; then _ps="unix:$_xrd/pulse/native"
-          elif [ -S /run/pulse/native ]; then _ps="unix:/run/pulse/native"
-          elif [ -S /tmp/pulse-socket ]; then _ps="unix:/tmp/pulse-socket"
-          else _ps="unix:$_xrd/pulse/native"
-          fi
+          for _ps_cand in "$_xrd/pulse/native" "${PMZ_ORIG_XDG_RUNTIME_DIR:-}/pulse/native" /run/user/*/pulse/native /run/pulse/native /tmp/pulse-socket; do
+            if [ -n "$_ps_cand" ] && [ -S "$_ps_cand" ]; then
+              _ps="unix:$_ps_cand"
+              break
+            fi
+          done
         fi
         exec chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
           MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
           POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}" POCKETMZ_DISPLAY_MODE="${POCKETMZ_DISPLAY_MODE:-fit}" POCKETMZ_IMG_SCALE="${POCKETMZ_IMG_SCALE:-auto}" POCKETMZ_UI_LANG="${POCKETMZ_UI_LANG:-zh_CN}" TZ="${TZ:-UTC}" POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}" LANG=C.UTF-8 LC_ALL=C.UTF-8 LANGUAGE="${POCKETMZ_LANG:-ja}" FC_LANG="${POCKETMZ_LANG:-ja}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}" \
           WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" DISPLAY="${DISPLAY:-:0.0}" \
           DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}/bus" \
-          PULSE_SERVER="$_ps" \
+          ${_ps:+PULSE_SERVER="$_ps"} \
+          ${SDL_AUDIODRIVER:+SDL_AUDIODRIVER="$SDL_AUDIODRIVER"} \
           "$@" ;;
   shell) do_mount; exec chroot "$ROOT" /bin/bash -l ;;
   *) echo "usage: $0 mount|umount|run <cmd>|shell" >&2; exit 2 ;;

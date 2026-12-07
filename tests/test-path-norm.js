@@ -21,7 +21,7 @@ for (const [rel, txt] of [
 }
 assert(envSh.includes('pmz_norm_path()'), 'pocketmz-env.sh must define pmz_norm_path');
 assert(mountSh.includes('_pmz_norm()'), 'beta-mount.sh must define _pmz_norm');
-assert(mountSh.includes('awk -v m="$_m"'), 'beta-mount.sh is_mounted must normalize and exact-match /proc/mounts');
+assert(mountSh.includes('PMZ_MNT_TARGET="$_m" awk') || mountSh.includes('awk -v m="$_m"'), 'beta-mount.sh is_mounted must normalize and exact-match /proc/mounts');
 
 // 2. POSIX sh runtime test (if /bin/sh exists, e.g. Linux / WSL / macOS)
 if (fs.existsSync('/bin/sh')) {

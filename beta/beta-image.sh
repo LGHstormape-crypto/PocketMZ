@@ -166,6 +166,8 @@ if STANDALONE:
     if os.path.isdir(R + '/usr/lib/aarch64-linux-gnu/pulseaudio'):
         put_tree('/usr/lib/aarch64-linux-gnu/pulseaudio')
 rep.sort(reverse=True)
+if not os.path.exists(ST + '/usr/share/alsa') and os.path.isdir('/usr/share/alsa'):
+    shutil.copytree('/usr/share/alsa', ST + '/usr/share/alsa', symlinks=True, dirs_exist_ok=True)
 with open(REP, 'w') as f:
     for sz, k, n in rep:
         if n: f.write('%9.1f KB %5d files  %s\n' % (sz / 1024, n, k))

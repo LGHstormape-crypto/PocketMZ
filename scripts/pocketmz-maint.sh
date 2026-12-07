@@ -26,9 +26,23 @@ T() { case "$UL" in zh*) echo "$1" ;; ja*) echo "$2" ;; *) echo "$3" ;; esac; }
 running() { pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; }
 
 # where a downloaded / copied package may be
-PKG_PLACES="/storage/roms/ports/PocketMZ/pocketmz.tar /storage/downloads/pocketmz.tar /storage/roms/pocketmz.tar
-/storage/roms/rpgmaker/pocketmz.tar /storage/roms/rpgmz/pocketmz.tar /storage/pocketmz.tar"
+ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
+PKG_PLACES="$ROMS_BASE/ports/PocketMZ/pocketmz.tar $RZ/pocketmz.tar /storage/roms/ports/PocketMZ/pocketmz.tar /storage/downloads/pocketmz.tar /userdata/roms/ports/PocketMZ/pocketmz.tar /roms/ports/PortMaster/PocketMZ/pocketmz.tar /roms/ports/PocketMZ/pocketmz.tar /roms2/ports/PocketMZ/pocketmz.tar /mnt/mmc/MUOS/PortMaster/PocketMZ/pocketmz.tar /mnt/sdcard/Ports/PocketMZ/pocketmz.tar"
 pkg_version() { tar -xOf "$1" VERSION 2>/dev/null | head -1 | tr -d '\r'; }
+
+safe_title() {
+  python3 - "$1" <<'PY' 2>/dev/null || printf '%s\n' "game"
+import re, sys
+s = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "_", sys.argv[1]).lstrip(" ").rstrip(" .")
+out = []
+for ch in s:
+    if len(out) >= 40:
+        break
+    out.append(ch)
+res = "".join(out).rstrip(" .")
+print(res or "game")
+PY
+}
 
 title_of() {   # title of a game id from the menu library, else the id
   python3 - "$RZ/launcher/library/library.json" "$1" 2>/dev/null <<'PY' || echo "$1"
@@ -51,10 +65,10 @@ case "$1" in
     n=$(
       {
         for s in "$SAVE_BASE"/*/save; do
-          [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && basename "$(dirname "$s")"
+          [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && basename -- "$(dirname -- "$s")"
         done
         for g in "$RZ"/games/*/game; do
-          id=$(basename "$(dirname "$g")")
+          id=$(basename -- "$(dirname -- "$g")")
           for s in "$g/save" "$g/www/save"; do
             [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && echo "$id"
           done
@@ -63,23 +77,23 @@ case "$1" in
     )
     echo "withSaves=$n"
     echo "dataSize=$(du -sh "$RZ/games" 2>/dev/null | cut -f1)"
-    echo "free=$(df -h /storage | awk 'NR==2{print $4}')"
+    echo "free=$(df -h "$RZ" 2>/dev/null | awk 'NR==2{print $4}')"
     ok info ;;
 
   export-saves)
-    DEST="${2:-/storage/roms/pocketmz-saves/$(date +%Y%m%d-%H%M%S)}"
+    DEST="${2:-$ROMS_BASE/pocketmz-saves/$(date +%Y%m%d-%H%M%S)}"
     n=0
     for s in "$SAVE_BASE"/*/save; do
       [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
-      id=$(basename "$(dirname "$s")")
-      t=$(title_of "$id" | tr -d '/\\:*?"<>|' | cut -c1-40)
+      id=$(basename -- "$(dirname -- "$s")")
+      t=$(safe_title "$(title_of "$id")")
       mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
     done
     for g in "$RZ"/games/*/game; do
-      id=$(basename "$(dirname "$g")")
+      id=$(basename -- "$(dirname -- "$g")")
       for s in "$g/save" "$g/www/save"; do
         [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
-        t=$(title_of "$id" | tr -d '/\\:*?"<>|' | cut -c1-40)
+        t=$(safe_title "$(title_of "$id")")
         if [ ! -d "$DEST/$id $t" ]; then
           mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
         fi
@@ -122,13 +136,14 @@ case "$1" in
     [ -n "$PKG" ] || PKG=$("$0" find-package | head -1 | cut -f1)
     [ -f "$PKG" ] || fail "$(T "没有找到安装包" "パッケージがありません" "no package")"
     v=$(pkg_version "$PKG"); [ -n "$v" ] || fail "$(T "不是 PocketMZ 安装包：$PKG" "PocketMZ のパッケージではありません：$PKG" "not a PocketMZ package: $PKG")"
-    NEW=/storage/pocketmz-new
+    NEW="${RZ}-new"
+    INST_LOG="${RZ}-install.log"
     rm -rf "${NEW:?}"; mkdir -p "$NEW"
     tar -xf "$PKG" -C "$NEW" || { rm -rf "${NEW:?}"; fail "$(T "解压失败：$PKG" "展開に失敗しました：$PKG" "could not unpack $PKG")"; }
-    if sh "$NEW/pocketmz-install.sh" --menu > /storage/pocketmz-install.log 2>&1; then
+    if sh "$NEW/pocketmz-install.sh" --menu > "$INST_LOG" 2>&1; then
       rm -rf "${NEW:?}"; ok "$(T "已更新到 $v，下次启动生效" "$v に更新しました（次回起動から）" "updated to $v")"
     fi
-    rm -rf "${NEW:?}"; fail "$(T "安装失败，详见 /storage/pocketmz-install.log" "インストールに失敗しました。/storage/pocketmz-install.log を参照" "install failed, see /storage/pocketmz-install.log")" ;;
+    rm -rf "${NEW:?}"; fail "$(T "安装失败，详见 $INST_LOG" "インストールに失敗しました。$INST_LOG を参照" "install failed, see $INST_LOG")" ;;
 
   delete-game)
     running && fail "$(T "有游戏正在运行，请先退出" "ゲームが実行中です。先に終了してください" "a game is running")"
@@ -172,8 +187,9 @@ case "$1" in
 
   uninstall)
     running && fail "$(T "有游戏正在运行，请先退出" "ゲームが実行中です。先に終了してください" "a game is running")"
-    "$PMZ/pocketmz-uninstall.sh" --yes > /storage/pocketmz-uninstall.log 2>&1 && ok "$(T "已卸载；存档保留在 $SAVE_BASE" "削除しました。セーブは $SAVE_BASE に残しています" "removed; saves kept in $SAVE_BASE")"
-    fail "$(T "卸载失败，详见 /storage/pocketmz-uninstall.log" "削除に失敗しました。/storage/pocketmz-uninstall.log を参照" "see /storage/pocketmz-uninstall.log")" ;;
+    UNINST_LOG="/tmp/pocketmz-uninstall.log"
+    "$PMZ/pocketmz-uninstall.sh" --yes > "$UNINST_LOG" 2>&1 && ok "$(T "已卸载；存档保留在 $SAVE_BASE" "削除しました。セーブは $SAVE_BASE に残しています" "removed; saves kept in $SAVE_BASE")"
+    fail "$(T "卸载失败，详见 $UNINST_LOG" "削除に失敗しました。$UNINST_LOG を参照" "see $UNINST_LOG")" ;;
 
   *) sed -n '3,12p' "$0"; exit 1 ;;
 esac

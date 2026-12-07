@@ -19,6 +19,18 @@ pmz_detect_esudo() {
   export ESUDO
 }
 
+pmz_can_write() {
+  local d="$1" w
+  mkdir -p "$d" 2>/dev/null || return 1
+  w="$d/.pmz_w_$$"
+  if (: > "$w") 2>/dev/null; then
+    rm -f "$w" 2>/dev/null
+    return 0
+  fi
+  rm -f "$w" 2>/dev/null
+  return 1
+}
+
 pmz_can_symlink() {
   local d="$1" t
   mkdir -p "$d" 2>/dev/null || return 1
@@ -37,31 +49,32 @@ pmz_free_mb() {
 
 pmz_detect_roms() {
   if [ -n "$POCKETMZ_ROMS" ] && [ -d "$POCKETMZ_ROMS" ]; then
+    POCKETMZ_ROMS=$(pmz_norm_path "$POCKETMZ_ROMS")
     export POCKETMZ_ROMS
     return 0
   fi
   local c sub
   # Prefer any candidate that already contains rpgmaker games
-  for c in "${PORTS_PARENT:-}" /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/Roms /mnt/mmc/roms /roms /storage/roms; do
+  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /userdata/roms /roms /roms2 /storage/roms; do
     [ -n "$c" ] && [ -d "$c" ] || continue
     for sub in rpgmaker RPGMAKER RpgMaker; do
       if [ -d "$c/$sub" ] && [ -n "$(ls -A "$c/$sub" 2>/dev/null)" ]; then
-        POCKETMZ_ROMS="$c"
+        POCKETMZ_ROMS=$(pmz_norm_path "$c")
         export POCKETMZ_ROMS
         return 0
       fi
     done
   done
   # Next, prefer PORTS_PARENT (on ROCKNIX it is already /storage/roms; on Stock OS it is /mnt/mmc/Roms)
-  for c in "${PORTS_PARENT:-}" /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/Roms /mnt/mmc/roms /roms /storage/roms; do
+  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /userdata/roms /roms /roms2 /storage/roms; do
     [ -n "$c" ] && [ -d "$c" ] || continue
     if [ -d "$c/rpgmaker" ] || [ -d "$c/RPGMAKER" ] || [ -d "$c/ports" ] || [ -d "$c/PORTS" ] || [ -d "$c/Ports" ]; then
-      POCKETMZ_ROMS="$c"
+      POCKETMZ_ROMS=$(pmz_norm_path "$c")
       export POCKETMZ_ROMS
       return 0
     fi
   done
-  POCKETMZ_ROMS="${PORTS_PARENT:-/storage/roms}"
+  POCKETMZ_ROMS=$(pmz_norm_path "${PORTS_PARENT:-/storage/roms}")
   export POCKETMZ_ROMS
 }
 
@@ -73,16 +86,29 @@ pmz_norm_path() {
 }
 
 pmz_detect_data() {
-  if [ -n "$POCKETMZ_DATA" ] && pmz_can_symlink "$POCKETMZ_DATA"; then
-    POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_DATA")
-    export POCKETMZ_DATA
-    return 0
+  local need_symlinks="${POCKETMZ_NEED_SYMLINKS:-0}"
+  if [ "$need_symlinks" != 1 ] && [ -n "$POCKETMZ_PKG" ]; then
+    [ -f "$POCKETMZ_PKG/rootfs.sqfs" ] && need_symlinks=1
+  fi
+  if [ -n "$POCKETMZ_DATA" ] && [ "$POCKETMZ_DATA" != "/tmp/pocketmz" ]; then
+    if pmz_can_write "$POCKETMZ_DATA" && { [ "$need_symlinks" != 1 ] || pmz_can_symlink "$POCKETMZ_DATA"; }; then
+      local cur_free
+      cur_free=$(pmz_free_mb "$POCKETMZ_DATA")
+      if [ -d "$POCKETMZ_DATA/games" ] || [ -f "$POCKETMZ_DATA/beta-runtime.sqfs" ] || [ "${cur_free:-0}" -ge 180 ] 2>/dev/null; then
+        POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_DATA")
+        export POCKETMZ_DATA
+        return 0
+      fi
+    fi
   fi
   local c free home_data
-  home_data=$(pmz_norm_path "${HOME:-/root}/.pocketmz")
-  for c in /storage/pocketmz "$home_data" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
+  home_data=""
+  if [ -n "${HOME:-}" ] && [ "${HOME:-}" != "/" ]; then
+    home_data=$(pmz_norm_path "$HOME/.pocketmz")
+  fi
+  for c in /storage/pocketmz /userdata/pocketmz "$home_data" /opt/pocketmz /var/lib/pocketmz; do
     [ -n "$c" ] || continue
-    if [ -d "$c/games" ] && pmz_can_symlink "$c"; then
+    if [ -d "$c/games" ] && pmz_can_write "$c" && pmz_can_symlink "$c"; then
       free=$(pmz_free_mb "$c")
       if [ "${free:-0}" -ge 120 ] 2>/dev/null || [ -f "$c/beta-runtime.sqfs" ]; then
         POCKETMZ_DATA="$c"
@@ -91,12 +117,12 @@ pmz_detect_data() {
       fi
     fi
   done
-  for c in /storage/pocketmz "$home_data" /userdata/pocketmz /opt/pocketmz /var/lib/pocketmz; do
+  for c in /storage/pocketmz /userdata/pocketmz "$home_data" /opt/pocketmz /var/lib/pocketmz; do
     [ -n "$c" ] || continue
     local parent
     parent=$(dirname "$c")
     [ -d "$parent" ] || [ "$parent" = "/storage" ] || continue
-    if pmz_can_symlink "$c"; then
+    if pmz_can_write "$c" && pmz_can_symlink "$c"; then
       free=$(pmz_free_mb "$c")
       if [ "${free:-0}" -ge 180 ] 2>/dev/null; then
         POCKETMZ_DATA="$c"
@@ -108,19 +134,12 @@ pmz_detect_data() {
   # If no POSIX-symlink filesystem is available:
   # - β runtime uses VFS and needs NO symlinks or 512 MB ext4 loop image, so a plain SD-card dir works.
   # - Only create/mount the 512 MB ext4 loop image when NW.js (rootfs.sqfs) or POCKETMZ_NEED_SYMLINKS=1 is present.
-  local need_symlinks="${POCKETMZ_NEED_SYMLINKS:-0}"
-  if [ "$need_symlinks" != 1 ] && [ -n "$POCKETMZ_PKG" ]; then
-    [ -f "$POCKETMZ_PKG/rootfs.sqfs" ] && need_symlinks=1
-  fi
   if [ "$need_symlinks" != 1 ] && [ -n "$POCKETMZ_PKG" ] && [ -d "$POCKETMZ_PKG" ]; then
     free=$(pmz_free_mb "$POCKETMZ_PKG")
-    if [ "${free:-0}" -ge 180 ] 2>/dev/null; then
-      mkdir -p "$POCKETMZ_PKG/data" 2>/dev/null || true
-      if [ -d "$POCKETMZ_PKG/data" ]; then
-        POCKETMZ_DATA="$POCKETMZ_PKG/data"
-        export POCKETMZ_DATA
-        return 0
-      fi
+    if [ "${free:-0}" -ge 180 ] 2>/dev/null && pmz_can_write "$POCKETMZ_PKG/data"; then
+      POCKETMZ_DATA="$POCKETMZ_PKG/data"
+      export POCKETMZ_DATA
+      return 0
     fi
   fi
   # Fallback for NW.js on Stock OS with tiny rootfs and exFAT SD card: loop-mounted ext4 image on SD card
@@ -164,7 +183,7 @@ POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_DATA")
 export POCKETMZ_DATA
 if [ -z "$POCKETMZ_SAVE_BASE" ]; then
   if [ -d "$POCKETMZ_ROMS" ]; then
-    POCKETMZ_SAVE_BASE="$POCKETMZ_ROMS/savestates/rpgmz"
+    POCKETMZ_SAVE_BASE=$(pmz_norm_path "$POCKETMZ_ROMS/savestates/rpgmz")
   else
     POCKETMZ_SAVE_BASE="/storage/roms/savestates/rpgmz"
   fi

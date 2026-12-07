@@ -131,7 +131,7 @@ I18N = {
         "confirm_ok": "确定", "cancel": "取消",
         "clean_confirm": "清理游戏副本缓存？会删除可重建的副本文件，存档不受影响",
         "uninst1": "卸载 PocketMZ？",
-        "uninst2": "存档保留在 /storage/roms/savestates/rpgmz/，然后删除全部 PocketMZ 程序文件。确定卸载？",
+        "uninst2": "存档保留在 savestates/rpgmz/，然后删除全部 PocketMZ 程序文件。确定卸载？",
         "install_q": "安装 {0}？\n当前版本：{1}", "up_to_date": "已是最新版本 {0}", "no_pkg": "没有找到更新包",
         "take_effect": "下次启动时生效。", "scan_empty": "（没有输出）",
         "missing": "缺少脚本：{0}", "exit_code": "命令失败（退出码 {0}）",
@@ -174,7 +174,7 @@ I18N = {
         "confirm_ok": "OK", "cancel": "キャンセル",
         "clean_confirm": "コピーキャッシュを削除しますか？再生成できるファイルのみ削除され、セーブデータは影響を受けません",
         "uninst1": "PocketMZ をアンインストールしますか？",
-        "uninst2": "セーブデータは /storage/roms/savestates/rpgmz/ に残り、PocketMZ 本体のみ削除されます。実行しますか？",
+        "uninst2": "セーブデータは savestates/rpgmz/ に残り、PocketMZ 本体のみ削除されます。実行しますか？",
         "install_q": "{0} をインストールしますか？\n現在のバージョン：{1}", "up_to_date": "最新バージョンです {0}",
         "no_pkg": "更新パッケージが見つかりません",
         "take_effect": "次回の起動から有効になります。", "scan_empty": "（出力なし）",
@@ -218,7 +218,7 @@ I18N = {
         "confirm_ok": "OK", "cancel": "Cancel",
         "clean_confirm": "Clean the game copy cache? Rebuildable copies are deleted; saves are not affected.",
         "uninst1": "Uninstall PocketMZ?",
-        "uninst2": "Saves stay in /storage/roms/savestates/rpgmz/, and PocketMZ files are removed. Continue?",
+        "uninst2": "Saves stay in savestates/rpgmz/, and PocketMZ files are removed. Continue?",
         "install_q": "Install {0}?\nCurrent version: {1}", "up_to_date": "Already up to date ({0})",
         "no_pkg": "No update package found",
         "take_effect": "Takes effect on next start.", "scan_empty": "(no output)",
@@ -247,7 +247,11 @@ DEFAULTS = {"defaultFps": 30, "renderScale": "auto", "displayMode": "fit", "smoo
 
 
 def has_nw():
-    return os.path.isfile(os.path.join(RZ, "rootfs.sqfs")) or os.path.isdir(os.path.join(RZ, "rootfs"))
+    return (
+        os.path.isfile(os.path.join(HERE, "rootfs.sqfs"))
+        or os.path.isfile(os.path.join(RZ, "rootfs.sqfs"))
+        or os.path.isdir(os.path.join(RZ, "rootfs"))
+    )
 
 
 def settings_path():
@@ -785,7 +789,7 @@ class Menu:
                 self.font_path = p
                 break
         if not self.font_path:
-            for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/roms/ports/PortMaster", os.path.join(HERE, "launcher")):
+            for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/roms/ports/PortMaster", "/roms2/ports/PortMaster", "/userdata/roms/ports/PortMaster", "/mnt/mmc/MUOS/PortMaster", os.path.join(HERE, "launcher")):
                 if not os.path.isdir(rdir):
                     continue
                 for root, _, files in os.walk(rdir):

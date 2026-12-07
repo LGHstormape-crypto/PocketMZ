@@ -44,7 +44,7 @@ fi
 # Detect SDL2 shared library directory (prefer PortMaster bundled libs if present, else ROCKNIX /usr/lib and Debian aarch64)
 if [ -z "$PYSDL2_DLL_PATH" ]; then
   _dll=""
-  for _d in ${PM_LIBDIR:-} /roms/ports/PortMaster/libs.aarch64 /roms/ports/PortMaster/libs /opt/system/Tools/PortMaster/libs.aarch64 /mnt/mmc/Roms/PORTS/PortMaster/libs.aarch64 /usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib/aarch64-linux-gnu; do
+  for _d in ${PM_LIBDIR:-} /roms/ports/PortMaster/libs.aarch64 /roms/ports/PortMaster/libs /roms2/ports/PortMaster/libs.aarch64 /roms2/ports/PortMaster/libs /userdata/roms/ports/PortMaster/libs.aarch64 /userdata/roms/ports/PortMaster/libs /opt/system/Tools/PortMaster/libs.aarch64 /mnt/mmc/MUOS/PortMaster/libs.aarch64 /mnt/sdcard/MUOS/PortMaster/libs.aarch64 /mnt/mmc/Roms/PORTS/PortMaster/libs.aarch64 /mnt/sdcard/Ports/PortMaster/libs.aarch64 /usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib/aarch64-linux-gnu; do
     [ -d "$_d" ] || continue
     if ls "$_d"/libSDL2*.so* >/dev/null 2>&1; then
       _dll="${_dll:+$_dll:}$_d"
@@ -54,7 +54,7 @@ if [ -z "$PYSDL2_DLL_PATH" ]; then
 fi
 echo "menu env: RZ=$RZ SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-auto} PYSDL2_DLL_PATH=$PYSDL2_DLL_PATH LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}"
 
-if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ]; then
+if [ -f /storage/.config/emulationstation/es_input.cfg ] || [ -f /usr/config/emulationstation/es_input.cfg ] || [ -f /userdata/system/configs/emulationstation/es_input.cfg ]; then
   GCDB=$(python3 "$PMZ/pocketmz-pad.py" 2>/dev/null || true)
   [ -n "$GCDB" ] && [ -f "$GCDB" ] && export SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"
 elif [ -z "${SDL_GAMECONTROLLERCONFIG:-}" ] && { [ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" ] || [ ! -f "$SDL_GAMECONTROLLERCONFIG_FILE" ]; }; then

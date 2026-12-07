@@ -6,6 +6,19 @@
 # to the current Default Sink and unmutes it without touching sink volumes.
 
 [ -d "${PMZ_ANBERNIC_MISC:-/sys/class/anbernic_misc}" ] || exit 0
+# Strict RG DS Plus / RK3568 DEEP LP3 V10 whitelist so other Anbernic Stock devices are not affected
+_pmz_dt_model="${PMZ_DT_MODEL:-/proc/device-tree/model}"
+_pmz_dt_compat="${PMZ_DT_COMPAT:-/proc/device-tree/compatible}"
+_pmz_model=""
+_pmz_compat=""
+[ -r "$_pmz_dt_model" ] && _pmz_model=$(tr '\0' ' ' < "$_pmz_dt_model" 2>/dev/null || true)
+[ -r "$_pmz_dt_compat" ] && _pmz_compat=$(tr '\0' ' ' < "$_pmz_dt_compat" 2>/dev/null || true)
+if [ "${PMZ_AUDIO_QUIRK_FORCE:-0}" != 1 ]; then
+  case "$_pmz_model|$_pmz_compat" in
+    *"Rockchip RK3568 DEEP LP3"*|*"rockchip,rk3568-deep-lp3"*|*"RG DS"*) ;;
+    *) exit 0 ;;
+  esac
+fi
 command -v pactl >/dev/null 2>&1 || exit 0
 if [ -z "${PULSE_SERVER:-}" ] && [ -S /tmp/pulse-socket ]; then
   export PULSE_SERVER="unix:/tmp/pulse-socket"
