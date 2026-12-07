@@ -269,7 +269,7 @@ function main() {
 
     // 4. Test pocketmz-audio-quirk.sh exits 0 immediately when anbernic_misc is absent
     const audioQuirkPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-audio-quirk.sh'));
-    execFileSync(bash, ['-c', `"${audioQuirkPosix}"`], {
+    execFileSync(bash, [audioQuirkPosix], {
       env: { ...process.env, PMZ_ANBERNIC_MISC: toPosix(path.join(tmp, 'no_anbernic_misc')) },
       encoding: 'utf8',
     });
