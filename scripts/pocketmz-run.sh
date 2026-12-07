@@ -64,6 +64,9 @@ if [ -z "$POCKETMZ_STOP_ES" ] && [ -f "$RZ/games/$ID/game/pocketmz.json" ]; then
 fi
 [ -z "$POCKETMZ_STOP_ES" ] && [ "$(gset stopES)" = true ] && POCKETMZ_STOP_ES=1
 [ -z "$POCKETMZ_RENDER_SCALE" ] && [ "$(gset renderScale)" = off ] && POCKETMZ_RENDER_SCALE=off
+if [ -z "$POCKETMZ_DISPLAY_MODE" ]; then
+  case "$(gset displayMode)" in fit|cover|integer) POCKETMZ_DISPLAY_MODE="$(gset displayMode)" ;; esac
+fi
 [ -z "$POCKETMZ_DEFAULT_FPS" ] && export POCKETMZ_DEFAULT_FPS="$(gset defaultFps)"
 GPTK_MAP="$PMZ/pocketmz.gptk"
 for g in pocketmz.gptk rpgmz.gptk; do [ -f "$RZ/games/$ID/$g" ] && { GPTK_MAP="$RZ/games/$ID/$g"; break; }; done
@@ -208,7 +211,8 @@ else
 fi
 echo "hw: cpu=performance gpu=performance online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
 
-export POCKETMZ_SRC="$SRC" POCKETMZ_GAME="$RZ/games/$ID/game" POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}"
+export POCKETMZ_SRC="$SRC" POCKETMZ_GAME="$RZ/games/$ID/game" POCKETMZ_RENDER_SCALE="${POCKETMZ_RENDER_SCALE:-auto}" POCKETMZ_DISPLAY_MODE="${POCKETMZ_DISPLAY_MODE:-fit}"
+case "$POCKETMZ_ES_DISPLAY_MODE" in fit|cover|integer) export POCKETMZ_DISPLAY_MODE="$POCKETMZ_ES_DISPLAY_MODE" POCKETMZ_ES_DISPLAY_MODE ;; esac
 if [ -n "$MENU" ]; then
   # the menu page runs from the data dir (it keeps its state and covers in launcher/library)
   POCKETMZ_GAME="$RZ/launcher"; mkdir -p "$POCKETMZ_GAME/library"
@@ -415,6 +419,10 @@ if [ "$RT" != nw ]; then
   if [ -z "$POCKETMZ_ES_RENDER_SCALE" ]; then
     RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4); [ -n "$RS" ] && export POCKETMZ_RENDER_SCALE="$RS"
   fi
+  if [ -z "$POCKETMZ_ES_DISPLAY_MODE" ]; then
+    DM=$(grep -o '"displayMode": *"[a-z]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4)
+    case "$DM" in fit|cover|integer) export POCKETMZ_DISPLAY_MODE="$DM" ;; esac
+  fi
   GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$SRC/${WEB}data/System.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
   [ -z "$GAME_LOCALE" ] && GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$POCKETMZ_GAME/${WEB}data/System.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
   GAME_LOCALE="${GAME_LOCALE:-ja_JP}"; export POCKETMZ_LANG="${GAME_LOCALE%%_*}"
@@ -571,6 +579,10 @@ TZ="${TZ:-$(get_setting system.timezone 2>/dev/null)}"; export TZ="${TZ:-UTC}"  
 if [ -z "$MENU" ] && [ -z "$POCKETMZ_ES_RENDER_SCALE" ] && [ -f "$POCKETMZ_GAME/pocketmz.json" ]; then
   RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" | head -1 | cut -d'"' -f4)
   [ -n "$RS" ] && export POCKETMZ_RENDER_SCALE="$RS" && echo "render scale from menu settings: $RS"
+fi
+if [ -z "$MENU" ] && [ -z "$POCKETMZ_ES_DISPLAY_MODE" ] && [ -f "$POCKETMZ_GAME/pocketmz.json" ]; then
+  DM=$(grep -o '"displayMode": *"[a-z]*"' "$POCKETMZ_GAME/pocketmz.json" | head -1 | cut -d'"' -f4)
+  case "$DM" in fit|cover|integer) export POCKETMZ_DISPLAY_MODE="$DM" && echo "display mode from menu settings: $DM" ;; esac
 fi
 GAME_LOCALE="${GAME_LOCALE:-ja_JP}"
 export POCKETMZ_LANG="${GAME_LOCALE%%_*}"

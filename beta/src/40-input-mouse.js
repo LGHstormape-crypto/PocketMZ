@@ -98,7 +98,12 @@ const vmouse = {
   visibleUntil: 0, lastStep: 0, initedPos: false, lastIntX: -1, lastIntY: -1,
 };
 function mouseBounds() {
-  return mainCanvas ? canvasScreenRect(mainCanvas) : { left: 0, top: 0, right: 640, bottom: 480, width: 640, height: 480 };
+  const dw = (glInfo && glInfo.drawableWidth) || 640, dh = (glInfo && glInfo.drawableHeight) || 480;
+  const b = mainCanvas ? canvasScreenRect(mainCanvas) : { left: 0, top: 0, right: dw, bottom: dh, width: dw, height: dh };
+  const left = Math.max(0, b.left), top = Math.max(0, b.top);
+  const right = Math.min(dw, b.right), bottom = Math.min(dh, b.bottom);
+  if (right <= left || bottom <= top) return { left: 0, top: 0, right: dw, bottom: dh, width: dw, height: dh };
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
 function ensureMousePos() {
   const b = mouseBounds();

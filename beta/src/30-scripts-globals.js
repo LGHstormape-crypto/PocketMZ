@@ -170,6 +170,15 @@ def('indexedDB', new Proxy({}, {
     return undefined;
   }
 }));
+let displayMode = webgl.normalizeDisplayMode(proc.env.POCKETMZ_ES_DISPLAY_MODE || proc.env.POCKETMZ_DISPLAY_MODE || 'fit');
+function currentDisplayMode() { return displayMode; }
+def('PMZ_applyDisplayMode', mode => {
+  displayMode = webgl.normalizeDisplayMode(mode);
+  if (mainGL && typeof mainGL.setDisplayMode === 'function') mainGL.setDisplayMode(displayMode);
+  if (typeof ensureMousePos === 'function') ensureMousePos();
+  globalThis.PMZ_FORCE_REDRAW = true;
+  return displayMode;
+});
 def('PMZ_applyShader', mode => {
   const m = ensurePostProc().setMode(mode);
   globalThis.PMZ_FORCE_REDRAW = true;
@@ -317,6 +326,21 @@ function overlayFrame(gameDrew, now) {
     try { protoRender.call(R, obj, rt, clear); }
     finally { if (t) _spk.ovRenderMs += nowMs() - t; }
   };
+  const applyOvLayout = () => {
+    const gw = Graphics.width, gh = Graphics.height;
+    if (typeof mainCanvas !== 'undefined' && mainCanvas && typeof canvasScreenRect === 'function') {
+      const rect = canvasScreenRect(mainCanvas);
+      const dw = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640;
+      const dh = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480;
+      const ws = Math.min(dw / ov.W, dh / ov.H), wx = (dw - ov.W * ws) / 2, wy = (dh - ov.H * ws) / 2;
+      ovSprite.scale.set(ws * gw / Math.max(1, rect.width), ws * gh / Math.max(1, rect.height));
+      ovSprite.position.set((wx - rect.left) * gw / Math.max(1, rect.width), (wy - rect.top) * gh / Math.max(1, rect.height));
+    } else {
+      const s = Math.min(ov.W / gw, ov.H / gh);
+      ovSprite.scale.set(1 / s);
+      ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
+    }
+  };
   if (!gameDrew) {
     // Redraw + swap while idle/paused when interactive DOM overlay changed (menu/toast/cursor), forced by async resmooth, or cursor moved while idle >120ms.
     // Pure FPS counter refreshes are deferred to the next gameDrew frame (avoiding full-scene protoRender + overlay redraw).
@@ -340,8 +364,7 @@ function overlayFrame(gameDrew, now) {
     }
     if (st === 'draw' || st === 'same') {
       if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
-      const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
-      ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
+      applyOvLayout();
       renderOv(protoRender, R, ovCont, undefined, false);
       R._lastObjectRendered = canRedrawLast ? last : null;
       overlayFrame.n = (overlayFrame.n || 0) + 1;
@@ -350,8 +373,7 @@ function overlayFrame(gameDrew, now) {
   }
   if (st !== 'draw' && st !== 'same') return false;
   if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
-  const gw = Graphics.width, gh = Graphics.height, s = Math.min(ov.W / gw, ov.H / gh);
-  ovSprite.scale.set(1 / s); ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
+  applyOvLayout();
   const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
   const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
   renderOv(protoRender, R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame

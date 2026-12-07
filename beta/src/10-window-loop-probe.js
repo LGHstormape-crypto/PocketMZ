@@ -28,6 +28,8 @@ function createMainGL(canvas, attrs, probe) {
     fboInvalidate: proc.env.PMZ_FBO_INVALIDATE !== '0' && String(proc.env.PMZ_FBO_INVALIDATE || 'on').toLowerCase() !== 'off',
     gpuWorkarounds: proc.env.PMZ_GPU_WORKAROUNDS || '',
     glMemWeight: proc.env.PMZ_GL_MEM_WEIGHT !== undefined && proc.env.PMZ_GL_MEM_WEIGHT !== '' ? parseFloat(proc.env.PMZ_GL_MEM_WEIGHT) : 0.5,
+    displayMode: typeof currentDisplayMode === 'function' ? currentDisplayMode() : 'fit',
+    getLogicSize: () => (typeof Graphics !== 'undefined' && Graphics.width > 0 && Graphics.height > 0 ? { width: Graphics.width, height: Graphics.height } : null),
     onWarn: warnOnce, probe: !!probe,
   });
   if (probe) return gl;
@@ -96,6 +98,7 @@ function frameLoop() {
       }
       if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
       nextTickAt += 1000 / 60;
+      if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') mainGL.clearPendingLetterbox();
       if (pp && pp.active) pp.beginFrame();
       if (mainGL) mainGL._defaultFbDirty = false;
       const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();

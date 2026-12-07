@@ -91,7 +91,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
   let mode = 'off';
   let fbo = 0, tex = 0, rb = 0, vbo = 0, prog = 0, vs = 0, fs = 0;
   let uTex = -1, uTexSize = -1, uOutSize = -1;
-  let texW = 0, texH = 0, compiledMode = '';
+  let texW = 0, texH = 0, texFilter = 0x2601, compiledMode = '';
 
   function dispose() {
     const gl = getGL();
@@ -161,6 +161,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       pmz.bindTexture(0x0DE1, tex);
       pmz.texParameteri(0x0DE1, 0x2801, 0x2601);
       pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
+      texFilter = 0x2601;
       pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
       pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
       pmz.texImage2D(0x0DE1, 0, 0x1908, cw, ch, 0, 0x1908, 0x1401, null);
@@ -208,7 +209,9 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const dr = getDrawable ? getDrawable() : { width: 640, height: 480 };
       const dw = dr.width || 640, dh = dr.height || 480;
       const cw = texW || gl.canvas.width || 640, ch = texH || gl.canvas.height || 480;
+      const drRect = gl._displayRect ? gl._displayRect() : null;
       const m = gl._map(0, 0, cw, ch);
+      const wantFilter = (drRect && drRect.sampling === 'nearest') ? 0x2600 : 0x2601;
 
       const prevFb = gl._fb ? gl._fb._id : (gl._defaultFboId || 0);
       const prevProg = gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
@@ -234,6 +237,11 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       pmz.viewport(m[0], m[1], m[2], m[3]);
       pmz.useProgram(prog);
       pmz.bindTexture(0x0DE1, tex);
+      if (texFilter !== wantFilter) {
+        pmz.texParameteri(0x0DE1, 0x2801, wantFilter);
+        pmz.texParameteri(0x0DE1, 0x2800, wantFilter);
+        texFilter = wantFilter;
+      }
       if (uTex >= 0) pmz.uniform1i(uTex, 0);
       if (uTexSize >= 0) pmz.uniform2f(uTexSize, cw, ch);
       if (uOutSize >= 0) pmz.uniform2f(uOutSize, m[2], m[3]);

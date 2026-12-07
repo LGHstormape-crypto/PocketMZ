@@ -305,20 +305,6 @@
             this._canvas.style.zIndex = 1;
             this._centerElement(this._canvas);
         };
-        Graphics._centerElement = function(element) {
-            // element.width is the buffer size; the shown size comes from the game size
-            const scaled = element === this._canvas;
-            const width = (scaled ? this._width : element.width) * this._realScale;
-            const height = (scaled ? this._height : element.height) * this._realScale;
-            element.style.position = "absolute";
-            element.style.margin = "auto";
-            element.style.top = 0;
-            element.style.left = 0;
-            element.style.right = 0;
-            element.style.bottom = 0;
-            element.style.width = width + "px";
-            element.style.height = height + "px";
-        };
         // Filters keep their own resolution (PIXI default 1): a filtered container (MZ's map
         // tone, battle/picture filters, plugin filters) would be drawn offscreen at full game
         // size again. Measured on a night map (1280x720 game, tone [-68,-68,0,68]): GPU busy

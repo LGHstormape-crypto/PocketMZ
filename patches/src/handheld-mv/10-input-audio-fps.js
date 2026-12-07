@@ -150,14 +150,6 @@
             this._canvas.style.zIndex = 1;
             this._centerElement(this._canvas);
         };
-        const _center = Graphics._centerElement;
-        Graphics._centerElement = function(element) {
-            _center.call(this, element);
-            if (element === this._canvas) {   // element.width is the buffer size; show at game size
-                element.style.width = this._width * this._realScale + "px";
-                element.style.height = this._height * this._realScale + "px";
-            }
-        };
         // Filters keep their own resolution (default 1): a filtered container (map tone, picture
         // or plugin filters) would be drawn offscreen at full game size again.
         // (PIXI v4 does not export FilterManager: patch the prototype of the renderer's instance)

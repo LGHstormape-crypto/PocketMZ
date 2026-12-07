@@ -113,11 +113,58 @@ const GPU_WORKAROUND_RULES = [
   { match: /Mali-400|Mali-450/i, flags: ['no_highp_frag'] },
 ];
 
+function normalizeDisplayMode(mode) {
+  return mode === 'cover' || mode === 'integer' ? mode : 'fit';
+}
+
+function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode) {
+  dw = Math.max(1, Number(dw) || 640);
+  dh = Math.max(1, Number(dh) || 480);
+  cw = Math.max(1, Number(cw) || dw);
+  ch = Math.max(1, Number(ch) || dh);
+  gw = Math.max(1, Number(gw) || cw);
+  gh = Math.max(1, Number(gh) || ch);
+  const m = normalizeDisplayMode(mode);
+  if (m === 'cover') {
+    return {
+      mode: 'cover', effectiveMode: 'cover', k: 0,
+      left: 0, top: 0, width: dw, height: dh,
+      sx: dw / cw, sy: dh / ch, ox: 0, oy: 0,
+      sampling: 'linear',
+    };
+  }
+  if (m === 'integer') {
+    const k = Math.floor(Math.min(dw / gw, dh / gh));
+    if (k >= 1) {
+      const w = gw * k, h = gh * k;
+      const ox = (dw - w) / 2, oy = (dh - h) / 2;
+      return {
+        mode: 'integer', effectiveMode: 'integer', k,
+        left: ox, top: oy, width: w, height: h,
+        sx: w / cw, sy: h / ch, ox, oy,
+        sampling: 'nearest',
+      };
+    }
+  }
+  const s = Math.min(dw / cw, dh / ch);
+  const w = cw * s, h = ch * s;
+  const ox = (dw - w) / 2, oy = (dh - h) / 2;
+  return {
+    mode: m, effectiveMode: 'fit', k: 0,
+    left: ox, top: oy, width: w, height: h,
+    sx: s, sy: s, ox, oy,
+    sampling: 'linear',
+  };
+}
+
 class WebGLRenderingContext {
   // opts: { pmz, drawableWidth, drawableHeight, es3, hasVao, hasInstancing, gpuWorkarounds, debug (bool), onWarn(msg) }
   constructor(canvas, attrs, opts) {
     this.canvas = canvas;
     this._pmz = opts.pmz; this._dw = opts.drawableWidth; this._dh = opts.drawableHeight; this._es3 = !!opts.es3;
+    this._displayMode = normalizeDisplayMode(opts.displayMode);
+    this._getLogicSize = typeof opts.getLogicSize === 'function' ? opts.getLogicSize : null;
+    this._clearFrames = 0;
     this._warn = opts.onWarn || (() => {});
     this._attrs = Object.assign({ alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true,
       preserveDrawingBuffer: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false, desynchronized: false }, attrs || {});
@@ -265,11 +312,48 @@ class WebGLRenderingContext {
     return o;
   }
 
-  // ---- default framebuffer -> window mapping (letterbox, aspect kept) ----
-  _map(x, y, w, h) {
+  // ---- default framebuffer -> window mapping (fit / cover / integer) ----
+  _displayRect() {
     const cw = this.canvas.width || 1, ch = this.canvas.height || 1;
-    const s = Math.min(this._dw / cw, this._dh / ch), ox = (this._dw - cw * s) / 2, oy = (this._dh - ch * s) / 2;
-    const x0 = Math.round(ox + x * s), y0 = Math.round(oy + y * s), x1 = Math.round(ox + (x + w) * s), y1 = Math.round(oy + (y + h) * s);
+    let gw = cw, gh = ch;
+    if (this._getLogicSize) {
+      const ls = this._getLogicSize();
+      if (ls && ls.width > 0 && ls.height > 0) { gw = ls.width; gh = ls.height; }
+    }
+    return computeDisplayRect(this._dw, this._dh, cw, ch, gw, gh, this._displayMode);
+  }
+  setDisplayMode(mode) {
+    const next = normalizeDisplayMode(mode);
+    if (next !== this._displayMode) {
+      this._displayMode = next;
+      this._clearFrames = 3;
+      this._applyViewport();
+      this._applyScissor();
+    }
+    return this._displayMode;
+  }
+  clearPendingLetterbox() {
+    if (this._clearFrames <= 0) return;
+    const p = this._pmz;
+    const prevFb = this._fb ? this._fb._id : (this._defaultFboId || 0);
+    const prevScissor = p.isEnabled(GL.SCISSOR_TEST);
+    const cc = p.getFloatv(GL.COLOR_CLEAR_VALUE, 4);
+    if (prevFb) p.bindFramebuffer(GL.FRAMEBUFFER, 0);
+    if (prevScissor) p.disable(GL.SCISSOR_TEST);
+    p.viewport(0, 0, this._dw, this._dh);
+    p.clearColor(0, 0, 0, 1);
+    p.clear(GL.COLOR_BUFFER_BIT);
+    p.clearColor(cc[0], cc[1], cc[2], cc[3]);
+    if (prevScissor) p.enable(GL.SCISSOR_TEST);
+    if (prevFb) p.bindFramebuffer(GL.FRAMEBUFFER, prevFb);
+    this._applyViewport();
+    this._applyScissor();
+    this._clearFrames--;
+  }
+  _map(x, y, w, h) {
+    const r = this._displayRect();
+    const x0 = Math.round(r.ox + x * r.sx), y0 = Math.round(r.oy + y * r.sy);
+    const x1 = Math.round(r.ox + (x + w) * r.sx), y1 = Math.round(r.oy + (y + h) * r.sy);
     return [x0, y0, x1 - x0, y1 - y0];
   }
   _applyViewport() { const v = this._vp, p = this._pmz; if (this._fb || this._defaultFboId) p.viewport(v[0], v[1], v[2], v[3]); else { const m = this._map(v[0], v[1], v[2], v[3]); p.viewport(m[0], m[1], m[2], m[3]); } }
@@ -787,4 +871,4 @@ function installDebug(pmz, report) {
   return stats;
 }
 
-module.exports = { WebGLRenderingContext, WebGLBuffer, WebGLTexture, WebGLProgram, WebGLShader, WebGLFramebuffer, WebGLRenderbuffer, WebGLUniformLocation, WebGLShaderPrecisionFormat, GL, installDebug };
+module.exports = { WebGLRenderingContext, WebGLBuffer, WebGLTexture, WebGLProgram, WebGLShader, WebGLFramebuffer, WebGLRenderbuffer, WebGLUniformLocation, WebGLShaderPrecisionFormat, GL, installDebug, normalizeDisplayMode, computeDisplayRect };
