@@ -1606,13 +1606,11 @@
         Sprite_Character.prototype.updateNamePop = wrappedUpdateNp;
     }
 // --- module: patches/src/fixes/13-111-input-form.js ---
-    // ---- 111_InputForm (MV on β: bridge HTML <input> form to native gamepad Scene_Name) ----
-    if (Utils.RPGMAKER_NAME === "MV" &&
-        String((window.process && process.env && process.env.POCKETMZ_INPUTFORM_FIX) || "on").toLowerCase() !== "off" &&
+    // ---- 111_InputForm (MV & MZ on β: bridge HTML <input> form to native gamepad Scene_Name) ----
+    if (String((window.process && process.env && process.env.POCKETMZ_INPUTFORM_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("111_InputForm") &&
         typeof document !== "undefined" && !("selectionStart" in document.createElement("input")) &&
-        window.Game_Interpreter && Game_Interpreter.prototype.pluginCommand &&
-        window.Scene_Name && !Game_Interpreter.prototype.pluginCommand._pmzIfBridge) {
+        window.Scene_Name && !Scene_Name.prototype._pmzIfSceneHooked) {
         const ifParam = PluginManager.parameters("111_InputForm") || {};
         const okSw = Number(ifParam["Switch ID Selected OK"] || 0);
         const resolveVarId = tok => {
@@ -1638,39 +1636,82 @@
             return out;
         };
         let pendingIf = null;
-        const _origPluginCmd = Game_Interpreter.prototype.pluginCommand;
-        const wrappedPluginCmd = function(command, args) {
-            if (command !== "InputForm") return _origPluginCmd.apply(this, arguments);
-            const p = parseIfArgs(args && args[0]);
-            const varId = p.v || 0;
-            const actorId = p.n || 0;
-            const maxLen = Math.max(1, Number(p.max) || 8);
+        if (window.Game_Interpreter && Game_Interpreter.prototype.pluginCommand && !Game_Interpreter.prototype.pluginCommand._pmzIfBridge) {
+            const _origPluginCmd = Game_Interpreter.prototype.pluginCommand;
+            const wrappedPluginCmd = function(command, args) {
+                if (command !== "InputForm") return _origPluginCmd.apply(this, arguments);
+                const p = parseIfArgs(args && args[0]);
+                const varId = p.v || 0;
+                const actorId = p.n || 0;
+                const maxLen = Math.max(1, Number(p.max) || 8);
+                let initStr = "";
+                if (p.init !== undefined) initStr = String(p.init);
+                else if (p.init_n && $gameActors.actor(p.init_n)) initStr = $gameActors.actor(p.init_n).name();
+                else if (actorId && $gameActors.actor(actorId)) initStr = $gameActors.actor(actorId).name();
+                else if (p.init_v) {
+                    const vv = $gameVariables.value(p.init_v);
+                    if (typeof vv === "string") initStr = vv;
+                } else if (varId) {
+                    const vv = $gameVariables.value(varId);
+                    if (typeof vv === "string") initStr = vv;
+                }
+                const actor = actorId > 0 ? $gameActors.actor(actorId) : null;
+                if (actor) {
+                    const origName = actor.name();
+                    if (initStr !== origName && (p.init !== undefined || p.init_n || p.init_v)) actor.setName(initStr);
+                    pendingIf = { actorId, varId, okSw, origName, varOnly: false, val: initStr };
+                    SceneManager.push(Scene_Name);
+                    SceneManager.prepareNextScene(actorId, maxLen);
+                } else {
+                    pendingIf = { actorId: 0, varId, okSw, origName: initStr, varOnly: true, val: initStr };
+                    SceneManager.push(Scene_Name);
+                    SceneManager.prepareNextScene(0, maxLen);
+                }
+            };
+            wrappedPluginCmd._pmzIfBridge = true;
+            Game_Interpreter.prototype.pluginCommand = wrappedPluginCmd;
+        }
+
+        const openMzInputForm = function(interpreter, args) {
+            const a = args || {};
+            const varId = Number(a.variables_id || 0);
+            const maxLen = Math.max(1, Number(a.max_count) || 8);
             let initStr = "";
-            if (p.init !== undefined) initStr = String(p.init);
-            else if (p.init_n && $gameActors.actor(p.init_n)) initStr = $gameActors.actor(p.init_n).name();
-            else if (actorId && $gameActors.actor(actorId)) initStr = $gameActors.actor(actorId).name();
-            else if (p.init_v) {
-                const vv = $gameVariables.value(p.init_v);
-                if (typeof vv === "string") initStr = vv;
-            } else if (varId) {
+            if (a.placeholder === "$") {
+                const vv = varId > 0 ? $gameVariables.value(varId) : "";
+                initStr = vv == null ? "" : String(vv);
+            } else if (a.placeholder !== undefined && a.placeholder !== "") {
+                initStr = String(a.placeholder);
+            } else if (varId > 0) {
                 const vv = $gameVariables.value(varId);
                 if (typeof vv === "string") initStr = vv;
             }
-            const actor = actorId > 0 ? $gameActors.actor(actorId) : null;
-            if (actor) {
-                const origName = actor.name();
-                if (initStr !== origName && (p.init !== undefined || p.init_n || p.init_v)) actor.setName(initStr);
-                pendingIf = { actorId, varId, okSw, origName, varOnly: false, val: initStr };
-                SceneManager.push(Scene_Name);
-                SceneManager.prepareNextScene(actorId, maxLen);
-            } else {
-                pendingIf = { actorId: 0, varId, okSw, origName: initStr, varOnly: true, val: initStr };
-                SceneManager.push(Scene_Name);
-                SceneManager.prepareNextScene(0, maxLen);
-            }
+            if (window.Input && Input.form_mode) Input.form_mode = false;
+            pendingIf = { actorId: 0, varId, okSw: 0, origName: initStr, varOnly: true, val: initStr };
+            SceneManager.push(Scene_Name);
+            SceneManager.prepareNextScene(0, maxLen);
         };
-        wrappedPluginCmd._pmzIfBridge = true;
-        Game_Interpreter.prototype.pluginCommand = wrappedPluginCmd;
+        if (window.PluginManager && typeof PluginManager.registerCommand === "function" && !PluginManager.registerCommand._pmzIfBridge) {
+            const _origRegCmd = PluginManager.registerCommand;
+            const wrappedRegCmd = function(pluginName, commandName, func) {
+                if (pluginName === "111_InputForm" && commandName === "show") {
+                    const pmzShow = function(args) { return openMzInputForm(this, args); };
+                    pmzShow._pmzIfBridge = true;
+                    return _origRegCmd.call(this, pluginName, commandName, pmzShow);
+                }
+                return _origRegCmd.apply(this, arguments);
+            };
+            wrappedRegCmd._pmzIfBridge = true;
+            PluginManager.registerCommand = wrappedRegCmd;
+        }
+        if (window.PluginManager && PluginManager._commands &&
+            typeof PluginManager._commands["111_InputForm:show"] === "function" &&
+            !PluginManager._commands["111_InputForm:show"]._pmzIfBridge) {
+            const pmzShow = function(args) { return openMzInputForm(this, args); };
+            pmzShow._pmzIfBridge = true;
+            PluginManager._commands["111_InputForm:show"] = pmzShow;
+        }
+        Scene_Name.prototype._pmzIfSceneHooked = true;
 
         const _snCreate = Scene_Name.prototype.create;
         Scene_Name.prototype.create = function() {
@@ -1935,21 +1976,63 @@
                 try { return _snCreate.apply(this, arguments); }
                 finally { $gameActors.actor = _gaActor; }
             };
+            let savedFormMode = false;
+            const _snStart = Scene_Name.prototype.start;
+            Scene_Name.prototype.start = function() {
+                if (pendingIme && window.Input && Input.form_mode) {
+                    savedFormMode = true;
+                    Input.form_mode = false;
+                }
+                return _snStart.apply(this, arguments);
+            };
+            const _snUpdate = Scene_Name.prototype.update;
+            Scene_Name.prototype.update = function() {
+                if (pendingIme && window.Input && Input.form_mode) {
+                    savedFormMode = true;
+                    Input.form_mode = false;
+                }
+                return _snUpdate.apply(this, arguments);
+            };
             const _snOnOk = Scene_Name.prototype.onInputOk;
             Scene_Name.prototype.onInputOk = function() {
                 if (!pendingIme) return _snOnOk.apply(this, arguments);
                 const cur = pendingIme;
                 pendingIme = null;
+                savedFormMode = false;
                 const name = this._editWindow ? this._editWindow.name() : cur.val;
                 cur.el.value = name;
                 const dispatch = (type, extra) => {
+                    const ev = Object.assign({
+                        type,
+                        target: cur.el,
+                        currentTarget: cur.el,
+                        bubbles: true,
+                        cancelable: true,
+                        defaultPrevented: false,
+                        _stop: false,
+                        _stopProp: false,
+                        preventDefault() { this.defaultPrevented = true; },
+                        stopPropagation() { this._stopProp = true; },
+                        stopImmediatePropagation() { this._stop = true; this._stopProp = true; },
+                    }, extra);
                     if (typeof cur.el.dispatchEvent === "function") {
-                        cur.el.dispatchEvent(Object.assign({ type, target: cur.el, currentTarget: cur.el }, extra));
+                        cur.el.dispatchEvent(ev);
                     }
+                    return ev;
                 };
                 dispatch("input", {});
                 dispatch("change", {});
-                dispatch("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                const kdEv = dispatch("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                dispatch("keypress", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                dispatch("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                if (kdEv && !kdEv._stopProp && !kdEv.defaultPrevented && cur.el.parentNode && Array.isArray(cur.el.parentNode.children)) {
+                    const sub = cur.el.parentNode.children.find(c =>
+                        c && (c.tagName === "INPUT" || c.tagName === "BUTTON") &&
+                        String(c.type || "").toLowerCase() === "submit" &&
+                        typeof c.click === "function"
+                    );
+                    if (sub) sub.click();
+                }
                 this.popScene();
                 if (typeof cur.el.blur === "function") cur.el.blur();
             };
@@ -1958,6 +2041,8 @@
                 if (pendingIme) {
                     const cur = pendingIme;
                     pendingIme = null;
+                    if (savedFormMode && window.Input) Input.form_mode = true;
+                    savedFormMode = false;
                     if (typeof cur.el.blur === "function") cur.el.blur();
                 }
                 return _snTerm.apply(this, arguments);

@@ -16,21 +16,63 @@
                 try { return _snCreate.apply(this, arguments); }
                 finally { $gameActors.actor = _gaActor; }
             };
+            let savedFormMode = false;
+            const _snStart = Scene_Name.prototype.start;
+            Scene_Name.prototype.start = function() {
+                if (pendingIme && window.Input && Input.form_mode) {
+                    savedFormMode = true;
+                    Input.form_mode = false;
+                }
+                return _snStart.apply(this, arguments);
+            };
+            const _snUpdate = Scene_Name.prototype.update;
+            Scene_Name.prototype.update = function() {
+                if (pendingIme && window.Input && Input.form_mode) {
+                    savedFormMode = true;
+                    Input.form_mode = false;
+                }
+                return _snUpdate.apply(this, arguments);
+            };
             const _snOnOk = Scene_Name.prototype.onInputOk;
             Scene_Name.prototype.onInputOk = function() {
                 if (!pendingIme) return _snOnOk.apply(this, arguments);
                 const cur = pendingIme;
                 pendingIme = null;
+                savedFormMode = false;
                 const name = this._editWindow ? this._editWindow.name() : cur.val;
                 cur.el.value = name;
                 const dispatch = (type, extra) => {
+                    const ev = Object.assign({
+                        type,
+                        target: cur.el,
+                        currentTarget: cur.el,
+                        bubbles: true,
+                        cancelable: true,
+                        defaultPrevented: false,
+                        _stop: false,
+                        _stopProp: false,
+                        preventDefault() { this.defaultPrevented = true; },
+                        stopPropagation() { this._stopProp = true; },
+                        stopImmediatePropagation() { this._stop = true; this._stopProp = true; },
+                    }, extra);
                     if (typeof cur.el.dispatchEvent === "function") {
-                        cur.el.dispatchEvent(Object.assign({ type, target: cur.el, currentTarget: cur.el }, extra));
+                        cur.el.dispatchEvent(ev);
                     }
+                    return ev;
                 };
                 dispatch("input", {});
                 dispatch("change", {});
-                dispatch("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                const kdEv = dispatch("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                dispatch("keypress", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                dispatch("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+                if (kdEv && !kdEv._stopProp && !kdEv.defaultPrevented && cur.el.parentNode && Array.isArray(cur.el.parentNode.children)) {
+                    const sub = cur.el.parentNode.children.find(c =>
+                        c && (c.tagName === "INPUT" || c.tagName === "BUTTON") &&
+                        String(c.type || "").toLowerCase() === "submit" &&
+                        typeof c.click === "function"
+                    );
+                    if (sub) sub.click();
+                }
                 this.popScene();
                 if (typeof cur.el.blur === "function") cur.el.blur();
             };
@@ -39,6 +81,8 @@
                 if (pendingIme) {
                     const cur = pendingIme;
                     pendingIme = null;
+                    if (savedFormMode && window.Input) Input.form_mode = true;
+                    savedFormMode = false;
                     if (typeof cur.el.blur === "function") cur.el.blur();
                 }
                 return _snTerm.apply(this, arguments);

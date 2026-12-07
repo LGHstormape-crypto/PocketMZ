@@ -45,7 +45,7 @@ function testGenericIme() {
   assert.ok(pushed);
   pushed.onInputOk();
   assert.strictEqual(inputEl.value, 'Hero');
-  assert.deepStrictEqual(events, ['input', 'change', 'keydown']);
+  assert.deepStrictEqual(events, ['input', 'change', 'keydown', 'keypress', 'keyup']);
   assert.strictEqual(popped, 1);
   assert.strictEqual(blurred, 1);
 

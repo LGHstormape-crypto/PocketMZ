@@ -774,7 +774,7 @@ class FakeElement {
     this.tagName = String(tag).toUpperCase(); this.nodeName = this.tagName; this.children = []; this.childNodes = this.children;
     this.parentNode = null; this._attrs = {}; this.style = { setProperty: noop, removeProperty: noop }; this.dataset = {};
     this.classList = { add: noop, remove: noop, toggle: noop, contains: () => false };
-    this.innerHTML = ''; this._text = ''; this.id = '';
+    this._html = ''; this._text = ''; this.id = '';
     if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') {
       this.value = ''; this.type = 'text'; this.maxLength = -1; this.placeholder = '';
       this.disabled = false; this.readOnly = false;
@@ -792,10 +792,54 @@ class FakeElement {
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text; }
   set textContent(v) { this._text = String(v); this.children.length = 0; }   // like the DOM: assigning text drops the children (PocketMZ_Menu redraws with box.textContent = "")
-  get outerHTML() { return '<' + this.tagName.toLowerCase() + ' id="' + this.id + '">' + this.innerHTML + '</' + this.tagName.toLowerCase() + '>'; }
-  setAttribute(k, v) { this._attrs[k] = v; if (k === 'id') this.id = v; }
+  get innerHTML() { return this._html; }
+  set innerHTML(v) {
+    const html = String(v == null ? '' : v);
+    this._html = html;
+    while (this.children.length) this.removeChild(this.children[0]);
+    if (!html) return;
+    const tagRe = /<(input|textarea|button)\b([^>]*)>/gi;
+    const attrRe = /([a-zA-Z0-9_-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>/]+)))?/g;
+    let m;
+    while ((m = tagRe.exec(html)) !== null) {
+      const el = new FakeElement(m[1]);
+      const attrs = m[2] || '';
+      let am;
+      attrRe.lastIndex = 0;
+      while ((am = attrRe.exec(attrs)) !== null) {
+        const ak = am[1];
+        if (!ak || ak === '/') continue;
+        const av = am[2] !== undefined ? am[2] : am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : '';
+        el.setAttribute(ak, av);
+      }
+      this.appendChild(el);
+    }
+  }
+  get outerHTML() { return '<' + this.tagName.toLowerCase() + ' id="' + this.id + '">' + this._html + '</' + this.tagName.toLowerCase() + '>'; }
+  setAttribute(k, v) {
+    const lk = String(k).toLowerCase();
+    this._attrs[k] = v;
+    if (lk !== k) this._attrs[lk] = v;
+    if (lk === 'id') { this.id = String(v); ids[this.id] = this; }
+    else if (lk === 'name') this.name = String(v);
+    else if (lk === 'value') this.value = String(v);
+    else if (lk === 'maxlength') { const n = Number(v); if (!isNaN(n)) this.maxLength = n; }
+    else if (lk === 'disabled') this.disabled = true;
+    else if (lk === 'readonly') this.readOnly = true;
+    else if (lk === 'type') this.type = String(v);
+    else if (lk === 'placeholder') this.placeholder = String(v);
+  }
   getAttribute(k) { return this._attrs[k] === undefined ? null : this._attrs[k]; }
-  removeAttribute(k) { delete this._attrs[k]; }
+  removeAttribute(k) {
+    const lk = String(k).toLowerCase();
+    delete this._attrs[k];
+    if (lk !== k) delete this._attrs[lk];
+    if (lk === 'disabled') this.disabled = false;
+    else if (lk === 'readonly') this.readOnly = false;
+    else if (lk === 'maxlength') this.maxLength = -1;
+    else if (lk === 'type') this.type = 'text';
+    else if (lk === 'placeholder') this.placeholder = '';
+  }
   addEventListener(t, f) { addL(this, t, f); }
   removeEventListener(t, f) { remL(this, t, f); }
   dispatchEvent(ev) { fire(this, ev.type, ev); return true; }
