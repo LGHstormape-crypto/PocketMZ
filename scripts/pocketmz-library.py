@@ -88,9 +88,36 @@ def dedup_roots(roots):
     return out
 
 
+BANANA_ROM_BASES = (
+    "/run/sd2/roms",
+    "/data/roms",
+    "/run/sd2",
+    "/data",
+)
+
+
+def _is_bananaos():
+    v = os.environ.get("PMZ_BANANAOS", "").strip().lower()
+    if v in ("1", "true", "yes"):
+        return True
+    if v in ("0", "false", "no"):
+        return False
+    return (
+        os.environ.get("PMZ_DUAL_SCREEN", "").strip() == "1"
+        or os.path.isfile("/etc/banana/board")
+        or os.path.isdir("/run/banana")
+    )
+
+
 def _detect_roots():
     base = os.environ.get("POCKETMZ_ROMS", "").strip()
-    cands = [base] if base else []
+    cands = []
+    if _is_bananaos():
+        if base and base not in BANANA_ROM_BASES:
+            cands.append(base)
+        cands.extend(BANANA_ROM_BASES)
+    elif base:
+        cands.append(base)
     cands += [
         "/storage/roms",
         "/userdata/roms",

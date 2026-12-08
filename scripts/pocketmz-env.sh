@@ -55,7 +55,7 @@ pmz_detect_roms() {
   fi
   local c sub
   # Prefer any candidate that already contains rpgmaker games
-  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /run/sd2 /run/sd2/roms /userdata/roms /roms /roms2 /storage/roms; do
+  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /run/sd2/roms /data/roms /run/sd2 /data /userdata/roms /roms /roms2 /storage/roms; do
     [ -n "$c" ] && [ -d "$c" ] || continue
     for sub in rpgmaker RPGMAKER RpgMaker; do
       if [ -d "$c/$sub" ] && [ -n "$(ls -A "$c/$sub" 2>/dev/null)" ]; then
@@ -66,7 +66,7 @@ pmz_detect_roms() {
     done
   done
   # Next, prefer PORTS_PARENT (on ROCKNIX it is already /storage/roms; on Stock OS it is /mnt/mmc/Roms)
-  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /run/sd2 /run/sd2/roms /userdata/roms /roms /roms2 /storage/roms; do
+  for c in "${PORTS_PARENT:-}" /mnt/union/ROMS /mnt/sdcard/ROMS /mnt/sdcard/Roms /mnt/sdcard/roms /mnt/mmc/ROMS /mnt/mmc/Roms /mnt/mmc/roms /run/sd2/roms /data/roms /run/sd2 /data /userdata/roms /roms /roms2 /storage/roms; do
     [ -n "$c" ] && [ -d "$c" ] || continue
     if [ -d "$c/rpgmaker" ] || [ -d "$c/RPGMAKER" ] || [ -d "$c/ports" ] || [ -d "$c/PORTS" ] || [ -d "$c/Ports" ]; then
       POCKETMZ_ROMS=$(pmz_norm_path "$c")

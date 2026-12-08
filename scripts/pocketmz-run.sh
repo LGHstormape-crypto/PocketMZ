@@ -275,6 +275,21 @@ if [ -z "$MENU" ]; then
   SAVEDIR="$SAVE_ROOT/save"
   BKDIR="$SAVE_ROOT/save-backups"
   mkdir -p "$SAVEDIR" "$BKDIR"
+  if [ -z "$(ls -A "$SAVEDIR" 2>/dev/null)" ]; then
+    for _lsb in /run/sd2/savestates/rpgmz /data/saves/rpgmz; do
+      [ "$_lsb" = "${POCKETMZ_SAVE_BASE:-}" ] && continue
+      _lsd="$_lsb/$ID/save"
+      if [ -d "$_lsd" ] && [ -n "$(ls -A "$_lsd" 2>/dev/null)" ]; then
+        for _sf in "$_lsd"/* "$_lsd"/.[!.]*; do
+          [ -e "$_sf" ] || continue
+          _bn=$(basename -- "$_sf")
+          [ -e "$SAVEDIR/$_bn" ] || cp -r "$_sf" "$SAVEDIR/$_bn" 2>/dev/null || true
+        done
+        echo "copied legacy saves from $_lsd to $SAVEDIR"
+        break
+      fi
+    done
+  fi
   OLD_SAVE="$POCKETMZ_GAME/${WEB}save"
   if [ -d "$OLD_SAVE" ] && ! is_proc_mounted "$OLD_SAVE" && [ -n "$(ls -A "$OLD_SAVE" 2>/dev/null)" ]; then
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do

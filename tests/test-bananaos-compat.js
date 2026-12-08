@@ -26,7 +26,7 @@ assert(launcherSrc.includes('/usr/share/banana/rnds/fonts/fusion-pixel-12px-prop
 
 // 2. pocketmz-env.sh includes /run/sd2 and read-only $HOME cache redirection
 const envSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-env.sh'), 'utf8');
-assert(envSrc.includes('/run/sd2 /run/sd2/roms'), 'pocketmz-env.sh must probe /run/sd2');
+assert(envSrc.includes('/run/sd2/roms') && envSrc.includes('/run/sd2'), 'pocketmz-env.sh must probe /run/sd2/roms and /run/sd2');
 assert(envSrc.includes('MESA_SHADER_CACHE_DIR'), 'pocketmz-env.sh must redirect MESA_SHADER_CACHE_DIR on RO HOME');
 
 // 3. pocketmz-pad.py parses mod_BananaOS.txt single-stick mapping (no rightx/righty)
@@ -1032,5 +1032,68 @@ bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
 bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
 bkSandbox.dualApplyPendingMode();
 assert.strictEqual(bkSandbox.isGameOnBottom(), false, 'rapid back within 350ms must debounce cleanly');
+
+// 13. BananaOS dual-path roms/rpgmaker + legacy rpgmaker scan & dedup
+const libPy = path.join(REPO, 'scripts', 'pocketmz-library.py');
+const tmpLib = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-banana-lib-'));
+try {
+  const bSd2Roms = path.join(tmpLib, 'sd2_roms');
+  const bDataRoms = path.join(tmpLib, 'data_roms');
+  const bSd2Leg = path.join(tmpLib, 'sd2_leg');
+  const bDataLeg = path.join(tmpLib, 'data_leg');
+  const mkMz = (base, name) => {
+    const g = path.join(base, 'rpgmaker', name);
+    fs.mkdirSync(path.join(g, 'js'), { recursive: true });
+    fs.mkdirSync(path.join(g, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(g, 'index.html'), '<html></html>');
+    fs.writeFileSync(path.join(g, 'js', 'rmmz_core.js'), '// mz');
+    fs.writeFileSync(path.join(g, 'data', 'System.json'), JSON.stringify({ gameTitle: name }));
+    return g;
+  };
+  mkMz(bSd2Roms, 'G_Sd2Roms');
+  mkMz(bDataRoms, 'G_DataRoms');
+  mkMz(bSd2Leg, 'G_Sd2Leg');
+  mkMz(bDataLeg, 'G_DataLeg');
+  const outLib = path.join(tmpLib, 'out');
+  const pyCode = [
+    'import importlib.util, json, os, sys',
+    `spec = importlib.util.spec_from_file_location('lib', r'${libPy}')`,
+    'lib = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(lib)',
+    `bases = (r'${bSd2Roms}', r'${bDataRoms}', r'${bSd2Leg}', r'${bDataLeg}')`,
+    'lib.BANANA_ROM_BASES = bases',
+    'lib.ROOTS = lib._detect_roots()',
+    `lib.OUT = r'${outLib}'`,
+    `lib.RZ = r'${tmpLib}'`,
+    'lib.main()',
+    `data = json.load(open(os.path.join(r'${outLib}', 'library.json'), encoding='utf-8'))`,
+    'roots = [r[1] for r in lib.ROOTS]',
+    'assert len(roots) == 4, f"expected 4 roots without dup, got {roots}"',
+    'titles = [g["title"] for g in data["games"]]',
+    'assert sorted(titles) == ["G_DataLeg", "G_DataRoms", "G_Sd2Leg", "G_Sd2Roms"], titles',
+    'assert lib.game_id("/run/sd2/rpgmaker/Alpha") == lib.game_id("/run/sd2/roms/rpgmaker/Alpha")',
+    'assert lib.game_id("/data/rpgmaker/Alpha") == lib.game_id("/data/roms/rpgmaker/Alpha")',
+    '# Non-BananaOS check: BANANA_ROM_BASES must not be included',
+    'os.environ["PMZ_BANANAOS"] = "0"',
+    `os.environ["POCKETMZ_ROMS"] = r'${bDataRoms}'`,
+    'non_banana = lib._detect_roots()',
+    'assert all(r[1].startswith(bases[1]) or not any(r[1].startswith(b) for b in bases) for r in non_banana), non_banana',
+  ].join('\n');
+  const rLib = spawnSync(py, ['-c', pyCode], {
+    env: Object.assign({}, process.env, {
+      PMZ_BANANAOS: '1',
+      POCKETMZ_ROMS: bDataRoms,
+      POCKETMZ_DATA: tmpLib,
+      POCKETMZ_HANDHELD_HOTKEYS: '0',
+    }),
+    encoding: 'utf8',
+  });
+  assert.strictEqual(rLib.status, 0, rLib.stderr || rLib.stdout);
+} finally {
+  fs.rmSync(tmpLib, { recursive: true, force: true });
+}
+
+const dsSelftest = spawnSync(py, [path.join(REPO, 'scripts', 'pocketmz-launcher-ds.py'), '--selftest'], { encoding: 'utf8' });
+assert.strictEqual(dsSelftest.status, 0, dsSelftest.stderr || dsSelftest.stdout);
 
 console.log('test-bananaos-compat: ok');

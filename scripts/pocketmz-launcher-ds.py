@@ -254,6 +254,8 @@ def reset_all_settings():
 def count_saves_and_backups(gid):
     save_bases = [
         os.environ.get("POCKETMZ_SAVE_BASE", ""),
+        "/run/sd2/roms/savestates/rpgmz",
+        "/data/roms/savestates/rpgmz",
         "/run/sd2/savestates/rpgmz",
         "/data/saves/rpgmz",
         "/storage/roms/savestates/rpgmz",
@@ -1420,8 +1422,10 @@ def selftest():
         assert load_game_cfg("g1") == {}
         assert os.path.exists(os.path.join(save_dir, "file1.rmmzsave"))
         # 3. Storage label, PNG decode negative guard, RPGM XOR decrypt & fit rect
+        assert detect_storage_label("/run/sd2/roms/rpgmaker/A") == "TF2 (/run/sd2)"
         assert detect_storage_label("/run/sd2/rpgmaker/A") == "TF2 (/run/sd2)"
         assert detect_storage_label("/data/roms/rpgmaker/A") == "TF1 (/data)"
+        assert detect_storage_label("/data/rpgmaker/A") == "TF1 (/data)"
         assert decode_png_rgba(os.path.join(tmp, "missing.png")) is None
         png_hdr = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
         key_hex = "d41d8cd98f00b204e9800998ecf8427e"
