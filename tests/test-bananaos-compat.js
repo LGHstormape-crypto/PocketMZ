@@ -55,11 +55,13 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-// 4. pocketmz-chroot.sh handles missing host ALSA plugin libs
+// 4. pocketmz-chroot.sh handles missing host ALSA plugin libs & headphone jack routing
 const chrootSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-chroot.sh'), 'utf8');
 assert(chrootSrc.includes('_pmz_missing_alsa_lib'), 'pocketmz-chroot.sh must guard missing ALSA plugin libs');
 assert(chrootSrc.includes('/tmp/pmz-asound-hw.conf'), 'pocketmz-chroot.sh must synthesize fallback hw asound.conf');
 assert(chrootSrc.includes('defaults.pcm.card'), 'pocketmz-chroot.sh must set defaults.pcm.card in ALSA_CONFIG_PATH fallback');
+assert(chrootSrc.includes('playback\\.pcm') || chrootSrc.includes('playback.pcm'), 'pocketmz-chroot.sh must prefer playback.pcm card');
+assert(chrootSrc.includes('Headphones Jack'), 'pocketmz-chroot.sh must detect Headphones Jack state');
 
 // 5. beta/run-pmzrun.sh binds host SDL2 & forwards SDL_KMSDRM_FIRST/REQUIRE_DRM_MASTER + ALSA_CONFIG_PATH
 const betaRunSrc = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');

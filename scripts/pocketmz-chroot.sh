@@ -75,8 +75,14 @@ do_mount() {
       [ -e "$ROOT$_alib" ] || _pmz_missing_alsa_lib=1
     done
     if [ "$_pmz_missing_alsa_lib" = 1 ]; then
-      _pmz_card=$(sed -n 's/.*ctl\.!default.*card[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+      _pmz_card=$(sed -n 's/.*playback\.pcm.*slave\.pcm[[:space:]]*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+      [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*ctl\.!default.*card[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
       [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+      if command -v amixer >/dev/null 2>&1; then
+        if amixer -c 0 cget "name=Headphones Jack" 2>/dev/null | grep -q "values=on"; then
+          _pmz_card=0
+        fi
+      fi
       _pmz_card="${_pmz_card:-0}"
       _pmz_asound_src="/tmp/pmz-asound-hw.conf"
       _pmz_asound_rc="/tmp/pmz-asound-rc.conf"
