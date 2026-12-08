@@ -577,6 +577,16 @@ function dualApplyPendingMode() {
     if ((next === 'B' || next === 'D1') && typeof vmouse !== 'undefined' && vmouse) {
       vmouse.visibleUntil = 0;
     }
+    if (next === 'D2') {
+      if (typeof setVirtualMouseMode === 'function' && typeof vmouseMode !== 'undefined' && vmouseMode) {
+        setVirtualMouseMode(false, true);
+      }
+      if (typeof resetVirtualMouseMotion === 'function') {
+        resetVirtualMouseMotion();
+      } else if (typeof vmouse !== 'undefined' && vmouse) {
+        vmouse.visibleUntil = 0; vmouse.lx = 0; vmouse.ly = 0; vmouse.rx = 0; vmouse.ry = 0;
+      }
+    }
     if (next === 'B' || next === 'D1' || next === 'D2') {
       dualTouchCornerPill();
     }

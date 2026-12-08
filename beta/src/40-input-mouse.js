@@ -99,13 +99,18 @@ const vmouse = {
 };
 let vmouseMode = false;
 const dpadMouse = { up: false, down: false, left: false, right: false };
+function resetVirtualMouseMotion() {
+  vmouse.lx = 0; vmouse.ly = 0; vmouse.rx = 0; vmouse.ry = 0;
+  vmouse.visibleUntil = 0;
+  dpadMouse.up = dpadMouse.down = dpadMouse.left = dpadMouse.right = false;
+}
 function setVirtualMouseMode(on, silent) {
   const next = !!on;
   if (next === vmouseMode) return vmouseMode;
   vmouseMode = next;
   releaseAllKeys();
   releaseAllMouse();
-  dpadMouse.up = dpadMouse.down = dpadMouse.left = dpadMouse.right = false;
+  resetVirtualMouseMotion();
   for (const dir of ['up', 'down', 'left', 'right']) stick[dir] = false;
   const now = nowMs();
   if (vmouseMode) {
@@ -243,19 +248,19 @@ function stepVirtualMouse(now) {
     }
     const lnx = vmouse.lx / 32767, lny = vmouse.ly / 32767;
     const lmag = Math.hypot(lnx, lny);
-    const DZ = 0.22;
+    const DZ = 0.25;
     if (lmag > DZ) {
       ensureMousePos();
       const t = Math.min(1, (lmag - DZ) / (1 - DZ));
       const speed = (55 + 305 * t * t) * mouseSpeedScale;
       moveMouseTo(vmouse.x + (lnx / lmag) * speed * dt, vmouse.y + (lny / lmag) * speed * dt, now, false);
-      return;
     }
+    return;
   }
   if (rightStickMode !== 'mouse') return;
   const nx = vmouse.rx / 32767, ny = vmouse.ry / 32767;
   const mag = Math.hypot(nx, ny);
-  const DZ = 0.22;
+  const DZ = 0.25;
   if (mag <= DZ) return;
   ensureMousePos();
   const t = Math.min(1, (mag - DZ) / (1 - DZ));
@@ -362,14 +367,15 @@ function handleInput(e) {
         handleMapped(a, on); return;
       }
       if (a === 'leftx' || a === 'lefty') {
-        if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
         const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';   // dead zone: on at 50 %, off at 35 % (hysteresis)
         if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+          if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
           for (const dir of [neg, pos]) {
             if (stick[dir]) { stick[dir] = false; const k = inputMap['stick:' + dir]; if (k) keyRelease('stick:' + dir, k); }
           }
           return;
         }
+        if (typeof vmouse !== 'undefined') { vmouse.lx = 0; vmouse.ly = 0; }
         for (const [dir, active] of [[neg, v < -(stick[neg] ? 11500 : 16384)], [pos, v > (stick[pos] ? 11500 : 16384)]]) {
           if (active === stick[dir]) continue; stick[dir] = active;
           const k = inputMap['stick:' + dir]; if (k) (active ? keyPress : keyRelease)('stick:' + dir, k);
