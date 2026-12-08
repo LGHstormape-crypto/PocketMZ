@@ -837,4 +837,55 @@ assert.strictEqual(mPauseCopies.length, 0, 'Mode D capture must NOT run on drew 
 pSandbox.dualPresent(true);
 assert(mPauseCopies.some((c) => c[5] === 768), 'Mode D capture must execute on next drew === true frame');
 
+// 15. Corner capsule auto-fade (0.85 -> 0.15), direct hit while faded, and 0 canvas redraw / 0 empty-frame dirty
+let pillAlphaCalls = [];
+let pillTexUploads = 0;
+let pillCanvasDraws = 0;
+const pillSandbox = Object.assign({}, jSandbox, {
+  doc: { createElement: () => ({ width: 120, height: 36, getContext: () => ({ clearRect: () => {}, fillRect: () => { pillCanvasDraws++; }, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(120 * 36 * 4) }) }) }) },
+  pmz: Object.assign({}, fSandbox.pmz, {
+    clearColor: () => {},
+    clear: () => {},
+    getUniformLocation: (p, nm) => (nm === 'u_alpha' ? 3 : (nm === 'u_flipY' ? 2 : 0)),
+    uniform1f: (loc, val) => { if (loc === 3) pillAlphaCalls.push(val); },
+    texImage2D: () => { pillTexUploads++; },
+  }),
+});
+vm.runInNewContext(dualSrc, pillSandbox);
+// (a) Mode A -> B resets capsule alpha to 0.85
+tNow += 500;
+pillSandbox.dualSetMode('B');
+pillSandbox.dualApplyPendingMode();
+// Drain clearBothFrames (4 frames)
+for (let i = 0; i < 4; i++) pillSandbox.dualPresent(true);
+pillAlphaCalls.length = 0; pillCanvasDraws = 0; pillTexUploads = 0;
+pillSandbox.dualPresent(true);
+assert(Math.abs(pillAlphaCalls[pillAlphaCalls.length - 1] - 0.85) < 1e-6, 'elapsed=0ms must draw capsule at 0.85, got ' + JSON.stringify(pillAlphaCalls));
+// elapsed = 2500ms -> still 0.85
+tNow += 2500;
+pillAlphaCalls.length = 0;
+pillSandbox.dualPresent(true);
+assert(Math.abs(pillAlphaCalls[pillAlphaCalls.length - 1] - 0.85) < 1e-6, 'elapsed=2500ms must keep capsule at 0.85');
+// elapsed = 2800ms -> midpoint (~0.50)
+tNow += 300;
+pillAlphaCalls.length = 0;
+pillSandbox.dualPresent(true);
+const midAlpha = pillAlphaCalls[pillAlphaCalls.length - 1];
+assert(midAlpha > 0.45 && midAlpha < 0.55, 'elapsed=2800ms must interpolate between 0.85 and 0.15, got ' + midAlpha);
+// elapsed >= 3100ms -> converges to 0.15
+tNow += 400;
+pillAlphaCalls.length = 0;
+pillSandbox.dualPresent(true);
+assert(Math.abs(pillAlphaCalls[pillAlphaCalls.length - 1] - 0.15) < 1e-6, 'elapsed>=3100ms must converge to 0.15');
+// (c) Zero 2D canvas redraws / texImage2D uploads during fade, and dualNeedsDraw() stays false
+assert.strictEqual(pillCanvasDraws, 0, 'capsule fade must perform 0 2D canvas redraws');
+assert.strictEqual(pillTexUploads, 0, 'capsule fade must perform 0 texImage2D uploads');
+assert.strictEqual(pillSandbox.dualNeedsDraw(), false, 'capsule fade must not set dualDirty on idle frames');
+// (b) Tapping semi-hidden capsule directly triggers B -> A on first tap
+pillSandbox.dualHandleTouch({ type: 'touchstart', x: 960, y: 30, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+pillSandbox.dualHandleTouch({ type: 'touchend', x: 960, y: 30, activeCount: 0, twoFinger: 0 });
+pillSandbox.dualApplyPendingMode();
+assert.strictEqual(pillSandbox.isGameOnBottom(), false, 'tapping semi-hidden capsule must trigger B->A on first tap');
+
 console.log('test-bananaos-compat: ok');

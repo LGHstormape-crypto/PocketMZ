@@ -73,6 +73,8 @@ const dualState = {
   tex: 0,
   uTex: -1,
   uFlipY: -1,
+  uAlpha: -1,
+  pillActiveSince: 0,
   canvas: null,
   ctx: null,
   bCornerCanvas: null,
@@ -110,6 +112,18 @@ const dualState = {
   speedHooked: false,
   sysKeyDown: { back: false, menu: false },
 };
+
+function dualCornerPillAlpha(now) {
+  const t = (now === undefined) ? nowMs() : now;
+  const elapsed = Math.max(0, t - (dualState.pillActiveSince || 0));
+  if (elapsed <= 2500) return 0.85;
+  if (elapsed >= 3100) return 0.15;
+  return 0.85 - ((elapsed - 2500) / 600) * 0.70;
+}
+
+function dualTouchCornerPill(now) {
+  dualState.pillActiveSince = (now === undefined) ? nowMs() : now;
+}
 
 function isGameOnBottom() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
@@ -355,6 +369,7 @@ function dualEnterModeDFromA() {
   }
   if (!dualCanOpenGameMenu()) {
     dualState.d2NoticeUntil = now + 2000;
+    dualTouchCornerPill(now);
     dualState.dirty = true;
     dualState.forceFrames = 2;
     return;
@@ -402,6 +417,7 @@ function dualUnlockD2ToD1() {
   if (now < dualState.switchLockUntil) return;
   if (!dualCanOpenGameMenu()) {
     dualState.d2NoticeUntil = now + 2000;
+    dualTouchCornerPill(now);
     dualState.dirty = true;
     dualState.forceFrames = 2;
     return;
@@ -561,6 +577,9 @@ function dualApplyPendingMode() {
     if ((next === 'B' || next === 'D1') && typeof vmouse !== 'undefined' && vmouse) {
       vmouse.visibleUntil = 0;
     }
+    if (next === 'B' || next === 'D1' || next === 'D2') {
+      dualTouchCornerPill();
+    }
     const nextBottom = isGameOnBottom();
     if (prevBottom !== nextBottom && mainGL && typeof mainGL.setPanelRegion === 'function') {
       mainGL.setPanelRegion(dualGameRegion());
@@ -614,7 +633,7 @@ function dualHitButtonA(x, y) {
 }
 
 function dualHitCornerCapsule(x, y) {
-  return x >= DUAL_W - 156 && x <= DUAL_W - 12 && y >= 12 && y <= 64;
+  return x >= DUAL_W - 156 && x <= DUAL_W && y >= 0 && y <= 64;
 }
 
 function dualTriggerButtonA(idx) {
@@ -835,6 +854,7 @@ function dualHandleTouch(e) {
     if (dualState.mode === 'D2') {
       if (dualHitCornerCapsule(tx, ty)) {
         dualState.touchBtn = -2;
+        dualTouchCornerPill(now);
       } else {
         dualState.touchBtn = -3;
       }
@@ -883,6 +903,7 @@ function dualHandleTouch(e) {
     // Mode B or Mode D1: bottom direct touch
     if (dualHitCornerCapsule(tx, ty)) {
       dualState.touchBtn = -2;
+      dualTouchCornerPill(now);
       return;
     }
     if (e.twoFinger) {
@@ -1072,7 +1093,7 @@ function dualEnsureGL() {
     const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
 
     const vsSrc = 'attribute vec2 a_pos; uniform float u_flipY; varying vec2 v_uv; void main(){ v_uv=vec2(a_pos.x*0.5+0.5, u_flipY > 0.5 ? (a_pos.y*0.5+0.5) : (0.5-a_pos.y*0.5)); gl_Position=vec4(a_pos,0.0,1.0); }';
-    const fsSrc = 'precision mediump float; uniform sampler2D u_tex; varying vec2 v_uv; void main(){ gl_FragColor=texture2D(u_tex, v_uv); }';
+    const fsSrc = 'precision mediump float; uniform sampler2D u_tex; uniform float u_alpha; varying vec2 v_uv; void main(){ gl_FragColor=texture2D(u_tex, v_uv) * vec4(1.0, 1.0, 1.0, u_alpha); }';
     const vs = pmz.createShader(0x8B31), fs = pmz.createShader(0x8B30);
     pmz.shaderSource(vs, vsSrc); pmz.compileShader(vs);
     pmz.shaderSource(fs, fsSrc); pmz.compileShader(fs);
@@ -1133,6 +1154,7 @@ function dualEnsureGL() {
     dualState.tex = tex;
     dualState.uTex = pmz.getUniformLocation(prog, 'u_tex');
     dualState.uFlipY = pmz.getUniformLocation(prog, 'u_flipY');
+    dualState.uAlpha = pmz.getUniformLocation(prog, 'u_alpha');
     dualState.canvas = canvas;
     dualState.ctx = ctx;
     dualState.glReady = true;
@@ -1368,7 +1390,7 @@ function dualRestoreGLState(gl, st) {
   if (typeof gl._applyScissor === 'function') gl._applyScissor();
 }
 
-function dualDrawQuad(st, texId, x, y, w, h, blend, flipY) {
+function dualDrawQuad(st, texId, x, y, w, h, blend, flipY, alpha) {
   const rx = Math.round(x), ry = Math.round(y), rw = Math.round(w), rh = Math.round(h);
   pmz.bindFramebuffer(0x8D40, 0);
   pmz.enable(0x0C11);
@@ -1385,6 +1407,7 @@ function dualDrawQuad(st, texId, x, y, w, h, blend, flipY) {
   pmz.bindTexture(0x0DE1, texId);
   if (dualState.uTex >= 0) pmz.uniform1i(dualState.uTex, 0);
   if (dualState.uFlipY >= 0 && typeof pmz.uniform1f === 'function') pmz.uniform1f(dualState.uFlipY, flipY ? 1.0 : 0.0);
+  if (dualState.uAlpha >= 0 && typeof pmz.uniform1f === 'function') pmz.uniform1f(dualState.uAlpha, alpha === undefined ? 1.0 : alpha);
 
   if (st.useVao && dualState.vao) {
     pmz.bindVertexArray(dualState.vao);
@@ -1397,14 +1420,15 @@ function dualDrawQuad(st, texId, x, y, w, h, blend, flipY) {
   pmz.drawArrays(0x0005, 0, 4);
 }
 
-function dualMakeCapsuleTex(propCanvas, propTex, label, bg, stroke, width) {
+function dualMakeCapsuleTex(propCanvas, propTex, label, bg, stroke, width, height) {
   if (dualState[propTex]) return dualState[propTex];
-  const c = doc.createElement('canvas'); c.width = width || 144; c.height = 48;
+  const ch = height || 36;
+  const c = doc.createElement('canvas'); c.width = width || 120; c.height = ch;
   const x = c.getContext('2d');
-  x.fillStyle = bg || 'rgba(20, 26, 36, 0.80)'; x.fillRect(0, 0, c.width, 48);
-  x.strokeStyle = stroke || 'rgba(92, 158, 255, 0.85)'; x.lineWidth = 2; x.strokeRect(1, 1, c.width - 2, 46);
-  x.fillStyle = '#e8eef7'; x.font = 'bold 20px sans-serif'; x.textAlign = 'center';
-  x.fillText(label, c.width / 2, 31);
+  x.fillStyle = bg || 'rgba(20, 26, 36, 0.90)'; x.fillRect(0, 0, c.width, ch);
+  x.strokeStyle = stroke || 'rgba(92, 158, 255, 0.90)'; x.lineWidth = 2; x.strokeRect(1, 1, c.width - 2, ch - 2);
+  x.fillStyle = '#e8eef7'; x.font = 'bold 17px sans-serif'; x.textAlign = 'center';
+  x.fillText(label, c.width / 2, Math.round(ch / 2) + 6);
   dualState[propCanvas] = c;
   const t = pmz.createTexture();
   pmz.bindTexture(0x0DE1, t);
@@ -1412,7 +1436,7 @@ function dualMakeCapsuleTex(propCanvas, propTex, label, bg, stroke, width) {
   pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
   pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
   pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
-  pmz.texImage2D(0x0DE1, 0, 0x1908, c.width, 48, 0, 0x1908, 0x1401, x.getImageData(0, 0, c.width, 48).data);
+  pmz.texImage2D(0x0DE1, 0, 0x1908, c.width, ch, 0, 0x1908, 0x1401, x.getImageData(0, 0, c.width, ch).data);
   dualState[propTex] = t;
   return t;
 }
@@ -1509,33 +1533,36 @@ function dualPresent(frameDrew) {
       }
       dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, false);
     } else if (dualState.mode === 'B') {
-      const bTex = dualMakeCapsuleTex('bCornerCanvas', 'bCornerTex', '切回上屏', 'rgba(20,26,36,0.80)', 'rgba(92,158,255,0.85)', 144);
-      dualDrawQuad(st, bTex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true, false);
+      dualState.dirty = false;
+      const bTex = dualMakeCapsuleTex('bCornerCanvas', 'bCornerTex', '切回上屏', 'rgba(20,26,36,0.92)', 'rgba(92,158,255,0.95)', 116, 36);
+      dualDrawQuad(st, bTex, DUAL_W - 124, DUAL_PANEL_H - 44, 116, 36, true, false, dualCornerPillAlpha());
     } else if (dualState.mode === 'D1') {
+      dualState.dirty = false;
       if (dualState.topFreezeTex) {
-        dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL);
+        dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL, 1.0);
       }
       if (dualState.d1MaskBotUntilReady) {
         if (dualState.d1MenuReadyForPresent) {
           dualState.d1MaskBotUntilReady = false;
           dualState.d1MenuReadyForPresent = false;
         } else if (dualState.hasBotFreeze && dualState.botFreezeTex) {
-          dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL);
+          dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL, 1.0);
         }
       }
-      const d1Tex = dualMakeCapsuleTex('d1CornerCanvas', 'd1CornerTex', '锁页回上', 'rgba(20,26,36,0.84)', 'rgba(242,189,56,0.9)', 144);
-      dualDrawQuad(st, d1Tex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true, false);
+      const d1Tex = dualMakeCapsuleTex('d1CornerCanvas', 'd1CornerTex', '锁页回上', 'rgba(20,26,36,0.92)', 'rgba(242,189,56,0.95)', 116, 36);
+      dualDrawQuad(st, d1Tex, DUAL_W - 124, DUAL_PANEL_H - 44, 116, 36, true, false, dualCornerPillAlpha());
     } else if (dualState.mode === 'D2') {
+      dualState.dirty = false;
       if (dualState.d2MaskTopUntilReady) {
         if (dualState.d2TopReadyForPresent) {
           dualState.d2MaskTopUntilReady = false;
           dualState.d2TopReadyForPresent = false;
         } else if (dualState.topFreezeTex) {
-          dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL);
+          dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL, 1.0);
         }
       }
       if (dualState.hasBotFreeze && dualState.botFreezeTex) {
-        dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL);
+        dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL, 1.0);
       } else {
         pmz.bindFramebuffer(0x8D40, 0);
         pmz.enable(0x0C11);
@@ -1546,11 +1573,11 @@ function dualPresent(frameDrew) {
         pmz.clear(0x4000);
         pmz.clearColor(cc2[0], cc2[1], cc2[2], cc2[3]);
       }
-      const d2Tex = dualMakeCapsuleTex('d2CornerCanvas', 'd2CornerTex', '返回', 'rgba(20,26,36,0.82)', 'rgba(92,158,255,0.85)', 112);
-      dualDrawQuad(st, d2Tex, DUAL_W - 124, DUAL_PANEL_H - 60, 112, 48, true, false);
+      const d2Tex = dualMakeCapsuleTex('d2CornerCanvas', 'd2CornerTex', '返回', 'rgba(20,26,36,0.92)', 'rgba(92,158,255,0.95)', 88, 36);
+      dualDrawQuad(st, d2Tex, DUAL_W - 96, DUAL_PANEL_H - 44, 88, 36, true, false, dualCornerPillAlpha());
       if (dualState.d2NoticeUntil > 0 && nowMs() < dualState.d2NoticeUntil) {
-        const nTex = dualMakeCapsuleTex('d2NoticeCanvas', 'd2NoticeTex', '当前不可打开菜单', 'rgba(40,22,22,0.88)', 'rgba(242,100,100,0.9)', 220);
-        dualDrawQuad(st, nTex, DUAL_W - 356, DUAL_PANEL_H - 60, 220, 48, true, false);
+        const nTex = dualMakeCapsuleTex('d2NoticeCanvas', 'd2NoticeTex', '当前不可打开菜单', 'rgba(40,22,22,0.92)', 'rgba(242,100,100,0.95)', 200, 36);
+        dualDrawQuad(st, nTex, DUAL_W - 308, DUAL_PANEL_H - 44, 200, 36, true, false, 1.0);
       }
     }
 
