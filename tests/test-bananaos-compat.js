@@ -438,4 +438,89 @@ for (let f = 0; f < 10; f++) {
 assert.strictEqual(rCanvasDraws, 0, 'idle Mode A must perform 0 2D canvas redraws over 10 frames');
 assert.strictEqual(rQuadBlits, 10, 'idle Mode A must perform 10 GPU quad blits to keep GBM buffers synced');
 
+// 11. Mode D freeze texture flipY & D2->D1 _nextScene auto-switch regressions
+let fScene = new Scene_Map();
+const flipCalls = [];
+const fCopies = [];
+const fSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => {}, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  pmz: {
+    createShader: () => 1, shaderSource: () => {}, compileShader: () => {}, createProgram: () => 1,
+    attachShader: () => {}, bindAttribLocation: () => {}, linkProgram: () => {}, deleteShader: () => {},
+    getProgramParameter: () => 1, createBuffer: () => 1, bindBuffer: () => {}, bufferData: () => {},
+    createTexture: () => 9, bindTexture: () => {}, texParameteri: () => {}, texImage2D: () => {},
+    copyTexSubImage2D: (...a) => fCopies.push(a),
+    getUniformLocation: (p, nm) => (nm === 'u_flipY' ? 2 : 0),
+    uniform1i: () => {},
+    uniform1f: (loc, val) => { if (loc === 2) flipCalls.push(val); },
+    activeTexture: () => {}, useProgram: () => {},
+    bindFramebuffer: () => {}, enable: () => {}, disable: () => {}, scissor: () => {}, viewport: () => {},
+    colorMask: () => {}, isEnabled: () => false, getIntegerv: () => [0], getFloatv: () => [0, 0, 0, 1],
+    blendFunc: () => {}, blendFuncSeparate: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    drawArrays: () => {},
+  },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: () => {},
+  mousePress: () => {},
+  mouseRelease: () => {},
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: {
+    _scene: fScene,
+    _nextScene: null,
+    _stack: [],
+    push: (C) => { fScene = new C(); fSandbox.SceneManager._scene = fScene; },
+    goto: (C) => { fScene = new C(); fSandbox.SceneManager._scene = fScene; },
+  },
+  $gameParty: { exists: () => true, _actors: [1], menuActor: () => ({ actorId: () => 1 }), setMenuActor: () => {} },
+  $gameActors: { actor: () => ({ actorId: () => 1 }) },
+  $gameMap: { isEventRunning: () => false },
+  $gameSystem: { isMenuEnabled: () => true },
+};
+vm.runInNewContext(dualSrc, fSandbox);
+// (a) Mode A 2D canvas blit uses flipY = 0.0
+flipCalls.length = 0;
+fSandbox.dualPresent();
+assert(flipCalls.includes(0), 'Mode A 2D canvas blit must set u_flipY = 0.0');
+// Enter D1 -> topFreezeTex uses flipY = 1.0, capsule 2D canvas uses flipY = 0.0
+tNow += 500;
+fSandbox.dualHandleTouch({ type: 'touchstart', x: 250, y: 700, activeCount: 1, twoFinger: 0 });
+tNow += 30;
+fSandbox.dualHandleTouch({ type: 'touchend', x: 250, y: 700, activeCount: 0, twoFinger: 0 });
+fSandbox.dualPresent();
+fSandbox.dualApplyPendingMode();
+flipCalls.length = 0;
+fSandbox.dualPresent();
+assert(flipCalls.includes(1), 'D1 topFreezeTex (glCopyTexSubImage2D) must set u_flipY = 1.0');
+assert(flipCalls.includes(0), 'D1 capsule 2D canvas must set u_flipY = 0.0');
+// Lock to D2 -> botFreezeTex uses flipY = 1.0
+tNow += 500;
+fSandbox.dualLockMenuToD2();
+fSandbox.dualPresent();
+fScene = new Scene_Map(); fSandbox.SceneManager._scene = fScene;
+fSandbox.dualApplyPendingMode();
+flipCalls.length = 0;
+fSandbox.dualPresent();
+assert(flipCalls.includes(1), 'D2 botFreezeTex (glCopyTexSubImage2D) must set u_flipY = 1.0');
+// (b) In D2, gamepad B setting SceneManager._nextScene = new Scene_Menu() captures top and switches to D1
+tNow += 500;
+fCopies.length = 0;
+const nextMenu = new Scene_Menu();
+fSandbox.SceneManager._nextScene = nextMenu;
+fSandbox.dualPresent();
+assert(fCopies.some((c) => c[5] === 768), 'D2->_nextScene(Scene_Menu) must capture top region (glY=768)');
+assert.strictEqual(fSandbox.isGameOnBottom(), true, 'D2->_nextScene(Scene_Menu) must switch to D1 on bottom');
+fScene = nextMenu; fSandbox.SceneManager._scene = fScene; fSandbox.SceneManager._nextScene = null;
+tNow += 16;
+fSandbox.dualApplyPendingMode();
+assert.strictEqual(fSandbox.isGameOnBottom(), true, 'D1 must stay on bottom after _scene transitions to Scene_Menu');
+assert.strictEqual(fSandbox.dualGameRegion().glY, 0, 'D1 game region glY must be 0');
+
 console.log('test-bananaos-compat: ok');

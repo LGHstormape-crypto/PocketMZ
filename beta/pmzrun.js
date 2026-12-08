@@ -2199,6 +2199,7 @@ const dualState = {
   vao: 0,
   tex: 0,
   uTex: -1,
+  uFlipY: -1,
   canvas: null,
   ctx: null,
   bCornerCanvas: null,
@@ -2212,7 +2213,9 @@ const dualState = {
   d2NoticeUntil: 0,
   // Mode D freeze textures & state snapshot
   topFreezeTex: 0,
+  topFreezeFromGL: true,
   botFreezeTex: 0,
+  botFreezeFromGL: true,
   hasBotFreeze: false,
   savedMenuState: null,
   pendingRestoreMenu: false,
@@ -2539,6 +2542,35 @@ function dualApplyPendingMode() {
       }
     }
   } catch (e) {}
+
+  // In D2, fallback capture if a plugin skipped _nextScene and jumped directly to a menu scene
+  if (dualState.mode === 'D2' && !dualState.pendingMode) {
+    try {
+      const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
+      if (sm && isMenuScene(sm._scene)) {
+        log('[DS] D2 fallback captured _scene -> D1');
+        dualState.enteredMenuScene = true;
+        dualState.pendingMenuEnter = false;
+        if (!dualState.topFreezeTex && sm._backgroundBitmap && sm._backgroundBitmap._canvas) {
+          try {
+            const bgC = sm._backgroundBitmap._canvas;
+            const bgCtx = bgC.getContext && bgC.getContext('2d');
+            if (bgCtx && dualEnsureGL()) {
+              if (!dualState.topFreezeTex) dualState.topFreezeTex = pmz.createTexture();
+              pmz.bindTexture(0x0DE1, dualState.topFreezeTex);
+              pmz.texParameteri(0x0DE1, 0x2801, 0x2601);
+              pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
+              pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
+              pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
+              pmz.texImage2D(0x0DE1, 0, 0x1908, bgC.width, bgC.height, 0, 0x1908, 0x1401, bgCtx.getImageData(0, 0, bgC.width, bgC.height).data);
+              dualState.topFreezeFromGL = false;
+            }
+          } catch (e2) {}
+        }
+        dualState.pendingMode = 'D1';
+      }
+    } catch (e) {}
+  }
 
   // In D1, manage transition lock -> enteredMenuScene -> return to D2 only after real menu exit
   if (dualState.mode === 'D1' && !dualState.pendingMode && !dualState.captureBotPending) {
@@ -3058,7 +3090,7 @@ function dualEnsureGL() {
     pmz.activeTexture(0x84C0);
     const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
 
-    const vsSrc = 'attribute vec2 a_pos; varying vec2 v_uv; void main(){ v_uv=vec2(a_pos.x*0.5+0.5, 0.5-a_pos.y*0.5); gl_Position=vec4(a_pos,0.0,1.0); }';
+    const vsSrc = 'attribute vec2 a_pos; uniform float u_flipY; varying vec2 v_uv; void main(){ v_uv=vec2(a_pos.x*0.5+0.5, u_flipY > 0.5 ? (a_pos.y*0.5+0.5) : (0.5-a_pos.y*0.5)); gl_Position=vec4(a_pos,0.0,1.0); }';
     const fsSrc = 'precision mediump float; uniform sampler2D u_tex; varying vec2 v_uv; void main(){ gl_FragColor=texture2D(u_tex, v_uv); }';
     const vs = pmz.createShader(0x8B31), fs = pmz.createShader(0x8B30);
     pmz.shaderSource(vs, vsSrc); pmz.compileShader(vs);
@@ -3119,6 +3151,7 @@ function dualEnsureGL() {
     dualState.vao = vao;
     dualState.tex = tex;
     dualState.uTex = pmz.getUniformLocation(prog, 'u_tex');
+    dualState.uFlipY = pmz.getUniformLocation(prog, 'u_flipY');
     dualState.canvas = canvas;
     dualState.ctx = ctx;
     dualState.glReady = true;
@@ -3146,6 +3179,8 @@ function dualCaptureRegionToTex(texProp, reg) {
   }
   pmz.bindFramebuffer(0x8D40, 0);
   pmz.copyTexSubImage2D(0x0DE1, 0, 0, 0, reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+  if (texProp === 'topFreezeTex') dualState.topFreezeFromGL = true;
+  else if (texProp === 'botFreezeTex') dualState.botFreezeFromGL = true;
 }
 
 function dualRedrawCanvas() {
@@ -3352,7 +3387,7 @@ function dualRestoreGLState(gl, st) {
   if (typeof gl._applyScissor === 'function') gl._applyScissor();
 }
 
-function dualDrawQuad(st, texId, x, y, w, h, blend) {
+function dualDrawQuad(st, texId, x, y, w, h, blend, flipY) {
   pmz.bindFramebuffer(0x8D40, 0);
   pmz.enable(0x0C11);
   pmz.scissor(x | 0, y | 0, w | 0, h | 0);
@@ -3367,6 +3402,7 @@ function dualDrawQuad(st, texId, x, y, w, h, blend) {
   pmz.useProgram(dualState.prog);
   pmz.bindTexture(0x0DE1, texId);
   if (dualState.uTex >= 0) pmz.uniform1i(dualState.uTex, 0);
+  if (dualState.uFlipY >= 0 && typeof pmz.uniform1f === 'function') pmz.uniform1f(dualState.uFlipY, flipY ? 1.0 : 0.0);
 
   if (st.useVao && dualState.vao) {
     pmz.bindVertexArray(dualState.vao);
@@ -3419,6 +3455,34 @@ function dualPresent() {
       dualCaptureRegionToTex('botFreezeTex', DUAL_BOT_REG);
     }
 
+    // In D2, detect _nextScene -> menu (e.g. player pressed B button on map) BEFORE swapWindow
+    if (dualState.mode === 'D2' && !dualState.pendingMode && !dualState.afterCaptureAction) {
+      try {
+        const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
+        if (sm && sm._nextScene && isMenuScene(sm._nextScene)) {
+          log('[DS] D2 detected _nextScene menu -> capture top & switch D1');
+          dualCaptureRegionToTex('topFreezeTex', DUAL_TOP_REG);
+          dualState.pendingMenuEnter = true;
+          dualState.pendingMenuDeadline = nowMs() + 2000;
+          dualState.pendingMenuPrevMode = 'D2';
+          dualState.enteredMenuScene = false;
+          dualState.pendingMode = 'D1';
+        }
+      } catch (e) {}
+    }
+
+    // In D1, if player backed out via B button (_nextScene -> Scene_Map) and no botFreeze yet, capture last menu frame
+    if (dualState.mode === 'D1' && !dualState.hasBotFreeze && !dualState.afterCaptureAction) {
+      try {
+        const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
+        const scMap = typeof Scene_Map !== 'undefined' ? Scene_Map : globalThis.Scene_Map;
+        if (sm && sm._nextScene && scMap && (sm._nextScene instanceof scMap)) {
+          dualCaptureRegionToTex('botFreezeTex', DUAL_BOT_REG);
+          dualState.hasBotFreeze = true;
+        }
+      } catch (e) {}
+    }
+
     if (dualState.clearBothFrames > 0) {
       if (dualState.mode === 'B') {
         pmz.bindFramebuffer(0x8D40, 0);
@@ -3442,7 +3506,7 @@ function dualPresent() {
         pmz.bindTexture(0x0DE1, dualState.tex);
         pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
       }
-      dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false);
+      dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, false);
     } else if (dualState.mode === 'A') {
       if (dualState.dirty) {
         dualRedrawCanvas();
@@ -3451,19 +3515,19 @@ function dualPresent() {
         pmz.bindTexture(0x0DE1, dualState.tex);
         pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
       }
-      dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false);
+      dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, false);
     } else if (dualState.mode === 'B') {
       const bTex = dualMakeCapsuleTex('bCornerCanvas', 'bCornerTex', '切回上屏', 'rgba(20,26,36,0.80)', 'rgba(92,158,255,0.85)', 144);
-      dualDrawQuad(st, bTex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true);
+      dualDrawQuad(st, bTex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true, false);
     } else if (dualState.mode === 'D1') {
       if (dualState.topFreezeTex) {
-        dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false);
+        dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL);
       }
       const d1Tex = dualMakeCapsuleTex('d1CornerCanvas', 'd1CornerTex', '锁页回上', 'rgba(20,26,36,0.84)', 'rgba(242,189,56,0.9)', 144);
-      dualDrawQuad(st, d1Tex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true);
+      dualDrawQuad(st, d1Tex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true, false);
     } else if (dualState.mode === 'D2') {
       if (dualState.hasBotFreeze && dualState.botFreezeTex) {
-        dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false);
+        dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL);
       } else {
         pmz.bindFramebuffer(0x8D40, 0);
         pmz.enable(0x0C11);
@@ -3475,10 +3539,10 @@ function dualPresent() {
         pmz.clearColor(cc2[0], cc2[1], cc2[2], cc2[3]);
       }
       const d2Tex = dualMakeCapsuleTex('d2CornerCanvas', 'd2CornerTex', '返回', 'rgba(20,26,36,0.82)', 'rgba(92,158,255,0.85)', 112);
-      dualDrawQuad(st, d2Tex, DUAL_W - 124, DUAL_PANEL_H - 60, 112, 48, true);
+      dualDrawQuad(st, d2Tex, DUAL_W - 124, DUAL_PANEL_H - 60, 112, 48, true, false);
       if (dualState.d2NoticeUntil > 0 && nowMs() < dualState.d2NoticeUntil) {
         const nTex = dualMakeCapsuleTex('d2NoticeCanvas', 'd2NoticeTex', '当前不可打开菜单', 'rgba(40,22,22,0.88)', 'rgba(242,100,100,0.9)', 220);
-        dualDrawQuad(st, nTex, DUAL_W - 356, DUAL_PANEL_H - 60, 220, 48, true);
+        dualDrawQuad(st, nTex, DUAL_W - 356, DUAL_PANEL_H - 60, 220, 48, true, false);
       }
     }
 
@@ -3489,6 +3553,8 @@ function dualPresent() {
       const fn = dualState.afterCaptureAction;
       dualState.afterCaptureAction = null;
       fn();
+    } else if (dualState.pendingMode) {
+      dualApplyPendingMode();
     }
   } catch (e) {
     log('DUAL present error: ' + (e && e.stack ? e.stack : e));
