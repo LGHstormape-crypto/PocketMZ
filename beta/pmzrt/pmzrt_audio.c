@@ -9,7 +9,9 @@
 #include <libavcodec/avcodec.h>
 #include <libswresample/swresample.h>
 #include <libavutil/channel_layout.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static void vid_mix_audio(float *aL, float *aR, int n, int rate);
 
@@ -86,9 +88,13 @@ typedef struct {
   void *ptr;
 } ACmd;
 
-static SDL_mutex *au_alloc_mx, *au_cap_mx;
+static SDL_mutex *au_alloc_mx, *au_cap_mx, *au_dev_mx;
 static SDL_AudioDeviceID au_dev;
 static int au_rate = 44100, au_blk, au_no_stream;
+static int au_want_rate = 44100, au_want_blk = 1024;
+static SDL_Thread *au_hotplug_thr;
+static volatile int au_hotplug_run;
+static int au_cur_card = -1;
 static double au_vol = 1.0;
 static volatile int64_t au_frames;      // frames mixed so far (the clock)
 
@@ -716,8 +722,97 @@ static void au_write_dump(void) {
   fwrite("data", 1, 4, f); fwrite(&dl, 4, 1, f); fwrite(au_cap, 4, au_capN, f); fclose(f);
 }
 
-static void au_close(void) {
+// ---- Hotplug switching (BananaOS dual-card ALSA: hw:0 headphones <-> hw:1 speakers) ----
+static int au_parse_card_file(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  char buf[2048];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  const char *p = strstr(buf, "playback.pcm");
+  const char *hw = p ? strstr(p, "\"hw:") : NULL;
+  if (hw) return atoi(hw + 4);
+  const char *ctl = strstr(buf, "ctl.!default");
+  if (ctl) {
+    const char *c = strstr(ctl, "card");
+    if (c) return atoi(c + 4);
+  }
+  hw = strstr(buf, "\"hw:");
+  return hw ? atoi(hw + 4) : -1;
+}
+
+static int au_write_hw_conf(const char *out_path, int card) {
+  char tmp[512];
+  snprintf(tmp, sizeof tmp, "%s.tmp.%d", out_path, (int)getpid());
+  FILE *f = fopen(tmp, "w");
+  if (!f) return -1;
+  fprintf(f,
+    "</usr/share/alsa/alsa.conf>\n"
+    "defaults.ctl.card %d\n"
+    "defaults.pcm.card %d\n"
+    "pcm.!default { type plug slave { pcm \"hw:%d\" format S16_LE channels 2 rate 48000 } }\n"
+    "ctl.!default { type hw card %d }\n",
+    card, card, card, card);
+  fclose(f);
+  return rename(tmp, out_path);
+}
+
+static int au_reopen_card(int card, const char *cfg_out) {
+  if (au_write_hw_conf(cfg_out, card) == 0) {
+    setenv("ALSA_CONFIG_PATH", cfg_out, 1);
+  }
+  if (!au_dev_mx) return -1;
+  SDL_LockMutex(au_dev_mx);
   if (au_dev) { SDL_CloseAudioDevice(au_dev); au_dev = 0; }
+  SDL_AudioSpec w, h;
+  SDL_zero(w); w.freq = au_want_rate; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = au_want_blk; w.callback = au_cb;
+  au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  if (au_dev) {
+    au_rate = h.freq; au_blk = h.samples;
+    SDL_PauseAudioDevice(au_dev, 0);
+    au_cur_card = card;
+  }
+  SDL_UnlockMutex(au_dev_mx);
+  return au_dev ? 0 : -1;
+}
+
+static int SDLCALL au_hotplug_worker(void *arg) {
+  (void)arg;
+  const char *state_file = getenv("PMZ_ALSA_STATE_FILE");
+  if (!state_file || !state_file[0]) state_file = "/run/banana/asound.conf";
+  const char *cfg_out = getenv("PMZ_ALSA_CONFIG_OUT");
+  if (!cfg_out || !cfg_out[0]) cfg_out = "/tmp/pmz-asound-hw.conf";
+  struct stat prev_st;
+  memset(&prev_st, 0, sizeof prev_st);
+  stat(state_file, &prev_st);
+  while (__atomic_load_n(&au_hotplug_run, __ATOMIC_ACQUIRE)) {
+    for (int i = 0; i < 5 && __atomic_load_n(&au_hotplug_run, __ATOMIC_ACQUIRE); i++) SDL_Delay(50);
+    if (!__atomic_load_n(&au_hotplug_run, __ATOMIC_ACQUIRE)) break;
+    struct stat st;
+    if (stat(state_file, &st) != 0) continue;
+    if (st.st_mtime == prev_st.st_mtime && st.st_size == prev_st.st_size) continue;
+    SDL_Delay(50);
+    stat(state_file, &prev_st);
+    int next_card = au_parse_card_file(state_file);
+    if (next_card >= 0 && next_card != au_cur_card) {
+      if (au_reopen_card(next_card, cfg_out) == 0) {
+        fprintf(stderr, "pmz-audio: hotplug switched to card %d\n", next_card);
+      }
+    }
+  }
+  return 0;
+}
+
+static void au_close(void) {
+  if (au_hotplug_thr) {
+    __atomic_store_n(&au_hotplug_run, 0, __ATOMIC_RELEASE);
+    SDL_WaitThread(au_hotplug_thr, NULL);
+    au_hotplug_thr = NULL;
+  }
+  if (au_dev_mx) SDL_LockMutex(au_dev_mx);
+  if (au_dev) { SDL_CloseAudioDevice(au_dev); au_dev = 0; }
+  if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
   au_cmd_drain();
   if (au_stream_thr) {
     __atomic_store_n(&au_stream_run, 0, __ATOMIC_RELEASE);
@@ -738,6 +833,7 @@ DEFR(auInit, 4,
   napi_value o; napi_create_object(env, &o);
   if (!au_alloc_mx) au_alloc_mx = SDL_CreateMutex();
   if (!au_cap_mx) au_cap_mx = SDL_CreateMutex();
+  if (!au_dev_mx) au_dev_mx = SDL_CreateMutex();
   if (__atomic_load_n(&au_nN, __ATOMIC_ACQUIRE) == 0) {
     ANode *blk = calloc(AU_CHUNK_SZ, sizeof(ANode));
     blk[0].used = 1; blk[0].type = 3;
@@ -752,6 +848,20 @@ DEFR(auInit, 4,
   free(dp);
   int want = (int)D(2); if (want < 8000) want = 44100;
   int blk = (int)D(3); if (blk < 64) blk = 512;
+  au_want_rate = want; au_want_blk = blk;
+  const char *hp_env = getenv("PMZ_ALSA_HOTPLUG");
+  int use_hotplug = (hp_env && !strcmp(hp_env, "1"));
+  if (use_hotplug) {
+    const char *sf = getenv("PMZ_ALSA_STATE_FILE");
+    if (!sf || !sf[0]) sf = "/run/banana/asound.conf";
+    const char *co = getenv("PMZ_ALSA_CONFIG_OUT");
+    if (!co || !co[0]) co = "/tmp/pmz-asound-hw.conf";
+    int init_card = au_parse_card_file(sf);
+    if (init_card >= 0) {
+      au_cur_card = init_card;
+      if (au_write_hw_conf(co, init_card) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+    }
+  }
   if (!au_stream_sem) au_stream_sem = SDL_CreateSemaphore(0);
   if (!au_stream_thr) {
     __atomic_store_n(&au_stream_run, 1, __ATOMIC_RELEASE);
@@ -764,6 +874,10 @@ DEFR(auInit, 4,
   if (!au_dev) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o; }
   au_rate = h.freq; au_blk = h.samples;
   SDL_PauseAudioDevice(au_dev, 0);
+  if (use_hotplug && !au_hotplug_thr) {
+    __atomic_store_n(&au_hotplug_run, 1, __ATOMIC_RELEASE);
+    au_hotplug_thr = SDL_CreateThread(au_hotplug_worker, "pmz-auhp", NULL);
+  }
   set_int(env, o, "ok", 1); set_int(env, o, "rate", au_rate); set_int(env, o, "frames", au_blk); set_int(env, o, "channels", h.channels); set_int(env, o, "format", h.format); set_int(env, o, "wantRate", want);
   set_str(env, o, "driver", SDL_GetCurrentAudioDriver()); set_str(env, o, "device", SDL_GetAudioDeviceName(0, 0));
   return o;)

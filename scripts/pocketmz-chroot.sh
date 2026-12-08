@@ -74,7 +74,7 @@ do_mount() {
     for _alib in $(sed -n 's/.*lib[[:space:]]*"\([^"]*\)".*/\1/p' /etc/asound.conf 2>/dev/null); do
       [ -e "$ROOT$_alib" ] || _pmz_missing_alsa_lib=1
     done
-    if [ "$_pmz_missing_alsa_lib" = 1 ]; then
+    if [ "$_pmz_missing_alsa_lib" = 1 ] || [ -f /run/banana/asound.conf ]; then
       _pmz_card=$(sed -n 's/.*playback\.pcm.*slave\.pcm[[:space:]]*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
       [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*ctl\.!default.*card[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
       [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
@@ -89,6 +89,7 @@ do_mount() {
       printf 'pcm.!default { type plug slave { pcm "hw:%s" format S16_LE channels 2 rate 48000 } }\nctl.!default { type hw card %s }\n' "$_pmz_card" "$_pmz_card" > "$_pmz_asound_rc"
       { printf '</usr/share/alsa/alsa.conf>\ndefaults.ctl.card %s\ndefaults.pcm.card %s\n' "$_pmz_card" "$_pmz_card"; cat "$_pmz_asound_rc"; } > "$_pmz_asound_src"
     else
+      rm -f /tmp/pmz-asound-hw.conf /tmp/pmz-asound-rc.conf
       _pmz_asound_src="/etc/asound.conf"
       _pmz_asound_rc="/etc/asound.conf"
     fi

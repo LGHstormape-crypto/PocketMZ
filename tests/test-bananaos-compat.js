@@ -70,5 +70,11 @@ assert(betaRunSrc.includes('[ "$HOST_GL" = 1 ] || [ "${PMZ_HOST_SDL:-0}" = 1 ]')
 assert(betaRunSrc.includes('SDL_KMSDRM_FIRST=$SDL_KMSDRM_FIRST'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_FIRST');
 assert(betaRunSrc.includes('SDL_KMSDRM_REQUIRE_DRM_MASTER=$SDL_KMSDRM_REQUIRE_DRM_MASTER'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_REQUIRE_DRM_MASTER');
 assert(betaRunSrc.includes('ALSA_CONFIG_PATH=$ALSA_CONFIG_PATH'), 'beta/run-pmzrun.sh must forward ALSA_CONFIG_PATH');
+assert(betaRunSrc.includes('PMZ_ALSA_HOTPLUG=1'), 'beta/run-pmzrun.sh must auto-enable PMZ_ALSA_HOTPLUG on BananaOS');
+assert(betaRunSrc.includes('pmzrt/pmzrt.node'), 'beta/run-pmzrun.sh must bind-mount host beta/pmzrt/pmzrt.node when present');
+
+const audioCSrc = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt_audio.c'), 'utf8');
+assert(audioCSrc.includes('au_hotplug_worker'), 'pmzrt_audio.c must implement au_hotplug_worker');
+assert(audioCSrc.includes('PMZ_ALSA_HOTPLUG'), 'pmzrt_audio.c must gate hotplug by PMZ_ALSA_HOTPLUG');
 
 console.log('test-bananaos-compat: ok');
