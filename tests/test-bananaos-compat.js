@@ -100,4 +100,87 @@ const botR = webgl.computeDisplayRect(1024, 1536, 816, 624, 816, 624, 'fit', { x
 assert(botR.top >= 768 && botR.top + botR.height <= 1536, 'bottom panel DOM rect must stay within bottom 768..1536');
 assert(botR.glOy >= 0 && botR.glOy + botR.height <= 768, 'bottom panel GL rect must stay within lower 0..768');
 
+// 6b. FBO binding isolates viewport/scissor from panelRegion offset
+const glCalls = [];
+const mockPmz = {
+  getString: () => '',
+  getIntegerv: () => [0],
+  getFloatv: () => [0, 0, 0, 1],
+  getShaderPrecisionFormat: () => ({ rangeMin: 127, rangeMax: 127, precision: 23 }),
+  isEnabled: () => false,
+  enable: (c) => glCalls.push(['enable', c]),
+  disable: (c) => glCalls.push(['disable', c]),
+  viewport: (x, y, w, h) => glCalls.push(['viewport', x, y, w, h]),
+  scissor: (x, y, w, h) => glCalls.push(['scissor', x, y, w, h]),
+  bindFramebuffer: (t, id) => glCalls.push(['bindFb', id]),
+  clear: (m) => glCalls.push(['clear', m]),
+};
+const topReg = { x: 0, y: 0, width: 1024, height: 768, glY: 768 };
+const glCtx = new webgl.WebGLRenderingContext({ width: 1024, height: 768 }, {}, {
+  pmz: mockPmz, drawableWidth: 1024, drawableHeight: 1536, panelRegion: topReg, displayMode: 'fit',
+});
+glCalls.length = 0;
+glCtx.bindFramebuffer(webgl.GL.FRAMEBUFFER, { _id: 99 });
+glCtx.viewport(10, 20, 300, 200);
+glCtx.scissor(10, 20, 300, 200);
+assert(glCalls.some(c => c[0] === 'viewport' && c[1] === 10 && c[2] === 20 && c[3] === 300 && c[4] === 200), 'FBO viewport must pass raw coords');
+assert(glCalls.some(c => c[0] === 'scissor' && c[1] === 10 && c[2] === 20 && c[3] === 300 && c[4] === 200), 'FBO scissor must pass raw coords');
+glCalls.length = 0;
+glCtx.bindFramebuffer(webgl.GL.FRAMEBUFFER, null);
+glCtx.viewport(0, 0, 1024, 768);
+assert(glCalls.some(c => c[0] === 'viewport' && c[1] === 0 && c[2] === 768 && c[3] === 1024 && c[4] === 768), 'default FB viewport must apply top panel glY=768');
+
+// 6c. Mode A relative touchpad (slide=mousemove only, tap=left click, two-finger=right click) & A->B->A roundtrip
+const vm = require('vm');
+const dualSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '45-dualscreen.js'), 'utf8');
+let tNow = 1000;
+const firedMouse = [];
+const sandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: (nx, ny) => { sandbox.vmouse.x = Math.max(0, Math.min(1023, nx)); sandbox.vmouse.y = Math.max(0, Math.min(767, ny)); firedMouse.push(['move', Math.round(sandbox.vmouse.x), Math.round(sandbox.vmouse.y)]); },
+  mousePress: (src, which) => firedMouse.push(['press', which]),
+  mouseRelease: (src, which) => firedMouse.push(['release', which]),
+};
+vm.runInNewContext(dualSrc, sandbox);
+// Slide on touchpad -> moves cursor, 0 press
+sandbox.dualHandleTouch({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
+tNow += 100;
+sandbox.dualHandleTouch({ type: 'touchmove', x: 260, y: 230, activeCount: 1, twoFinger: 0 });
+tNow += 200;
+sandbox.dualHandleTouch({ type: 'touchend', x: 260, y: 230, activeCount: 0, twoFinger: 0 });
+assert(firedMouse.some(m => m[0] === 'move'), 'touchpad slide must emit mousemove');
+assert(!firedMouse.some(m => m[0] === 'press'), 'touchpad slide must not emit mousedown');
+// Quick tap -> 1 left click
+firedMouse.length = 0; tNow += 500;
+sandbox.dualHandleTouch({ type: 'touchstart', x: 300, y: 300, activeCount: 1, twoFinger: 0 });
+tNow += 80;
+sandbox.dualHandleTouch({ type: 'touchend', x: 302, y: 301, activeCount: 0, twoFinger: 0 });
+tNow += 50; sandbox.dualStepTimers(tNow);
+assert.strictEqual(firedMouse.filter(m => m[0] === 'press' && m[1] === 'left').length, 1, 'tap must emit 1 left press');
+assert.strictEqual(firedMouse.filter(m => m[0] === 'release' && m[1] === 'left').length, 1, 'tap must emit 1 left release');
+// Two-finger tap -> 1 right click
+firedMouse.length = 0; tNow += 500;
+sandbox.dualHandleTouch({ type: 'touchstart', x: 300, y: 300, activeCount: 2, twoFinger: 1 });
+tNow += 90;
+sandbox.dualHandleTouch({ type: 'touchend', x: 300, y: 300, activeCount: 0, twoFinger: 1 });
+tNow += 50; sandbox.dualStepTimers(tNow);
+assert.strictEqual(firedMouse.filter(m => m[0] === 'press' && m[1] === 'right').length, 1, 'two-finger tap must emit 1 right press');
+assert.strictEqual(firedMouse.filter(m => m[0] === 'release' && m[1] === 'right').length, 1, 'two-finger tap must emit 1 right release');
+// Mode A -> B -> A roundtrip
+tNow += 500; sandbox.dualSetMode('B'); sandbox.dualApplyPendingMode();
+assert.strictEqual(sandbox.dualGameRegion().glY, 0, 'mode B must switch dualGameRegion to glY=0');
+assert.strictEqual(glCtx._panelRegion.glY, 0, 'mode B must move panelRegion to bottom glY=0');
+tNow += 500; sandbox.dualSetMode('A'); sandbox.dualApplyPendingMode();
+assert.strictEqual(sandbox.dualGameRegion().glY, 768, 'mode A must restore dualGameRegion to glY=768');
+assert.strictEqual(glCtx._panelRegion.glY, 768, 'mode A must restore panelRegion to top glY=768');
+
 console.log('test-bananaos-compat: ok');

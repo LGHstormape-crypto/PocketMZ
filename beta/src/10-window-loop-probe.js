@@ -49,11 +49,12 @@ function frameLoop() {
   pumpVideos();        // step active <video> elements (loadeddata / timeupdate / ended)
   for (const e of pmz.pollEvents()) {
     if (e.type === 'quit') { log('quit event'); if (PLAY) { requestQuit('window close'); continue; } return finish(5); }
-    if (PLAY) { if (INPUTLOG && e.type !== 'axis') log('sdl ' + JSON.stringify(e)); handleInput(e); continue; }
+    if (PLAY) { if (INPUTLOG && e.type !== 'axis') log('sdl ' + JSON.stringify(e)); try { handleInput(e); } catch (err) { otherErrors.push('input: ' + (err && err.stack ? err.stack : err)); log('INPUT ERROR', err && err.stack ? err.stack : err); } continue; }
     // test runner: button/key presses never end the test (an accidental touch must not abort it); only a window-close event
     // does. The run ends by itself (MAXSEC / timeout in run-pmzrun.sh).
     if (e.type === 'keydown' || e.type === 'buttondown' || e.type === 'controlleradded' || e.type === 'controllerremoved') log('input ignored ' + JSON.stringify(e));
   }
+  if (typeof dualStepTimers === 'function') dualStepTimers(tStart);
   stepVirtualMouse(tStart);
   const fsVid = visibleFullscreenVideo();
   if (rafPending.size || fsVid) {
@@ -101,6 +102,7 @@ function frameLoop() {
       }
       if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
       nextTickAt += 1000 / 60;
+      if (typeof dualApplyPendingMode === 'function') dualApplyPendingMode();
       if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') mainGL.clearPendingLetterbox();
       if (pp && pp.active) pp.beginFrame();
       if (mainGL) mainGL._defaultFbDirty = false;
