@@ -75,7 +75,11 @@ run_menu() {
     if [ "$SDL_VIDEODRIVER" = wayland ] && command -v swaymsg >/dev/null 2>&1; then
       ( for i in $(seq 1 40); do sleep 0.25; swaymsg '[app_id="pocketmz-menu"] focus' >/dev/null 2>&1 && break; done ) &
     fi
-    python3 "$PMZ/pocketmz-launcher.py" "$L" $LAUNCHER_ARGS > "$RZ/games/_menu.log" 2>&1
+    if [ "${PMZ_DUAL_SCREEN:-0}" = 1 ] && [ -f "$PMZ/pocketmz-launcher-ds.py" ]; then
+      python3 "$PMZ/pocketmz-launcher-ds.py" "$L" $LAUNCHER_ARGS > "$RZ/games/_menu.log" 2>&1
+    else
+      python3 "$PMZ/pocketmz-launcher.py" "$L" $LAUNCHER_ARGS > "$RZ/games/_menu.log" 2>&1
+    fi
     local rc=$?
     copy_log "$RZ/games/_menu.log" "menu.log"
     [ $rc -ne 0 ] && echo "pocketmz-launcher.py exited rc=$rc (see logs/menu.log)"

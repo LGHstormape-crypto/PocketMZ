@@ -1,0 +1,1248 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# PocketMZ BananaOS Dual-Screen Launcher (1024x1536 single stacked SDL window).
+# Top panel (y=0..767, DSI-2): game details, lazy title preview, or setting description.
+# Bottom panel (y=768..1535, DSI-1): scrollable game list / settings with gamepad + GT911 touch.
+import ctypes
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+import glob
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")
+LIB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.join(RZ, "launcher", "library")
+SELFTEST = "--selftest" in sys.argv[1:]
+START_SETTINGS = "--settings" in sys.argv[1:]
+
+WIN_W = 1024
+PANEL_H = 768
+WIN_H = PANEL_H * 2
+TOP_Y = 0
+BOT_Y = PANEL_H
+
+sdl2 = None
+ttf = None
+if not SELFTEST:
+    sys.path.insert(0, os.path.join(HERE, "vendor"))
+    os.environ.setdefault("PYSDL2_DLL_PATH", "/usr/lib:/usr/lib/aarch64-linux-gnu:/usr/local/lib:/lib/aarch64-linux-gnu")
+    os.environ["SDL_VIDEO_WAYLAND_WMCLASS"] = "pocketmz-menu"
+    import sdl2
+    import sdl2.sdlttf as ttf
+
+FONT_CANDIDATES = [
+    "/usr/share/banana/rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf",
+    "/usr/share/fonts/truetype/noto-cjk/NotoSansCJKsc-Regular.otf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    os.path.join(RZ, "beta/rt/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    "/usr/share/banana/banana/fonts/Inter-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+
+GAMEPAD_DB = os.environ.get("SDL_GAMECONTROLLERCONFIG_FILE") or "/tmp/pmz-gamecontrollerdb.txt"
+
+DEFAULTS = {
+    "defaultFps": 30,
+    "renderScale": "auto",
+    "displayMode": "fit",
+    "smooth": False,
+    "stopES": False,
+    "runtime": "auto",
+    "testMode": False,
+    "language": "auto",
+}
+
+I18N = {
+    "zh": {
+        "app": "PocketMZ 双屏启动器",
+        "lib": "游戏库",
+        "all": "全部",
+        "fav": "收藏",
+        "empty": "未发现 RPG Maker MV/MZ 游戏\n请将游戏目录放入 TF1/TF2 的 roms/rpgmaker/ 后刷新",
+        "no_fav": "暂无收藏游戏\n选中游戏后按 X 或进入单游戏设置可加入收藏",
+        "global_settings": "全局设置",
+        "game_settings": "单游戏设置",
+        "confirm": "确认操作",
+        "yes": "确认",
+        "no": "取消",
+        "btn_play": "A 启动",
+        "btn_gset": "X 详情/收藏",
+        "btn_set": "Start 全局设置",
+        "btn_exit": "B 退出",
+        "btn_back": "B 返回",
+        "btn_toggle": "A / <> 切换",
+        "engine": "游戏引擎",
+        "storage": "存储位置",
+        "saves": "存档 / 自动备份",
+        "overrides": "单游戏覆写",
+        "none": "跟随全局默认",
+        "on": "开启",
+        "off": "关闭",
+        "auto": "自动",
+        "scan_ing": "正在扫描游戏库…",
+        "export_ok": "存档已导出",
+        "trim_ok": "缓存清理完成",
+        "reset_ok": "已重置设置（存档已保留）",
+        "reset_all_ask": "确定重置所有全局默认设置与单游戏覆写吗？\n所有游戏存档与本体文件都会完整保留。",
+        "reset_game_ask": "确定重置当前游戏的单独设置吗？\n游戏存档与本体文件都会保留。",
+    },
+    "en": {
+        "app": "PocketMZ Dual-Screen",
+        "lib": "Library",
+        "all": "All",
+        "fav": "Favorites",
+        "empty": "No RPG Maker MV/MZ games found.\nCopy games to roms/rpgmaker/ on TF1 or TF2.",
+        "no_fav": "No favorite games yet.\nPress X to favorite or configure a game.",
+        "global_settings": "Global Settings",
+        "game_settings": "Game Settings",
+        "confirm": "Confirm",
+        "yes": "Confirm",
+        "no": "Cancel",
+        "btn_play": "A Play",
+        "btn_gset": "X Options/Fav",
+        "btn_set": "Start Settings",
+        "btn_exit": "B Exit",
+        "btn_back": "B Back",
+        "btn_toggle": "A / <> Change",
+        "engine": "Engine",
+        "storage": "Storage",
+        "saves": "Saves / Backups",
+        "overrides": "Game Overrides",
+        "none": "Follow global default",
+        "on": "On",
+        "off": "Off",
+        "auto": "Auto",
+        "scan_ing": "Scanning games…",
+        "export_ok": "Saves exported",
+        "trim_ok": "Cache trimmed",
+        "reset_ok": "Settings reset (saves kept)",
+        "reset_all_ask": "Reset all global & per-game settings?\nAll saves and game files are kept.",
+        "reset_game_ask": "Reset settings for this game?\nSaves and game files are kept.",
+    },
+}
+
+
+# ---------- JSON & settings helpers ----------
+def settings_path():
+    return os.path.join(RZ, "settings.json")
+
+
+def load_settings():
+    s = dict(DEFAULTS)
+    try:
+        with open(settings_path(), "r", encoding="utf-8-sig") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            return s
+        if d.get("defaultFps") in (30, 60):
+            s["defaultFps"] = d["defaultFps"]
+        if d.get("renderScale") in ("auto", "off", "0.75", "0.6", "0.5"):
+            s["renderScale"] = d["renderScale"]
+        if d.get("displayMode") in ("fit", "cover", "integer"):
+            s["displayMode"] = d["displayMode"]
+        if isinstance(d.get("smooth"), bool):
+            s["smooth"] = d["smooth"]
+        if isinstance(d.get("stopES"), bool):
+            s["stopES"] = d["stopES"]
+        if d.get("runtime") in ("auto", "beta", "nw"):
+            s["runtime"] = d["runtime"]
+        if isinstance(d.get("testMode"), bool):
+            s["testMode"] = d["testMode"]
+        if d.get("language") in ("auto", "zh", "en", "ja"):
+            s["language"] = d["language"]
+    except Exception:
+        pass
+    return s
+
+
+def save_settings(s):
+    try:
+        os.makedirs(RZ, exist_ok=True)
+        tmp = settings_path() + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(s, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, settings_path())
+        return True
+    except Exception:
+        return False
+
+
+def pick_lang(cfg=None):
+    if isinstance(cfg, dict) and cfg.get("language") in ("zh", "en"):
+        return cfg["language"]
+    v = (os.environ.get("POCKETMZ_UI_LANG") or os.environ.get("LANG") or "").strip().lower()
+    return "en" if v.startswith("en") else "zh"
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def game_cfg_path(gid):
+    return os.path.join(RZ, "games", gid, "game", "pocketmz.json")
+
+
+def load_game_cfg(gid):
+    d = read_json(game_cfg_path(gid), {})
+    return d if isinstance(d, dict) else {}
+
+
+def save_game_cfg(gid, cfg):
+    p = game_cfg_path(gid)
+    if not cfg:
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+        return
+    write_json(p, cfg)
+
+
+def reset_game_settings(gid):
+    for rel in ("game/pocketmz.json", "pocketmz.json", "env"):
+        try:
+            os.unlink(os.path.join(RZ, "games", gid, rel))
+        except Exception:
+            pass
+
+
+def reset_all_settings():
+    save_settings(dict(DEFAULTS))
+    gdir = os.path.join(RZ, "games")
+    if os.path.isdir(gdir):
+        for name in os.listdir(gdir):
+            reset_game_settings(name)
+
+
+def count_saves_and_backups(gid):
+    save_bases = [
+        os.environ.get("POCKETMZ_SAVE_BASE", ""),
+        "/run/sd2/savestates/rpgmz",
+        "/data/saves/rpgmz",
+        "/storage/roms/savestates/rpgmz",
+    ]
+    saves = 0
+    backups = 0
+    for sb in save_bases:
+        if not sb or not os.path.isdir(sb):
+            continue
+        sd = os.path.join(sb, gid, "save")
+        if os.path.isdir(sd):
+            saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+        bd = os.path.join(sb, gid, "save-backups")
+        if os.path.isdir(bd):
+            backups += len(os.listdir(bd))
+        if saves or backups:
+            break
+    if saves == 0:
+        for rel in ("game/save", "game/www/save"):
+            sd = os.path.join(RZ, "games", gid, rel)
+            if os.path.isdir(sd):
+                saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+    return saves, backups
+
+
+def detect_storage_label(gdir):
+    if not gdir:
+        return "-"
+    if gdir.startswith("/run/sd2"):
+        return "TF2 (/run/sd2)"
+    if gdir.startswith("/data"):
+        return "TF1 (/data)"
+    return os.path.dirname(gdir)
+
+
+def find_title_image(g):
+    gdir = g.get("dir") or ""
+    if not gdir or not os.path.isdir(gdir):
+        return None
+    sub = "www/img/titles1" if g.get("engine") == "MV" else "img/titles1"
+    td = os.path.join(gdir, sub)
+    if not os.path.isdir(td):
+        td = os.path.join(gdir, "img/titles1")
+    if not os.path.isdir(td):
+        return None
+    try:
+        for fn in sorted(os.listdir(td)):
+            low = fn.lower()
+            if low.endswith(".png"):
+                return os.path.join(td, fn)
+    except Exception:
+        pass
+    return None
+
+
+# ---------- Minimal pure-Python PNG decoder (8-bit RGB/RGBA/Grayscale) ----------
+def decode_png_rgba(path, max_dim=1024):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4 * 1024 * 1024)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return None
+        pos = 8
+        w = h = bit = ctype = 0
+        idat = bytearray()
+        while pos + 8 <= len(data):
+            ln, kind = struct.unpack(">I4s", data[pos:pos + 8])
+            pos += 8
+            chunk = data[pos:pos + ln]
+            pos += ln + 4
+            if kind == b"IHDR":
+                w, h, bit, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", chunk)
+                if bit != 8 or comp != 0 or filt != 0 or inter != 0 or w <= 0 or h <= 0 or w > max_dim or h > max_dim:
+                    return None
+            elif kind == b"IDAT":
+                idat.extend(chunk)
+            elif kind == b"IEND":
+                break
+        bpp = {0: 1, 2: 3, 3: 0, 4: 2, 6: 4}.get(ctype, 0)
+        if bpp == 0 or not idat:
+            return None
+        raw = zlib.decompress(bytes(idat))
+        stride = w * bpp
+        if len(raw) < h * (stride + 1):
+            return None
+        recon = bytearray(h * stride)
+        prev = bytearray(stride)
+        idx = 0
+        for y in range(h):
+            ft = raw[idx]
+            idx += 1
+            row = bytearray(raw[idx:idx + stride])
+            idx += stride
+            if ft == 1:
+                for i in range(bpp, stride):
+                    row[i] = (row[i] + row[i - bpp]) & 0xFF
+            elif ft == 2:
+                for i in range(stride):
+                    row[i] = (row[i] + prev[i]) & 0xFF
+            elif ft == 3:
+                for i in range(stride):
+                    a = row[i - bpp] if i >= bpp else 0
+                    row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+            elif ft == 4:
+                for i in range(stride):
+                    a = row[i - bpp] if i >= bpp else 0
+                    b = prev[i]
+                    c = prev[i - bpp] if i >= bpp else 0
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    row[i] = (row[i] + pr) & 0xFF
+            recon[y * stride:(y + 1) * stride] = row
+            prev = row
+        out = bytearray(w * h * 4)
+        if ctype == 6:
+            out[:] = recon
+        elif ctype == 2:
+            for i in range(w * h):
+                out[i * 4:i * 4 + 3] = recon[i * 3:i * 3 + 3]
+                out[i * 4 + 3] = 255
+        elif ctype == 0:
+            for i in range(w * h):
+                v = recon[i]
+                out[i * 4:i * 4 + 4] = bytes((v, v, v, 255))
+        elif ctype == 4:
+            for i in range(w * h):
+                v, a = recon[i * 2], recon[i * 2 + 1]
+                out[i * 4:i * 4 + 4] = bytes((v, v, v, a))
+        return w, h, bytes(out)
+    except Exception:
+        return None
+
+
+# ---------- Non-blocking GT911 evdev touchscreen reader (0..1023 x 0..767) ----------
+EV_SYN, EV_ABS, SYN_REPORT = 0x00, 0x03, 0x00
+ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2F, 0x35, 0x36, 0x39
+INPUT_EV_FMT = "llHHi"
+INPUT_EV_SZ = struct.calcsize(INPUT_EV_FMT)
+
+
+class EvdevTouch:
+    def __init__(self, out_w=WIN_W, out_h=PANEL_H):
+        self.fd = -1
+        self.out_w = out_w
+        self.out_h = out_h
+        self.min_x, self.max_x = 0, out_w - 1
+        self.min_y, self.max_y = 0, out_h - 1
+        self.cur_slot = 0
+        self.slots = [{"active": False, "x": 0, "y": 0} for _ in range(8)]
+        self.prev_down = False
+        self.prev_x = 0
+        self.prev_y = 0
+        self._open()
+
+    def _ior(self, t, nr, sz):
+        return (2 << 30) | (sz << 16) | (ord(t) << 8) | nr
+
+    def _open(self):
+        for p in sorted(glob.glob("/dev/input/event*")):
+            fd = -1
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+                nb = bytearray(128)
+                fcntl.ioctl(fd, self._ior("E", 0x06, 128), nb)
+                nm = nb.split(b"\x00", 1)[0].decode("utf-8", "replace").lower()
+                if "touchscreen" not in nm and "goodix" not in nm:
+                    os.close(fd)
+                    continue
+                ab = bytearray(8)
+                fcntl.ioctl(fd, self._ior("E", 0x20 + EV_ABS, 8), ab)
+                mask = int.from_bytes(ab, "little")
+                if not ((mask >> ABS_MT_POSITION_X) & 1) or not ((mask >> ABS_MT_POSITION_Y) & 1):
+                    os.close(fd)
+                    continue
+                ax = bytearray(24)
+                fcntl.ioctl(fd, self._ior("E", 0x40 + ABS_MT_POSITION_X, 24), ax)
+                _, x0, x1, _, _, _ = struct.unpack("6i", ax)
+                if x1 > x0:
+                    self.min_x, self.max_x = x0, x1
+                ay = bytearray(24)
+                fcntl.ioctl(fd, self._ior("E", 0x40 + ABS_MT_POSITION_Y, 24), ay)
+                _, y0, y1, _, _, _ = struct.unpack("6i", ay)
+                if y1 > y0:
+                    self.min_y, self.max_y = y0, y1
+                self.fd = fd
+                return
+            except Exception:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except Exception:
+                        pass
+
+    def _norm(self, val, mn, mx, out):
+        span = mx - mn + 1
+        if span <= 1:
+            return 0
+        r = ((val - mn) * out) // span
+        return max(0, min(out - 1, r))
+
+    def poll(self):
+        if self.fd < 0:
+            return []
+        events = []
+        while True:
+            try:
+                buf = os.read(self.fd, INPUT_EV_SZ * 64)
+            except BlockingIOError:
+                break
+            except Exception:
+                self.close()
+                break
+            if not buf:
+                break
+            for off in range(0, len(buf) - INPUT_EV_SZ + 1, INPUT_EV_SZ):
+                _, _, et, code, val = struct.unpack_from(INPUT_EV_FMT, buf, off)
+                if et == EV_ABS:
+                    if code == ABS_MT_SLOT:
+                        self.cur_slot = val if 0 <= val < 8 else 0
+                    elif code == ABS_MT_TRACKING_ID:
+                        self.slots[self.cur_slot]["active"] = val >= 0
+                    elif code == ABS_MT_POSITION_X:
+                        self.slots[self.cur_slot]["x"] = self._norm(val, self.min_x, self.max_x, self.out_w)
+                    elif code == ABS_MT_POSITION_Y:
+                        self.slots[self.cur_slot]["y"] = self._norm(val, self.min_y, self.max_y, self.out_h)
+                elif et == EV_SYN and code == SYN_REPORT:
+                    act = next((s for s in self.slots if s["active"]), None)
+                    if act and not self.prev_down:
+                        self.prev_down = True
+                        self.prev_x, self.prev_y = act["x"], act["y"]
+                        events.append(("down", self.prev_x, self.prev_y))
+                    elif act and self.prev_down:
+                        if act["x"] != self.prev_x or act["y"] != self.prev_y:
+                            self.prev_x, self.prev_y = act["x"], act["y"]
+                            events.append(("move", self.prev_x, self.prev_y))
+                    elif not act and self.prev_down:
+                        self.prev_down = False
+                        events.append(("up", self.prev_x, self.prev_y))
+        return events
+
+    def close(self):
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except Exception:
+                pass
+            self.fd = -1
+
+
+# ---------- Setting definitions (Global & Per-Game) ----------
+GLOBAL_ITEMS = [
+    ("defaultFps", "默认帧率", "Default FPS", [30, 60],
+     "游戏默认目标帧率（30 或 60 FPS）。多数 RPG Maker 游戏 30 FPS 更省电且稳定，动作类或追求顺滑可选 60 FPS。",
+     "Target frame rate (30 or 60 FPS). 30 is cooler/smoother on heavy maps."),
+    ("displayMode", "画面显示", "Display Mode", ["fit", "cover", "integer"],
+     "fit：保持原始比例居中显示；cover：拉伸铺满屏幕；integer：整数倍像素对齐（最锐利但可能有黑边）。",
+     "fit: keep aspect ratio; cover: fill screen; integer: sharp integer scaling."),
+    ("renderScale", "渲染缩放", "Render Scale", ["auto", "off", "0.75", "0.6", "0.5"],
+     "降低内部分辨率可明显提升复杂地图帧率与续航。auto 会按游戏分辨率自动选择合适倍率。",
+     "Lower internal resolution improves FPS on heavy maps."),
+    ("smooth", "平滑过滤", "Bilinear Filter", [False, True],
+     "开启双线性过滤使像素边缘更柔和；关闭则保留清晰的像素锐利感。",
+     "Enable bilinear smoothing; off keeps crisp pixels."),
+    ("runtime", "默认运行时", "Default Runtime", ["auto", "beta", "nw"],
+     "auto 优先使用高速 β 原生运行时；若个别特殊插件不兼容，可改为 nw 回退浏览器内核。",
+     "auto prefers fast beta native runtime; nw falls back to NW.js."),
+    ("language", "界面语言", "Language", ["auto", "zh", "en"],
+     "切换启动器界面语言（跟随系统 / 简体中文 / English）。",
+     "Switch launcher interface language."),
+    ("act_export", "导出全部存档", "Export All Saves", None,
+     "将当前所有游戏的存档打包导出到存储目录，方便备份或迁移到电脑。",
+     "Export all game saves to the storage folder."),
+    ("act_trim", "清理运行缓存", "Trim Cache", None,
+     "清理临时解压与纹理缓存以释放空间，绝不会删除任何游戏存档。",
+     "Clean temporary caches to free disk space. Never touches saves."),
+    ("act_reset_all", "重置所有设置", "Reset All Settings", None,
+     "恢复全部全局默认设置并清除所有单游戏覆写。游戏本体与存档会完整保留。",
+     "Reset global and per-game settings. Saves are preserved."),
+]
+
+GAME_ITEMS = [
+    ("fav", "收藏此游戏", "Favorite Game", [False, True],
+     "加入收藏后，可在下屏顶部的 [收藏] 标签页快速找到该游戏。",
+     "Pin this game in the Favorites tab."),
+    ("displayMode", "单游戏画面显示", "Game Display Mode", ["default", "fit", "cover", "integer"],
+     "仅针对当前游戏覆写画面缩放模式，选 default 则跟随全局默认。",
+     "Override display mode for this game only."),
+    ("renderScale", "单游戏渲染缩放", "Game Render Scale", ["default", "auto", "off", "0.75", "0.6", "0.5"],
+     "仅针对当前游戏覆写内部分辨率缩放；卡顿时建议设为 0.75 或 0.6。",
+     "Override render scale for this game only."),
+    ("smooth", "单游戏平滑过滤", "Game Bilinear", ["default", False, True],
+     "仅针对当前游戏覆写画面过滤方式。",
+     "Override bilinear filter for this game only."),
+    ("shader", "画面滤镜", "Post Shader", ["default", "off", "sharp", "lcd", "crt", "cas"],
+     "为当前游戏启用轻量 GLES 后处理滤镜（sharp 像素锐化 / lcd 掌机点阵 / crt / cas 细节增强）。",
+     "Apply GLES post-processing shader to this game."),
+    ("act_reset_game", "重置本游戏设置", "Reset Game Settings", None,
+     "清除当前游戏的全部覆写设置（恢复跟随全局），游戏存档完整保留。",
+     "Reset overrides for this game. Saves are kept."),
+]
+
+
+# ---------- Dual-Screen SDL2 Launcher UI ----------
+COL_BG = (16, 19, 25)
+COL_CARD = (25, 30, 39)
+COL_CARD2 = (32, 39, 51)
+COL_BORDER = (52, 62, 80)
+COL_GOLD = (242, 189, 56)
+COL_GOLD_TEXT = (18, 20, 24)
+COL_TEXT = (232, 238, 247)
+COL_MUTED = (142, 155, 176)
+COL_ACCENT = (86, 156, 255)
+
+
+class DualLauncher:
+    def __init__(self):
+        self.cfg = load_settings()
+        self.lang = pick_lang(self.cfg)
+        self.T = I18N[self.lang]
+        self.st = read_json(os.path.join(LIB, "state.json"), {}) or {}
+        if not isinstance(self.st.get("favs"), list):
+            self.st["favs"] = []
+        self.games = []
+        self.lib_mtime = 0
+        self.tabs = [("all", self.T["all"]), ("fav", self.T["fav"])]
+        self.tab_idx = 0
+        self.sel_idx = 0
+        self.scroll_y = 0.0
+        self.screen = "settings" if START_SETTINGS else "list"  # list | settings | gset | confirm
+        self.set_idx = 0
+        self.gset_idx = 0
+        self.confirm_msg = ""
+        self.confirm_cb = None
+        self.confirm_yes = False
+        self.toast_msg = ""
+        self.toast_until = 0.0
+        self.running = True
+        self.dirty = True
+        self.title_tex_cache = {}
+        self.text_cache = {}
+        self.font_path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
+        self.fonts = {}
+        self.touch = EvdevTouch(WIN_W, PANEL_H)
+        self.pad_down = set()
+        self.controllers = {}
+        self.drag_active = False
+        self.drag_moved = 0.0
+        self.drag_start_y = 0
+        self.drag_last_y = 0
+        self.down_at = 0.0
+        self.last_tap_idx = -1
+        self.last_tap_at = 0.0
+
+        self._init_sdl()
+        self.reload_library(force=True)
+
+    def _init_sdl(self):
+        sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_EVENTS)
+        ttf.TTF_Init()
+        if os.path.exists(GAMEPAD_DB):
+            sdl2.SDL_GameControllerAddMappingsFromFile(GAMEPAD_DB.encode("utf-8"))
+        self.win = sdl2.SDL_CreateWindow(
+            b"PocketMZ DS", 0, 0, WIN_W, WIN_H, sdl2.SDL_WINDOW_SHOWN
+        )
+        self.ren = sdl2.SDL_CreateRenderer(
+            self.win, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC
+        )
+        if not self.ren:
+            self.ren = sdl2.SDL_CreateRenderer(self.win, -1, sdl2.SDL_RENDERER_SOFTWARE)
+        sdl2.SDL_SetRenderDrawBlendMode(self.ren, sdl2.SDL_BLENDMODE_BLEND)
+        for i in range(sdl2.SDL_NumJoysticks()):
+            if sdl2.SDL_IsGameController(i):
+                c = sdl2.SDL_GameControllerOpen(i)
+                if c:
+                    self.controllers[i] = c
+
+    def _font(self, size):
+        if size not in self.fonts and self.font_path:
+            self.fonts[size] = ttf.TTF_OpenFont(self.font_path.encode("utf-8"), size)
+        return self.fonts.get(size)
+
+    def _col(self, c, a=255):
+        sdl2.SDL_SetRenderDrawColor(self.ren, c[0], c[1], c[2], a)
+
+    def _fill(self, x, y, w, h, c, a=255):
+        self._col(c, a)
+        r = sdl2.SDL_Rect(int(x), int(y), int(w), int(h))
+        sdl2.SDL_RenderFillRect(self.ren, ctypes.byref(r))
+
+    def _box(self, x, y, w, h, c, a=255):
+        self._col(c, a)
+        r = sdl2.SDL_Rect(int(x), int(y), int(w), int(h))
+        sdl2.SDL_RenderDrawRect(self.ren, ctypes.byref(r))
+
+    def _text(self, txt, x, y, size=22, color=COL_TEXT, align="left", max_w=0):
+        f = self._font(size)
+        if not f or not txt:
+            return
+        key = (txt, size, color)
+        entry = self.text_cache.get(key)
+        if not entry:
+            if len(self.text_cache) > 400:
+                for k, (tx, _, _) in list(self.text_cache.items())[:100]:
+                    sdl2.SDL_DestroyTexture(tx)
+                    del self.text_cache[k]
+            sc = sdl2.SDL_Color(color[0], color[1], color[2], 255)
+            surf = ttf.TTF_RenderUTF8_Blended(f, txt.encode("utf-8", "replace"), sc)
+            if not surf:
+                return
+            tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
+            tw, th = surf.contents.w, surf.contents.h
+            sdl2.SDL_FreeSurface(surf)
+            entry = (tx, tw, th)
+            self.text_cache[key] = entry
+        tx, tw, th = entry
+        dw = min(tw, max_w) if max_w > 0 else tw
+        dx = x if align == "left" else (x - dw // 2 if align == "center" else x - dw)
+        src = sdl2.SDL_Rect(0, 0, dw, th)
+        dst = sdl2.SDL_Rect(int(dx), int(y), int(dw), int(th))
+        sdl2.SDL_RenderCopy(self.ren, tx, ctypes.byref(src), ctypes.byref(dst))
+
+    def _wrap_text(self, txt, x, y, max_w, size=22, color=COL_TEXT, lh=30):
+        cur_y = y
+        for para in str(txt).split("\n"):
+            line = ""
+            for ch in para:
+                if len((line + ch).encode("utf-8")) * (size * 0.48) > max_w and line:
+                    self._text(line, x, cur_y, size, color)
+                    cur_y += lh
+                    line = ch
+                else:
+                    line += ch
+            if line:
+                self._text(line, x, cur_y, size, color)
+                cur_y += lh
+
+    def reload_library(self, force=False):
+        lp = os.path.join(LIB, "library.json")
+        if not os.path.exists(lp):
+            return
+        mt = os.stat(lp).st_mtime
+        if not force and mt == self.lib_mtime:
+            return
+        self.lib_mtime = mt
+        d = read_json(lp, {}) or {}
+        gs = d.get("games")
+        if isinstance(gs, list):
+            self.games = gs
+            cats = sorted({g.get("category") for g in gs if g.get("category")})
+            self.tabs = [("all", self.T["all"]), ("fav", self.T["fav"])] + [(c, c) for c in cats]
+            if self.tab_idx >= len(self.tabs):
+                self.tab_idx = 0
+            self.dirty = True
+
+    def current_games(self):
+        tk = self.tabs[self.tab_idx][0]
+        if tk == "all":
+            return self.games
+        if tk == "fav":
+            fs = set(self.st.get("favs") or [])
+            return [g for g in self.games if g.get("id") in fs]
+        return [g for g in self.games if g.get("category") == tk]
+
+    def set_toast(self, msg, sec=2.2):
+        self.toast_msg = msg
+        self.toast_until = time.monotonic() + sec
+        self.dirty = True
+
+    def _title_tex(self, g):
+        gid = g.get("id")
+        if gid in self.title_tex_cache:
+            return self.title_tex_cache[gid]
+        self.title_tex_cache[gid] = None
+        p = find_title_image(g)
+        if not p:
+            return None
+        dec = decode_png_rgba(p)
+        if not dec:
+            return None
+        w, h, rgba = dec
+        surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
+            ctypes.c_char_p(rgba), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_RGBA32
+        )
+        if not surf:
+            return None
+        tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
+        sdl2.SDL_FreeSurface(surf)
+        self.title_tex_cache[gid] = (tx, w, h)
+        return self.title_tex_cache[gid]
+
+    def _fmt_val(self, val):
+        if val is True:
+            return self.T["on"]
+        if val is False:
+            return self.T["off"]
+        if val == "auto":
+            return self.T["auto"]
+        return str(val)
+
+    def _get_setting_val(self, key, gid=None):
+        if gid:
+            if key == "fav":
+                return gid in (self.st.get("favs") or [])
+            gcfg = load_game_cfg(gid)
+            return gcfg.get(key, "default")
+        return self.cfg.get(key)
+
+    def _cycle_setting(self, items, idx, delta, gid=None):
+        key, _, _, opts, _, _ = items[idx]
+        if opts is None:
+            if key == "act_export":
+                subprocess.run(["sh", os.path.join(HERE, "pocketmz-maint.sh"), "export-saves"], check=False)
+                self.set_toast(self.T["export_ok"])
+            elif key == "act_trim":
+                subprocess.run(["sh", os.path.join(HERE, "pocketmz-maint.sh"), "trim-cache"], check=False)
+                self.set_toast(self.T["trim_ok"])
+            elif key == "act_reset_all":
+                self.confirm_msg = self.T["reset_all_ask"]
+                self.confirm_yes = False
+                self.confirm_cb = lambda: (reset_all_settings(), setattr(self, "cfg", load_settings()), self.set_toast(self.T["reset_ok"]))
+                self.screen = "confirm"
+            elif key == "act_reset_game" and gid:
+                self.confirm_msg = self.T["reset_game_ask"]
+                self.confirm_yes = False
+                self.confirm_cb = lambda: (reset_game_settings(gid), self.set_toast(self.T["reset_ok"]))
+                self.screen = "confirm"
+            self.dirty = True
+            return
+        cur = self._get_setting_val(key, gid)
+        pos = opts.index(cur) if cur in opts else 0
+        nxt = opts[(pos + delta) % len(opts)]
+        if gid:
+            if key == "fav":
+                favs = list(self.st.get("favs") or [])
+                if nxt and gid not in favs:
+                    favs.append(gid)
+                elif not nxt and gid in favs:
+                    favs.remove(gid)
+                self.st["favs"] = favs
+                write_json(os.path.join(LIB, "state.json"), self.st)
+            else:
+                gcfg = load_game_cfg(gid)
+                if nxt == "default":
+                    gcfg.pop(key, None)
+                else:
+                    gcfg[key] = nxt
+                save_game_cfg(gid, gcfg)
+        else:
+            self.cfg[key] = nxt
+            save_settings(self.cfg)
+            if key == "language":
+                self.lang = pick_lang(self.cfg)
+                self.T = I18N[self.lang]
+        self.dirty = True
+
+    def launch_selected(self):
+        gs = self.current_games()
+        if not gs or self.sel_idx >= len(gs):
+            return
+        g = gs[self.sel_idx]
+        write_json(os.path.join(LIB, "choice.json"), {"action": "play", "id": g["id"], "dir": g.get("dir")})
+        self.running = False
+
+    def exit_launcher(self):
+        write_json(os.path.join(LIB, "choice.json"), {"action": "exit"})
+        self.running = False
+
+    # ---------- Rendering (Top: y=0..767, Bottom: y=768..1535) ----------
+    def render(self):
+        self._fill(0, 0, WIN_W, WIN_H, COL_BG)
+        self._render_top()
+        self._render_bottom()
+        if self.toast_msg and time.monotonic() < self.toast_until:
+            self._fill(262, BOT_Y + 30, 500, 52, COL_CARD2, 240)
+            self._box(262, BOT_Y + 30, 500, 52, COL_GOLD, 255)
+            self._text(self.toast_msg, WIN_W // 2, BOT_Y + 44, 22, COL_GOLD, "center")
+        sdl2.SDL_RenderPresent(self.ren)
+        self.dirty = False
+
+    def _render_top(self):
+        # Breadcrumb bar on top panel
+        self._fill(0, TOP_Y, WIN_W, 56, COL_CARD)
+        self._fill(0, TOP_Y + 55, WIN_W, 1, COL_BORDER)
+        if self.screen == "list":
+            crumb = "%s  >  %s" % (self.T["lib"], self.tabs[self.tab_idx][1])
+        elif self.screen == "settings":
+            crumb = "%s  >  %s" % (self.T["global_settings"], GLOBAL_ITEMS[self.set_idx][1 if self.lang == "zh" else 2])
+        elif self.screen == "gset":
+            crumb = "%s  >  %s" % (self.T["game_settings"], GAME_ITEMS[self.gset_idx][1 if self.lang == "zh" else 2])
+        else:
+            crumb = self.T["confirm"]
+        self._text(crumb, 28, TOP_Y + 15, 24, COL_GOLD)
+
+        if self.screen in ("settings", "gset"):
+            items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+            idx = self.set_idx if self.screen == "settings" else self.gset_idx
+            gid = None
+            if self.screen == "gset":
+                gs = self.current_games()
+                gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+            key, zh_n, en_n, _, zh_d, en_d = items[idx]
+            name = zh_n if self.lang == "zh" else en_n
+            desc = zh_d if self.lang == "zh" else en_d
+            self._fill(28, TOP_Y + 84, WIN_W - 56, 650, COL_CARD)
+            self._box(28, TOP_Y + 84, WIN_W - 56, 650, COL_BORDER)
+            self._text(name, 56, TOP_Y + 116, 34, COL_TEXT)
+            if items[idx][3] is not None:
+                val = self._fmt_val(self._get_setting_val(key, gid))
+                self._fill(56, TOP_Y + 174, 320, 44, COL_CARD2)
+                self._box(56, TOP_Y + 174, 320, 44, COL_GOLD)
+                self._text(val, 216, TOP_Y + 184, 22, COL_GOLD, "center")
+            self._fill(56, TOP_Y + 246, WIN_W - 112, 2, COL_BORDER)
+            self._wrap_text(desc, 56, TOP_Y + 276, WIN_W - 112, 24, COL_TEXT, 36)
+            return
+
+        gs = self.current_games()
+        if not gs or self.sel_idx >= len(gs):
+            msg = self.T["no_fav"] if self.tabs[self.tab_idx][0] == "fav" else self.T["empty"]
+            self._wrap_text(msg, 120, TOP_Y + 280, WIN_W - 240, 26, COL_MUTED, 40)
+            return
+
+        g = gs[self.sel_idx]
+        gid = g.get("id", "")
+        title = g.get("title") or gid
+        # Left card: Title image preview (420x315) or Engine badge
+        self._fill(28, TOP_Y + 84, 440, 340, COL_CARD)
+        self._box(28, TOP_Y + 84, 440, 340, COL_BORDER)
+        tx_info = self._title_tex(g)
+        if tx_info:
+            tx, tw, th = tx_info
+            sc = min(416.0 / tw, 316.0 / th)
+            dw, dh = int(tw * sc), int(th * sc)
+            dst = sdl2.SDL_Rect(28 + (440 - dw) // 2, TOP_Y + 84 + (340 - dh) // 2, dw, dh)
+            sdl2.SDL_RenderCopy(self.ren, tx, None, ctypes.byref(dst))
+        else:
+            eng = g.get("engine") or "MZ"
+            self._text("RPG Maker " + eng, 248, TOP_Y + 230, 34, COL_ACCENT, "center")
+
+        # Right card: Metadata
+        self._fill(492, TOP_Y + 84, 504, 650, COL_CARD)
+        self._box(492, TOP_Y + 84, 504, 650, COL_BORDER)
+        self._wrap_text(title, 520, TOP_Y + 112, 448, 30, COL_TEXT, 38)
+        saves, backups = count_saves_and_backups(gid)
+        gcfg = load_game_cfg(gid)
+        ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
+        rows = [
+            (self.T["engine"], "RPG Maker " + (g.get("engine") or "MZ")),
+            (self.T["storage"], detect_storage_label(g.get("dir", ""))),
+            (self.T["saves"], "%d / %d" % (saves, backups)),
+            (self.T["overrides"], ov_str),
+        ]
+        ry = TOP_Y + 250
+        for lab, val in rows:
+            self._text(lab, 520, ry, 20, COL_MUTED)
+            self._wrap_text(val, 520, ry + 28, 448, 22, COL_GOLD if lab == self.T["overrides"] and gcfg else COL_TEXT, 30)
+            ry += 92
+
+        # Bottom-left info box
+        self._fill(28, TOP_Y + 444, 440, 290, COL_CARD)
+        self._box(28, TOP_Y + 444, 440, 290, COL_BORDER)
+        self._text(self.T["app"], 52, TOP_Y + 468, 22, COL_ACCENT)
+        self._wrap_text("Select + X: 游戏内菜单\nSelect + Start: 退出游戏\n模式 A: 下屏相对触控板\n模式 B: 下屏直触游玩 (熄上屏)", 52, TOP_Y + 516, 392, 20, COL_MUTED, 32)
+
+    def _render_bottom(self):
+        # Top category / header bar on bottom panel
+        self._fill(0, BOT_Y, WIN_W, 64, COL_CARD)
+        self._fill(0, BOT_Y + 63, WIN_W, 1, COL_BORDER)
+        if self.screen == "list":
+            tx = 20
+            for i, (_, name) in enumerate(self.tabs[:6]):
+                bw = min(152, max(96, len(name) * 20 + 32))
+                sel = (i == self.tab_idx)
+                self._fill(tx, BOT_Y + 10, bw, 44, COL_GOLD if sel else COL_CARD2)
+                if not sel:
+                    self._box(tx, BOT_Y + 10, bw, 44, COL_BORDER)
+                self._text(name, tx + bw // 2, BOT_Y + 20, 20, COL_GOLD_TEXT if sel else COL_TEXT, "center", bw - 12)
+                tx += bw + 12
+        else:
+            title = self.T["global_settings"] if self.screen == "settings" else (self.T["game_settings"] if self.screen == "gset" else self.T["confirm"])
+            self._text(title, 28, BOT_Y + 18, 24, COL_GOLD)
+
+        # Middle list area: y = BOT_Y+76 .. BOT_Y+684 (height=608, 8 rows * 72px)
+        list_y0 = BOT_Y + 76
+        row_h = 72
+        if self.screen == "list":
+            gs = self.current_games()
+            favs = set(self.st.get("favs") or [])
+            max_vis = 8
+            max_scr = max(0, len(gs) - max_vis)
+            self.scroll_y = max(0.0, min(float(max_scr), self.scroll_y))
+            first = int(self.scroll_y)
+            for vi in range(min(max_vis, len(gs) - first)):
+                idx = first + vi
+                g = gs[idx]
+                ry = list_y0 + vi * row_h
+                sel = (idx == self.sel_idx)
+                self._fill(20, ry + 4, WIN_W - 40, row_h - 8, COL_GOLD if sel else COL_CARD)
+                if not sel:
+                    self._box(20, ry + 4, WIN_W - 40, row_h - 8, COL_BORDER)
+                star = "★ " if g.get("id") in favs else ""
+                self._text(star + (g.get("title") or g["id"]), 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", WIN_W - 180)
+                eng = g.get("engine") or "MZ"
+                self._text(eng, WIN_W - 48, ry + 22, 20, COL_GOLD_TEXT if sel else COL_ACCENT, "right")
+        elif self.screen in ("settings", "gset"):
+            items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+            cur_i = self.set_idx if self.screen == "settings" else self.gset_idx
+            gid = None
+            if self.screen == "gset":
+                gs = self.current_games()
+                gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+            first = max(0, cur_i - 7)
+            for vi in range(min(8, len(items) - first)):
+                idx = first + vi
+                key, zh_n, en_n, opts, _, _ = items[idx]
+                ry = list_y0 + vi * row_h
+                sel = (idx == cur_i)
+                self._fill(20, ry + 4, WIN_W - 40, row_h - 8, COL_GOLD if sel else COL_CARD)
+                if not sel:
+                    self._box(20, ry + 4, WIN_W - 40, row_h - 8, COL_BORDER)
+                self._text(zh_n if self.lang == "zh" else en_n, 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", 560)
+                if opts is not None:
+                    val = self._fmt_val(self._get_setting_val(key, gid))
+                    self._fill(WIN_W - 280, ry + 12, 240, 48, (28, 34, 44) if sel else COL_CARD2)
+                    self._text("<  " + val + "  >", WIN_W - 160, ry + 22, 20, COL_GOLD if sel else COL_TEXT, "center", 224)
+        elif self.screen == "confirm":
+            self._fill(80, BOT_Y + 140, WIN_W - 160, 320, COL_CARD)
+            self._box(80, BOT_Y + 140, WIN_W - 160, 320, COL_GOLD)
+            self._wrap_text(self.confirm_msg, 120, BOT_Y + 184, WIN_W - 240, 24, COL_TEXT, 36)
+            for bi, (lab, yes) in enumerate([(self.T["no"], False), (self.T["yes"], True)]):
+                bx = 220 + bi * 320
+                sel = (self.confirm_yes == yes)
+                self._fill(bx, BOT_Y + 360, 240, 64, COL_GOLD if sel else COL_CARD2)
+                self._box(bx, BOT_Y + 360, 240, 64, COL_GOLD if sel else COL_BORDER)
+                self._text(lab, bx + 120, BOT_Y + 378, 24, COL_GOLD_TEXT if sel else COL_TEXT, "center")
+
+        # Bottom action bar (y = BOT_Y+692 .. BOT_Y+768)
+        bar_y = BOT_Y + PANEL_H - 76
+        self._fill(0, bar_y, WIN_W, 76, COL_CARD)
+        self._fill(0, bar_y, WIN_W, 1, COL_BORDER)
+        if self.screen == "list":
+            btns = [self.T["btn_play"], self.T["btn_gset"], self.T["btn_set"], self.T["btn_exit"]]
+        elif self.screen in ("settings", "gset"):
+            btns = [self.T["btn_toggle"], self.T["btn_back"]]
+        else:
+            btns = [self.T["yes"], self.T["no"]]
+        bw = (WIN_W - 32 - (len(btns) - 1) * 16) // len(btns)
+        for i, btxt in enumerate(btns):
+            bx = 16 + i * (bw + 16)
+            self._fill(bx, bar_y + 12, bw, 52, COL_CARD2)
+            self._box(bx, bar_y + 12, bw, 52, COL_BORDER)
+            self._text(btxt, bx + bw // 2, bar_y + 24, 20, COL_TEXT, "center")
+
+    # ---------- Input handling (Gamepad + GT911 Touch) ----------
+    def _ensure_visible(self):
+        if self.sel_idx < int(self.scroll_y):
+            self.scroll_y = float(self.sel_idx)
+        elif self.sel_idx >= int(self.scroll_y) + 8:
+            self.scroll_y = float(self.sel_idx - 7)
+
+    def _on_action(self, act):
+        self.dirty = True
+        if self.screen == "confirm":
+            if act in ("left", "right"):
+                self.confirm_yes = not self.confirm_yes
+            elif act == "ok":
+                if self.confirm_yes and self.confirm_cb:
+                    self.confirm_cb()
+                self.screen = "settings" if self.confirm_cb and self.screen == "confirm" else "list"
+                self.screen = "list" if self.gset_idx >= 0 and self.confirm_msg == self.T["reset_game_ask"] else "settings"
+            elif act == "back":
+                self.screen = "settings"
+            return
+
+        if self.screen == "list":
+            gs = self.current_games()
+            if act == "up" and gs:
+                self.sel_idx = (self.sel_idx - 1) % len(gs)
+                self._ensure_visible()
+            elif act == "down" and gs:
+                self.sel_idx = (self.sel_idx + 1) % len(gs)
+                self._ensure_visible()
+            elif act == "prev":
+                self.tab_idx = (self.tab_idx - 1) % len(self.tabs)
+                self.sel_idx = 0
+                self.scroll_y = 0.0
+            elif act == "next":
+                self.tab_idx = (self.tab_idx + 1) % len(self.tabs)
+                self.sel_idx = 0
+                self.scroll_y = 0.0
+            elif act == "ok":
+                self.launch_selected()
+            elif act == "fav" and gs:
+                self.gset_idx = 0
+                self.screen = "gset"
+            elif act == "settings":
+                self.set_idx = 0
+                self.screen = "settings"
+            elif act == "back":
+                self.exit_launcher()
+            return
+
+        items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+        cur = self.set_idx if self.screen == "settings" else self.gset_idx
+        gid = None
+        if self.screen == "gset":
+            gs = self.current_games()
+            gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+        if act == "up":
+            cur = (cur - 1) % len(items)
+        elif act == "down":
+            cur = (cur + 1) % len(items)
+        elif act in ("left", "right", "ok"):
+            self._cycle_setting(items, cur, -1 if act == "left" else 1, gid)
+        elif act == "back":
+            self.screen = "list"
+        if self.screen == "settings":
+            self.set_idx = cur
+        elif self.screen == "gset":
+            self.gset_idx = cur
+
+    def _on_touch(self, kind, x, y):
+        now = time.monotonic()
+        if kind == "down":
+            self.drag_active = True
+            self.drag_moved = 0.0
+            self.drag_start_y = y
+            self.drag_last_y = y
+            self.down_at = now
+        elif kind == "move" and self.drag_active:
+            dy = y - self.drag_last_y
+            self.drag_moved += abs(dy)
+            self.drag_last_y = y
+            if self.screen == "list" and 76 <= y < PANEL_H - 76:
+                gs = self.current_games()
+                self.scroll_y = max(0.0, min(max(0, len(gs) - 8), self.scroll_y - dy / 72.0))
+                self.dirty = True
+        elif kind == "up" and self.drag_active:
+            self.drag_active = False
+            if self.drag_moved > 18 or (now - self.down_at) > 0.45:
+                return
+            self._handle_tap(x, y, now)
+
+    def _handle_tap(self, x, y, now):
+        self.dirty = True
+        bar_y = PANEL_H - 76
+        if y >= bar_y:
+            if self.screen == "list":
+                bi = min(3, max(0, x // (WIN_W // 4)))
+                self._on_action(["ok", "fav", "settings", "back"][bi])
+            elif self.screen in ("settings", "gset"):
+                self._on_action("ok" if x < WIN_W // 2 else "back")
+            else:
+                self.confirm_yes = (x < WIN_W // 2)
+                self._on_action("ok")
+            return
+
+        if self.screen == "confirm":
+            if 360 <= y <= 424:
+                self.confirm_yes = (x >= 500)
+                self._on_action("ok")
+            return
+
+        if self.screen == "list" and y < 64:
+            tx = 20
+            for i, (_, name) in enumerate(self.tabs[:6]):
+                bw = min(152, max(96, len(name) * 20 + 32))
+                if tx <= x <= tx + bw:
+                    self.tab_idx = i
+                    self.sel_idx = 0
+                    self.scroll_y = 0.0
+                    return
+                tx += bw + 12
+            return
+
+        if 76 <= y < bar_y:
+            row = (y - 76) // 72
+            if self.screen == "list":
+                gs = self.current_games()
+                idx = int(self.scroll_y) + row
+                if 0 <= idx < len(gs):
+                    if idx == self.sel_idx and (now - self.last_tap_at) <= 0.6 and self.last_tap_idx == idx:
+                        self.launch_selected()
+                    else:
+                        self.sel_idx = idx
+                        self.last_tap_idx = idx
+                        self.last_tap_at = now
+            else:
+                items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+                cur = self.set_idx if self.screen == "settings" else self.gset_idx
+                first = max(0, cur - 7)
+                idx = first + row
+                if 0 <= idx < len(items):
+                    if self.screen == "settings":
+                        self.set_idx = idx
+                    else:
+                        self.gset_idx = idx
+                    if x >= WIN_W - 280 or idx == cur:
+                        delta = -1 if (WIN_W - 280 <= x < WIN_W - 160) else 1
+                        gid = self.current_games()[self.sel_idx]["id"] if self.screen == "gset" else None
+                        self._cycle_setting(items, idx, delta, gid)
+
+    def run(self):
+        ev = sdl2.SDL_Event()
+        btn_map = {
+            sdl2.SDL_CONTROLLER_BUTTON_DPAD_UP: "up",
+            sdl2.SDL_CONTROLLER_BUTTON_DPAD_DOWN: "down",
+            sdl2.SDL_CONTROLLER_BUTTON_DPAD_LEFT: "left",
+            sdl2.SDL_CONTROLLER_BUTTON_DPAD_RIGHT: "right",
+            sdl2.SDL_CONTROLLER_BUTTON_A: "ok",
+            sdl2.SDL_CONTROLLER_BUTTON_B: "back",
+            sdl2.SDL_CONTROLLER_BUTTON_X: "fav",
+            sdl2.SDL_CONTROLLER_BUTTON_START: "settings",
+            sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER: "prev",
+            sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: "next",
+        }
+        try:
+            while self.running:
+                self.reload_library()
+                while sdl2.SDL_PollEvent(ctypes.byref(ev)):
+                    if ev.type == sdl2.SDL_QUIT:
+                        self.exit_launcher()
+                    elif ev.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
+                        b = ev.cbutton.button
+                        self.pad_down.add(b)
+                        if (sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down
+                                and sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down):
+                            self.exit_launcher()
+                        elif b in btn_map:
+                            self._on_action(btn_map[b])
+                    elif ev.type == sdl2.SDL_CONTROLLERBUTTONUP:
+                        self.pad_down.discard(ev.cbutton.button)
+                    elif ev.type == sdl2.SDL_KEYDOWN and not ev.key.repeat:
+                        k = ev.key.keysym.sym
+                        km = {
+                            sdl2.SDLK_UP: "up", sdl2.SDLK_DOWN: "down",
+                            sdl2.SDLK_LEFT: "left", sdl2.SDLK_RIGHT: "right",
+                            sdl2.SDLK_RETURN: "ok", sdl2.SDLK_ESCAPE: "back",
+                            sdl2.SDLK_x: "fav", sdl2.SDLK_TAB: "next",
+                        }
+                        if k in km:
+                            self._on_action(km[k])
+                for tk, tx, ty in self.touch.poll():
+                    self._on_touch(tk, tx, ty)
+                if self.toast_msg and time.monotonic() >= self.toast_until:
+                    self.toast_msg = ""
+                    self.dirty = True
+                if self.dirty:
+                    self.render()
+                sdl2.SDL_Delay(16)
+        finally:
+            self.touch.close()
+            for tx, _, _ in self.text_cache.values():
+                sdl2.SDL_DestroyTexture(tx)
+            for v in self.title_tex_cache.values():
+                if v:
+                    sdl2.SDL_DestroyTexture(v[0])
+            for f in self.fonts.values():
+                ttf.TTF_CloseFont(f)
+            sdl2.SDL_DestroyRenderer(self.ren)
+            sdl2.SDL_DestroyWindow(self.win)
+            ttf.TTF_Quit()
+            sdl2.SDL_Quit()
+
+
+def selftest():
+    global RZ, LIB
+    with tempfile.TemporaryDirectory() as tmp:
+        RZ = os.path.join(tmp, "data")
+        LIB = os.path.join(RZ, "launcher", "library")
+        os.makedirs(LIB, exist_ok=True)
+        # 1. Dual-screen geometry invariants
+        assert WIN_W == 1024 and PANEL_H == 768 and WIN_H == 1536
+        assert TOP_Y == 0 and BOT_Y == 768
+        # 2. Settings roundtrip + reset keeping saves
+        assert load_settings() == DEFAULTS
+        s = load_settings()
+        s["defaultFps"] = 60
+        s["displayMode"] = "integer"
+        assert save_settings(s)
+        assert load_settings()["defaultFps"] == 60
+        save_dir = os.path.join(RZ, "games", "g1", "game", "save")
+        os.makedirs(save_dir, exist_ok=True)
+        with open(os.path.join(save_dir, "file1.rmmzsave"), "w") as f:
+            f.write("SAVE")
+        save_game_cfg("g1", {"shader": "crt"})
+        assert load_game_cfg("g1")["shader"] == "crt"
+        reset_all_settings()
+        assert load_settings() == DEFAULTS
+        assert load_game_cfg("g1") == {}
+        assert os.path.exists(os.path.join(save_dir, "file1.rmmzsave"))
+        # 3. Storage label & PNG decode negative guard
+        assert detect_storage_label("/run/sd2/rpgmaker/A") == "TF2 (/run/sd2)"
+        assert detect_storage_label("/data/roms/rpgmaker/A") == "TF1 (/data)"
+        assert decode_png_rgba(os.path.join(tmp, "missing.png")) is None
+    print("pocketmz-launcher-ds selftest ok")
+
+
+if __name__ == "__main__":
+    if SELFTEST:
+        selftest()
+    else:
+        DualLauncher().run()

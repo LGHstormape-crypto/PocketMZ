@@ -175,12 +175,44 @@ sandbox.dualHandleTouch({ type: 'touchend', x: 300, y: 300, activeCount: 0, twoF
 tNow += 50; sandbox.dualStepTimers(tNow);
 assert.strictEqual(firedMouse.filter(m => m[0] === 'press' && m[1] === 'right').length, 1, 'two-finger tap must emit 1 right press');
 assert.strictEqual(firedMouse.filter(m => m[0] === 'release' && m[1] === 'right').length, 1, 'two-finger tap must emit 1 right release');
-// Mode A -> B -> A roundtrip
-tNow += 500; sandbox.dualSetMode('B'); sandbox.dualApplyPendingMode();
-assert.strictEqual(sandbox.dualGameRegion().glY, 0, 'mode B must switch dualGameRegion to glY=0');
-assert.strictEqual(glCtx._panelRegion.glY, 0, 'mode B must move panelRegion to bottom glY=0');
-tNow += 500; sandbox.dualSetMode('A'); sandbox.dualApplyPendingMode();
-assert.strictEqual(sandbox.dualGameRegion().glY, 768, 'mode A must restore dualGameRegion to glY=768');
-assert.strictEqual(glCtx._panelRegion.glY, 768, 'mode A must restore panelRegion to top glY=768');
+// Mode A -> B -> A roundtrip + top panel backlight off/on state machine
+const topBlFile = path.join(os.tmpdir(), 'pmz-top-bl-test-' + process.pid);
+fs.writeFileSync(topBlFile, '0\n');
+const blSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536', PMZ_TOP_BL_POWER: topBlFile } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: () => {},
+  mousePress: () => {},
+  mouseRelease: () => {},
+};
+vm.runInNewContext(dualSrc, blSandbox);
+tNow += 500; blSandbox.dualSetMode('B'); blSandbox.dualApplyPendingMode();
+assert.strictEqual(blSandbox.dualGameRegion().glY, 0, 'mode B must switch dualGameRegion to glY=0');
+assert.strictEqual(fs.readFileSync(topBlFile, 'utf8').trim(), '4', 'mode B must turn off top panel backlight (4)');
+tNow += 500; blSandbox.dualSetMode('A'); blSandbox.dualApplyPendingMode();
+assert.strictEqual(blSandbox.dualGameRegion().glY, 768, 'mode A must restore dualGameRegion to glY=768');
+assert.strictEqual(fs.readFileSync(topBlFile, 'utf8').trim(), '0', 'mode A must restore top panel backlight (0)');
+fs.rmSync(topBlFile, { force: true });
+
+// 7. Dual-screen launcher (pocketmz-launcher-ds.py) selftest + PocketMZ.sh / menu routing
+const { execFileSync: runPySync } = require('child_process');
+const pyExe = fs.existsSync('C:\\Users\\storm\\AppData\\Local\\Python\\bin\\python.exe')
+  ? 'C:\\Users\\storm\\AppData\\Local\\Python\\bin\\python.exe'
+  : 'python3';
+runPySync(pyExe, [path.join(REPO, 'scripts', 'pocketmz-launcher-ds.py'), '--selftest'], { stdio: 'inherit' });
+const portShSrc = fs.readFileSync(path.join(REPO, 'scripts', 'ports', 'PocketMZ.sh'), 'utf8');
+assert(portShSrc.includes('SDL_BANANA_PANELS=stack'), 'PocketMZ.sh must enable SDL_BANANA_PANELS=stack on BananaOS');
+assert(portShSrc.includes('PMZ_DUAL_SCREEN=1'), 'PocketMZ.sh must export PMZ_DUAL_SCREEN=1');
+const menuShSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-menu.sh'), 'utf8');
+assert(menuShSrc.includes('pocketmz-launcher-ds.py'), 'pocketmz-menu.sh must route dual-screen mode to pocketmz-launcher-ds.py');
+assert(menuShSrc.includes('pocketmz-launcher.py'), 'pocketmz-menu.sh must preserve single-screen pocketmz-launcher.py');
 
 console.log('test-bananaos-compat: ok');

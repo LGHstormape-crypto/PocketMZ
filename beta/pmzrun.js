@@ -2117,7 +2117,8 @@ const DUAL_ENABLED = proc.env.PMZ_DUAL_SCREEN === '1';
 const DUAL_W = Math.max(1, parseInt(proc.env.PMZ_WIN_W || '', 10) || 1024);
 const DUAL_TOTAL_H = Math.max(2, parseInt(proc.env.PMZ_WIN_H || '', 10) || 1536);
 const DUAL_PANEL_H = Math.floor(DUAL_TOTAL_H / 2);
-const DUAL_BOT_BL_PATH = proc.env.PMZ_BOT_BL_PATH || '';
+const DUAL_TOP_BL_PATH = proc.env.PMZ_TOP_BL_POWER || '';
+const DUAL_BOT_BL_PATH = proc.env.PMZ_BOT_BL_POWER || proc.env.PMZ_BOT_BL_PATH || '';
 
 const DUAL_TOP_REG = { x: 0, y: 0, width: DUAL_W, height: DUAL_PANEL_H, glY: DUAL_PANEL_H };
 const DUAL_BOT_REG = { x: 0, y: DUAL_PANEL_H, width: DUAL_W, height: DUAL_PANEL_H, glY: 0 };
@@ -2162,6 +2163,7 @@ const dualState = {
   pendingTapWhich: null,
   cursorNx: -1,
   cursorNy: -1,
+  topBlOff: false,
   blOff: false,
   glReady: false,
   glFailed: false,
@@ -2197,6 +2199,14 @@ function dualSetBacklight(on) {
   dualState.blOff = wantOff;
   if (!DUAL_BOT_BL_PATH) return;
   try { fs.writeFileSync(DUAL_BOT_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
+}
+
+function dualSetTopBacklight(on) {
+  const wantOff = !on;
+  if (dualState.topBlOff === wantOff) return;
+  dualState.topBlOff = wantOff;
+  if (!DUAL_TOP_BL_PATH) return;
+  try { fs.writeFileSync(DUAL_TOP_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
 }
 
 function dualHookSpeed() {
@@ -2238,6 +2248,7 @@ function dualApplyPendingMode() {
     dualReleaseActiveMouse();
     const prevGame = dualState.mode === 'B' ? 'bot' : 'top';
     dualState.mode = next;
+    dualSetTopBacklight(next !== 'B');
     dualSetBacklight(next !== 'C');
     const nextGame = next === 'B' ? 'bot' : 'top';
     if (prevGame !== nextGame && mainGL && typeof mainGL.setPanelRegion === 'function') {
@@ -2789,18 +2800,33 @@ function dualPresent() {
     if (!dualEnsureGL()) return;
 
     const st = dualSaveGLState(gl);
-    if (dualState.clearBothFrames > 0) dualState.clearBothFrames--;
-
-    const reg = dualSubRegion();
-    if (reg) {
-      if (dualState.dirty) {
-        dualRedrawCanvas();
-        dualState.dirty = false;
-        const bytes = dualState.ctx.getImageData(0, 0, DUAL_W, DUAL_PANEL_H).data;
-        pmz.bindTexture(0x0DE1, dualState.tex);
-        pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
+    if (dualState.clearBothFrames > 0) {
+      if (dualState.mode === 'B') {
+        // Clear upper panel to pure black once when entering mode B (top panel backlight is off)
+        pmz.bindFramebuffer(0x8D40, 0);
+        pmz.enable(0x0C11);
+        pmz.scissor(DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height);
+        pmz.viewport(DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height);
+        const cc = pmz.getFloatv(0x0C22, 4);
+        pmz.clearColor(0, 0, 0, 1);
+        pmz.clear(0x4000);
+        pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
       }
-      dualDrawQuad(st, dualState.tex, reg.x, reg.glY, reg.width, reg.height, false);
+      dualState.clearBothFrames--;
+    }
+
+    if (dualState.mode !== 'B') {
+      const reg = dualSubRegion();
+      if (reg) {
+        if (dualState.dirty) {
+          dualRedrawCanvas();
+          dualState.dirty = false;
+          const bytes = dualState.ctx.getImageData(0, 0, DUAL_W, DUAL_PANEL_H).data;
+          pmz.bindTexture(0x0DE1, dualState.tex);
+          pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
+        }
+        dualDrawQuad(st, dualState.tex, reg.x, reg.glY, reg.width, reg.height, false);
+      }
     }
 
     if (dualState.mode === 'B') {
