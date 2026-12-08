@@ -167,19 +167,21 @@ function fireMouse(type, btn, extra) {
   if (!ev._stopProp) fire(doc, type, ev);
   if (!ev._stopProp) fire(winListeners, type, ev);
 }
-function moveMouseTo(nx, ny, now, forceFire) {
+function moveMouseTo(nx, ny, now, forceFire, silentCursor, suppressMove) {
   const b = mouseBounds();
   vmouse.initedPos = true;
   vmouse.x = Math.max(b.left, Math.min(b.right - 1, nx));
   vmouse.y = Math.max(b.top, Math.min(b.bottom - 1, ny));
-  vmouse.visibleUntil = now + 3000;
+  if (!silentCursor) vmouse.visibleUntil = now + 3000;
   const ix = Math.round(vmouse.x), iy = Math.round(vmouse.y);
-  if (forceFire || ix !== vmouse.lastIntX || iy !== vmouse.lastIntY) {
+  if (suppressMove) {
+    vmouse.lastIntX = ix; vmouse.lastIntY = iy;
+  } else if (forceFire || ix !== vmouse.lastIntX || iy !== vmouse.lastIntY) {
     vmouse.lastIntX = ix; vmouse.lastIntY = iy;
     fireMouse('mousemove', 0);
   }
 }
-function mousePress(src, which) {
+function mousePress(src, which, silentCursor) {
   if (isMenuOpen()) return;
   if (which === 'left' && typeof ov !== 'undefined' && ov && ov.hitTargets && ov.hitTargets.length) {
     ensureMousePos();
@@ -199,17 +201,17 @@ function mousePress(src, which) {
   if (!first) return;
   ensureMousePos();
   const now = nowMs();
-  vmouse.visibleUntil = now + 3000;
+  if (!silentCursor) vmouse.visibleUntil = now + 3000;
   vmouse[which] = true;
   fireMouse('mousemove', 0);
   fireMouse('mousedown', which === 'left' ? 0 : 2);
 }
-function mouseRelease(src, which) {
+function mouseRelease(src, which, silentCursor) {
   const s = vmouse.btnSources[which]; if (!s || !s.delete(src)) return;
   if (s.size > 0) return;
   if (!vmouse[which]) return;
   vmouse[which] = false;
-  vmouse.visibleUntil = nowMs() + 3000;
+  if (!silentCursor) vmouse.visibleUntil = nowMs() + 3000;
   fireMouse('mouseup', which === 'left' ? 0 : 2);
 }
 function releaseAllMouse() {
@@ -261,7 +263,9 @@ function stepVirtualMouse(now) {
   moveMouseTo(vmouse.x + (nx / mag) * speed * dt, vmouse.y + (ny / mag) * speed * dt, now, false);
 }
 function getCursor() {
-  if (isMenuOpen() || (!vmouseMode && nowMs() > vmouse.visibleUntil)) return null;
+  if (isMenuOpen()) return null;
+  if (typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive()) return null;
+  if (!vmouseMode && nowMs() > vmouse.visibleUntil) return null;
   ensureMousePos();
   return { x: Math.round(vmouse.x), y: Math.round(vmouse.y), down: vmouse.left || vmouse.right };
 }

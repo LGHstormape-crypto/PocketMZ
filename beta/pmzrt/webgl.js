@@ -152,14 +152,12 @@ function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, region) {
     }
   }
   const s = Math.min(rw / cw, rh / ch);
-  const w = reg ? Math.round(cw * s) : cw * s;
-  const h = reg ? Math.round(ch * s) : ch * s;
-  const lx = reg ? Math.round((rw - w) / 2) : (rw - w) / 2;
-  const ly = reg ? Math.round((rh - h) / 2) : (rh - h) / 2;
+  const w = cw * s, h = ch * s;
+  const lx = (rw - w) / 2, ly = (rh - h) / 2;
   return {
     mode: m, effectiveMode: 'fit', k: 0,
     left: rx + lx, top: ry + ly, width: w, height: h,
-    sx: reg ? (w / cw) : s, sy: reg ? (h / ch) : s, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
+    sx: s, sy: s, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
     sampling: 'linear',
   };
 }

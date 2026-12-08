@@ -1575,6 +1575,7 @@ function overlayFrame(gameDrew, now) {
     }
   };
   if (!gameDrew) {
+    if (!forceRedraw && typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive() && !ov.domChanged) return false;
     // Redraw + swap while idle/paused when interactive DOM overlay changed (menu/toast/cursor), forced by async resmooth, or cursor moved while idle >120ms.
     // Pure FPS counter refreshes are deferred to the next gameDrew frame (avoiding full-scene protoRender + overlay redraw).
     if (!forceRedraw && st !== 'draw' && st !== 'hide') return false;
@@ -1784,19 +1785,21 @@ function fireMouse(type, btn, extra) {
   if (!ev._stopProp) fire(doc, type, ev);
   if (!ev._stopProp) fire(winListeners, type, ev);
 }
-function moveMouseTo(nx, ny, now, forceFire) {
+function moveMouseTo(nx, ny, now, forceFire, silentCursor, suppressMove) {
   const b = mouseBounds();
   vmouse.initedPos = true;
   vmouse.x = Math.max(b.left, Math.min(b.right - 1, nx));
   vmouse.y = Math.max(b.top, Math.min(b.bottom - 1, ny));
-  vmouse.visibleUntil = now + 3000;
+  if (!silentCursor) vmouse.visibleUntil = now + 3000;
   const ix = Math.round(vmouse.x), iy = Math.round(vmouse.y);
-  if (forceFire || ix !== vmouse.lastIntX || iy !== vmouse.lastIntY) {
+  if (suppressMove) {
+    vmouse.lastIntX = ix; vmouse.lastIntY = iy;
+  } else if (forceFire || ix !== vmouse.lastIntX || iy !== vmouse.lastIntY) {
     vmouse.lastIntX = ix; vmouse.lastIntY = iy;
     fireMouse('mousemove', 0);
   }
 }
-function mousePress(src, which) {
+function mousePress(src, which, silentCursor) {
   if (isMenuOpen()) return;
   if (which === 'left' && typeof ov !== 'undefined' && ov && ov.hitTargets && ov.hitTargets.length) {
     ensureMousePos();
@@ -1816,17 +1819,17 @@ function mousePress(src, which) {
   if (!first) return;
   ensureMousePos();
   const now = nowMs();
-  vmouse.visibleUntil = now + 3000;
+  if (!silentCursor) vmouse.visibleUntil = now + 3000;
   vmouse[which] = true;
   fireMouse('mousemove', 0);
   fireMouse('mousedown', which === 'left' ? 0 : 2);
 }
-function mouseRelease(src, which) {
+function mouseRelease(src, which, silentCursor) {
   const s = vmouse.btnSources[which]; if (!s || !s.delete(src)) return;
   if (s.size > 0) return;
   if (!vmouse[which]) return;
   vmouse[which] = false;
-  vmouse.visibleUntil = nowMs() + 3000;
+  if (!silentCursor) vmouse.visibleUntil = nowMs() + 3000;
   fireMouse('mouseup', which === 'left' ? 0 : 2);
 }
 function releaseAllMouse() {
@@ -1878,7 +1881,9 @@ function stepVirtualMouse(now) {
   moveMouseTo(vmouse.x + (nx / mag) * speed * dt, vmouse.y + (ny / mag) * speed * dt, now, false);
 }
 function getCursor() {
-  if (isMenuOpen() || (!vmouseMode && nowMs() > vmouse.visibleUntil)) return null;
+  if (isMenuOpen()) return null;
+  if (typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive()) return null;
+  if (!vmouseMode && nowMs() > vmouse.visibleUntil) return null;
   ensureMousePos();
   return { x: Math.round(vmouse.x), y: Math.round(vmouse.y), down: vmouse.left || vmouse.right };
 }
@@ -2243,6 +2248,10 @@ const dualState = {
 
 function isGameOnBottom() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
+}
+
+function isDualDirectTouchActive() {
+  return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1') && !(typeof isMenuOpen === 'function' && isMenuOpen()));
 }
 
 function isMenuScene(sc) {
@@ -2684,6 +2693,9 @@ function dualApplyPendingMode() {
     }
     dualSetTopBacklight(next !== 'B');
     dualSetBacklight(next !== 'C');
+    if ((next === 'B' || next === 'D1') && typeof vmouse !== 'undefined' && vmouse) {
+      vmouse.visibleUntil = 0;
+    }
     const nextBottom = isGameOnBottom();
     if (prevBottom !== nextBottom && mainGL && typeof mainGL.setPanelRegion === 'function') {
       mainGL.setPanelRegion(dualGameRegion());
@@ -2777,19 +2789,20 @@ function dualMapDirectToGame(tx, ty) {
 }
 
 function dualReleaseActiveMouse() {
+  const silent = isDualDirectTouchActive();
   if (dualState.pendingTapWhich) {
     const w = dualState.pendingTapWhich;
     dualState.pendingTapWhich = null;
     dualState.pendingTapReleaseAt = 0;
-    mouseRelease('dualtouch:tap:' + w, w);
+    mouseRelease('dualtouch:tap:' + w, w, silent);
   }
   if (dualState.dragActive) {
     dualState.dragActive = false;
-    mouseRelease('dualtouch:drag', 'left');
+    mouseRelease('dualtouch:drag', 'left', silent);
   }
   if (dualState.touchDown) {
     dualState.touchDown = false;
-    mouseRelease('dualtouch:left', 'left');
+    mouseRelease('dualtouch:left', 'left', true);
   }
 }
 
@@ -3017,9 +3030,9 @@ function dualHandleTouch(e) {
     dualState.anchorY = ty;
     dualState.deadzoneBroken = false;
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, true);
+    moveMouseTo(pt.gx, pt.gy, now, false, true, true);
     dualState.touchDown = true;
-    mousePress('dualtouch:left', 'left');
+    mousePress('dualtouch:left', 'left', true);
     return;
   }
 
@@ -3064,7 +3077,7 @@ function dualHandleTouch(e) {
       dualState.deadzoneBroken = true;
     }
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, false);
+    moveMouseTo(pt.gx, pt.gy, now, false, true);
     return;
   }
 
@@ -3099,13 +3112,14 @@ function dualHandleTouch(e) {
       dualState.twoFingerSeen = false;
       dualState.twoFingerDownAt = 0;
       if (dt2 <= 350) {
+        const silent = isDualDirectTouchActive();
         ensureMousePos();
         if (dualState.pendingTapWhich) {
-          mouseRelease('dualtouch:tap:' + dualState.pendingTapWhich, dualState.pendingTapWhich);
+          mouseRelease('dualtouch:tap:' + dualState.pendingTapWhich, dualState.pendingTapWhich, silent);
         }
         dualState.pendingTapWhich = 'right';
         dualState.pendingTapReleaseAt = now + 35;
-        mousePress('dualtouch:tap:right', 'right');
+        mousePress('dualtouch:tap:right', 'right', silent);
       }
       return;
     }
@@ -3135,9 +3149,9 @@ function dualHandleTouch(e) {
       dualState.touchDown = false;
       if (!dualState.deadzoneBroken) {
         const pt = dualMapDirectToGame(dualState.anchorX, dualState.anchorY);
-        moveMouseTo(pt.gx, pt.gy, now, false);
+        moveMouseTo(pt.gx, pt.gy, now, false, true);
       }
-      mouseRelease('dualtouch:left', 'left');
+      mouseRelease('dualtouch:left', 'left', true);
     }
   }
 }
@@ -3587,17 +3601,17 @@ function dualPresent() {
       } catch (e) {}
     }
 
-    if (dualState.mode === 'B') {
-      pmz.bindFramebuffer(0x8D40, 0);
-      pmz.enable(0x0C11);
-      pmz.scissor(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
-      pmz.viewport(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
-      const cc = pmz.getFloatv(0x0C22, 4);
-      pmz.clearColor(0, 0, 0, 1);
-      pmz.clear(0x4000);
-      pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
-    }
     if (dualState.clearBothFrames > 0) {
+      if (dualState.mode === 'B') {
+        pmz.bindFramebuffer(0x8D40, 0);
+        pmz.enable(0x0C11);
+        pmz.scissor(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+        pmz.viewport(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+        const cc = pmz.getFloatv(0x0C22, 4);
+        pmz.clearColor(0, 0, 0, 1);
+        pmz.clear(0x4000);
+        pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
+      }
       dualState.clearBothFrames--;
     }
 

@@ -112,6 +112,10 @@ function isGameOnBottom() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
 }
 
+function isDualDirectTouchActive() {
+  return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1') && !(typeof isMenuOpen === 'function' && isMenuOpen()));
+}
+
 function isMenuScene(sc) {
   if (!sc) return false;
   try {
@@ -551,6 +555,9 @@ function dualApplyPendingMode() {
     }
     dualSetTopBacklight(next !== 'B');
     dualSetBacklight(next !== 'C');
+    if ((next === 'B' || next === 'D1') && typeof vmouse !== 'undefined' && vmouse) {
+      vmouse.visibleUntil = 0;
+    }
     const nextBottom = isGameOnBottom();
     if (prevBottom !== nextBottom && mainGL && typeof mainGL.setPanelRegion === 'function') {
       mainGL.setPanelRegion(dualGameRegion());
@@ -644,19 +651,20 @@ function dualMapDirectToGame(tx, ty) {
 }
 
 function dualReleaseActiveMouse() {
+  const silent = isDualDirectTouchActive();
   if (dualState.pendingTapWhich) {
     const w = dualState.pendingTapWhich;
     dualState.pendingTapWhich = null;
     dualState.pendingTapReleaseAt = 0;
-    mouseRelease('dualtouch:tap:' + w, w);
+    mouseRelease('dualtouch:tap:' + w, w, silent);
   }
   if (dualState.dragActive) {
     dualState.dragActive = false;
-    mouseRelease('dualtouch:drag', 'left');
+    mouseRelease('dualtouch:drag', 'left', silent);
   }
   if (dualState.touchDown) {
     dualState.touchDown = false;
-    mouseRelease('dualtouch:left', 'left');
+    mouseRelease('dualtouch:left', 'left', true);
   }
 }
 
@@ -884,9 +892,9 @@ function dualHandleTouch(e) {
     dualState.anchorY = ty;
     dualState.deadzoneBroken = false;
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, true);
+    moveMouseTo(pt.gx, pt.gy, now, false, true, true);
     dualState.touchDown = true;
-    mousePress('dualtouch:left', 'left');
+    mousePress('dualtouch:left', 'left', true);
     return;
   }
 
@@ -931,7 +939,7 @@ function dualHandleTouch(e) {
       dualState.deadzoneBroken = true;
     }
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, false);
+    moveMouseTo(pt.gx, pt.gy, now, false, true);
     return;
   }
 
@@ -966,13 +974,14 @@ function dualHandleTouch(e) {
       dualState.twoFingerSeen = false;
       dualState.twoFingerDownAt = 0;
       if (dt2 <= 350) {
+        const silent = isDualDirectTouchActive();
         ensureMousePos();
         if (dualState.pendingTapWhich) {
-          mouseRelease('dualtouch:tap:' + dualState.pendingTapWhich, dualState.pendingTapWhich);
+          mouseRelease('dualtouch:tap:' + dualState.pendingTapWhich, dualState.pendingTapWhich, silent);
         }
         dualState.pendingTapWhich = 'right';
         dualState.pendingTapReleaseAt = now + 35;
-        mousePress('dualtouch:tap:right', 'right');
+        mousePress('dualtouch:tap:right', 'right', silent);
       }
       return;
     }
@@ -1002,9 +1011,9 @@ function dualHandleTouch(e) {
       dualState.touchDown = false;
       if (!dualState.deadzoneBroken) {
         const pt = dualMapDirectToGame(dualState.anchorX, dualState.anchorY);
-        moveMouseTo(pt.gx, pt.gy, now, false);
+        moveMouseTo(pt.gx, pt.gy, now, false, true);
       }
-      mouseRelease('dualtouch:left', 'left');
+      mouseRelease('dualtouch:left', 'left', true);
     }
   }
 }
@@ -1454,17 +1463,17 @@ function dualPresent() {
       } catch (e) {}
     }
 
-    if (dualState.mode === 'B') {
-      pmz.bindFramebuffer(0x8D40, 0);
-      pmz.enable(0x0C11);
-      pmz.scissor(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
-      pmz.viewport(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
-      const cc = pmz.getFloatv(0x0C22, 4);
-      pmz.clearColor(0, 0, 0, 1);
-      pmz.clear(0x4000);
-      pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
-    }
     if (dualState.clearBothFrames > 0) {
+      if (dualState.mode === 'B') {
+        pmz.bindFramebuffer(0x8D40, 0);
+        pmz.enable(0x0C11);
+        pmz.scissor(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+        pmz.viewport(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+        const cc = pmz.getFloatv(0x0C22, 4);
+        pmz.clearColor(0, 0, 0, 1);
+        pmz.clear(0x4000);
+        pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
+      }
       dualState.clearBothFrames--;
     }
 

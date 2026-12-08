@@ -376,6 +376,7 @@ function overlayFrame(gameDrew, now) {
     }
   };
   if (!gameDrew) {
+    if (!forceRedraw && typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive() && !ov.domChanged) return false;
     // Redraw + swap while idle/paused when interactive DOM overlay changed (menu/toast/cursor), forced by async resmooth, or cursor moved while idle >120ms.
     // Pure FPS counter refreshes are deferred to the next gameDrew frame (avoiding full-scene protoRender + overlay redraw).
     if (!forceRedraw && st !== 'draw' && st !== 'hide') return false;

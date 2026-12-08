@@ -649,10 +649,97 @@ const wSandbox = { module: { exports: {} }, exports: {}, console, Math, Number, 
 vm.runInNewContext(webglSrc, wSandbox);
 const computeDisplayRect = wSandbox.module.exports.computeDisplayRect || wSandbox.computeDisplayRect;
 assert.strictEqual(typeof computeDisplayRect, 'function');
-for (const dm of ['fit', 'integer', 'cover']) {
+for (const dm of ['integer', 'cover']) {
   const r = computeDisplayRect(1024, 1536, 816, 624, 816, 624, dm, { x: 0, y: 0, width: 1024, height: 768, glY: 768 });
   assert(Number.isInteger(r.left) && Number.isInteger(r.top) && Number.isInteger(r.width) && Number.isInteger(r.height), dm + ' rect must be integer aligned');
   assert(Number.isInteger(r.glOx) && Number.isInteger(r.glOy), dm + ' glOx/glOy must be integer aligned');
 }
+
+// 13. Mode B jitter root-cause regressions:
+// (a) Mode B with clearBothFrames === 0 performs 0 pmz.clear calls on DUAL_TOP_REG
+let bClears = 0;
+const bSandbox = Object.assign({}, jSandbox, {
+  pmz: Object.assign({}, fSandbox.pmz, {
+    clear: () => { bClears++; },
+  }),
+});
+vm.runInNewContext(dualSrc, bSandbox);
+tNow += 500;
+bSandbox.dualSetMode('B');
+bSandbox.dualApplyPendingMode();
+for (let i = 0; i < 4; i++) bSandbox.dualPresent(); // drain clearBothFrames (4 -> 0)
+bClears = 0;
+bSandbox.dualPresent();
+assert.strictEqual(bClears, 0, 'Mode B with clearBothFrames === 0 must perform 0 pmz.clear calls');
+
+// (b) computeDisplayRect on 816x624 -> 1024x768 (fit) maintains uniform sx === sy
+const rFit816 = computeDisplayRect(1024, 1536, 816, 624, 816, 624, 'fit', { x: 0, y: 0, width: 1024, height: 768, glY: 768 });
+assert.strictEqual(rFit816.sx, rFit816.sy, 'fit mode must keep uniform sx === sy');
+
+// (c) Mode B/D1 direct touch suppresses virtual cursor (visibleUntil=0, getCursor=null) & 1:1:1 mouse events
+// (d) Mode A touchpad still updates visibleUntil & shows getCursor()
+const mouseCoreSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '40-input-mouse.js'), 'utf8').split('\n(async () => {')[0];
+const firedEvents = [];
+const cSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  noop: () => {},
+  USER_GPTK: '',
+  GPTK_FILE: '',
+  MV: true,
+  GAME: '/tmp/game',
+  path,
+  PLAY: true,
+  NOQUIT: false,
+  ids: {},
+  glInfo: { drawableWidth: 1024, drawableHeight: 1536 },
+  mainCanvas: { width: 816, height: 624 },
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => {}, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  winListeners: {},
+  fire: (target, type, ev) => {
+    if (target === cSandbox.mainCanvas) firedEvents.push(type);
+  },
+  canvasScreenRect: () => {
+    const reg = cSandbox.dualGameRegion();
+    return reg ? { left: reg.x, top: reg.y, right: reg.x + reg.width, bottom: reg.y + reg.height, width: reg.width, height: reg.height }
+               : { left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 };
+  },
+  pmz: fSandbox.pmz,
+  mainGL: glCtx,
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: { _scene: new Scene_Map(), _nextScene: null, _stack: [], push: () => {}, goto: () => {} },
+};
+vm.runInNewContext(mouseCoreSrc + '\n' + dualSrc + '\n;this.__vmouse = vmouse;', cSandbox);
+tNow += 500;
+cSandbox.dualSetMode('B');
+cSandbox.dualApplyPendingMode();
+assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'switching to Mode B must clear visibleUntil');
+firedEvents.length = 0;
+cSandbox.handleInput({ type: 'touchstart', x: 400, y: 300, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+cSandbox.handleInput({ type: 'touchend', x: 401, y: 301, activeCount: 0, twoFinger: 0 });
+assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'Mode B direct tap must NOT wake vmouse.visibleUntil');
+assert.strictEqual(cSandbox.getCursor(), null, 'Mode B direct tap must keep getCursor() === null');
+assert.deepStrictEqual(firedEvents, ['mousemove', 'mousedown', 'mouseup'], 'Mode B tap must emit 1:1:1 mousemove/mousedown/mouseup');
+// Repeat tap at exact same pixel must also emit 1:1:1
+firedEvents.length = 0;
+tNow += 100;
+cSandbox.handleInput({ type: 'touchstart', x: 400, y: 300, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+cSandbox.handleInput({ type: 'touchend', x: 400, y: 300, activeCount: 0, twoFinger: 0 });
+assert.deepStrictEqual(firedEvents, ['mousemove', 'mousedown', 'mouseup'], 'Mode B repeat tap must emit 1:1:1 mousemove/mousedown/mouseup');
+// (d) Mode A touchpad slide still updates visibleUntil and shows cursor
+tNow += 500;
+cSandbox.dualSetMode('A');
+cSandbox.dualApplyPendingMode();
+cSandbox.handleInput({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
+tNow += 50;
+cSandbox.handleInput({ type: 'touchmove', x: 260, y: 230, activeCount: 1, twoFinger: 0 });
+tNow += 50;
+cSandbox.handleInput({ type: 'touchend', x: 260, y: 230, activeCount: 0, twoFinger: 0 });
+assert(cSandbox.__vmouse.visibleUntil > tNow, 'Mode A touchpad slide must update vmouse.visibleUntil');
+assert(cSandbox.getCursor() !== null, 'Mode A touchpad slide must show getCursor()');
 
 console.log('test-bananaos-compat: ok');
