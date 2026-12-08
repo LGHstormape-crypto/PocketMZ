@@ -279,14 +279,24 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const prevClearColor = Array.isArray(gl._clearColor) ? gl._clearColor.slice(0, 4) : [0, 0, 0, 1];
 
       pmz.bindFramebuffer(0x8D40, 0);
-      if (prevScissor) pmz.disable(0x0C11);
+      const reg = gl._panelRegion;
+      if (reg) {
+        pmz.enable(0x0C11);
+        pmz.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+      } else if (prevScissor) {
+        pmz.disable(0x0C11);
+      }
       if (prevBlend) pmz.disable(0x0BE2);
       if (prevDepth) pmz.disable(0x0B71);
       if (prevStencil) pmz.disable(0x0B90);
       if (prevCull) pmz.disable(0x0B44);
       if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 
-      pmz.viewport(0, 0, dw, dh);
+      if (reg) {
+        pmz.viewport(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+      } else {
+        pmz.viewport(0, 0, dw, dh);
+      }
       pmz.clearColor(0, 0, 0, 1);
       pmz.clear(0x4000);
       pmz.clearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);

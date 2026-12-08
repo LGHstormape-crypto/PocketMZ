@@ -380,6 +380,9 @@ function handleInput(e) {
         return;
       }
       return; }
+    case 'touchstart': case 'touchmove': case 'touchend': {
+      if (typeof dualHandleTouch === 'function') dualHandleTouch(e);
+      return; }
     case 'mousemove': {
       if (!isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
       return; }

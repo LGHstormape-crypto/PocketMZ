@@ -77,4 +77,27 @@ const audioCSrc = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt_audio.
 assert(audioCSrc.includes('au_hotplug_worker'), 'pmzrt_audio.c must implement au_hotplug_worker');
 assert(audioCSrc.includes('PMZ_ALSA_HOTPLUG'), 'pmzrt_audio.c must gate hotplug by PMZ_ALSA_HOTPLUG');
 
+// 6. Dual-screen (1024x1536) viewport isolation, GT911 evdev touch, and 3-mode sub-panel
+assert(betaRunSrc.includes('SDL_BANANA_PANELS=stack'), 'beta/run-pmzrun.sh must enable SDL_BANANA_PANELS=stack');
+assert(betaRunSrc.includes('PMZ_DUAL_SCREEN=1'), 'beta/run-pmzrun.sh must set PMZ_DUAL_SCREEN=1 on BananaOS');
+assert(betaRunSrc.includes('PMZ_BOT_BL_PATH'), 'beta/run-pmzrun.sh must pass PMZ_BOT_BL_PATH');
+
+const pmzrtCSrc = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt.c'), 'utf8');
+assert(pmzrtCSrc.includes('pmz_touch_poll'), 'pmzrt.c must implement pmz_touch_poll');
+assert(pmzrtCSrc.includes('ABS_MT_POSITION_X'), 'pmzrt.c must read MT touch coordinates');
+assert(pmzrtCSrc.includes('twoFinger'), 'pmzrt.c must report twoFinger flag');
+
+const pmzrunJs = fs.readFileSync(path.join(REPO, 'beta', 'pmzrun.js'), 'utf8');
+assert(pmzrunJs.includes('dualHandleTouch'), 'pmzrun.js must include dualHandleTouch');
+assert(pmzrunJs.includes('dualPresent'), 'pmzrun.js must include dualPresent');
+assert(pmzrunJs.includes('dualSetMode'), 'pmzrun.js must include dualSetMode');
+
+const webgl = require(path.join(REPO, 'beta', 'pmzrt', 'webgl.js'));
+const topR = webgl.computeDisplayRect(1024, 1536, 816, 624, 816, 624, 'fit', { x: 0, y: 0, width: 1024, height: 768, glY: 768 });
+assert(topR.top >= 0 && topR.top + topR.height <= 768, 'top panel DOM rect must stay within top 768px');
+assert(topR.glOy >= 768 && topR.glOy + topR.height <= 1536, 'top panel GL rect must stay within upper 768..1536');
+const botR = webgl.computeDisplayRect(1024, 1536, 816, 624, 816, 624, 'fit', { x: 0, y: 768, width: 1024, height: 768, glY: 0 });
+assert(botR.top >= 768 && botR.top + botR.height <= 1536, 'bottom panel DOM rect must stay within bottom 768..1536');
+assert(botR.glOy >= 0 && botR.glOy + botR.height <= 768, 'bottom panel GL rect must stay within lower 0..768');
+
 console.log('test-bananaos-compat: ok');

@@ -136,8 +136,14 @@ def('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.
 def('location', { href: 'file://' + GAME + '/index.html', protocol: 'file:', host: '', hostname: '', pathname: GAME + '/index.html', search: '', hash: '', origin: 'file://', reload: noop });
 def('addEventListener', (t, f) => addL(winListeners, t, f)); def('removeEventListener', (t, f) => remL(winListeners, t, f));
 def('dispatchEvent', ev => { fire(winListeners, ev.type, ev); });
-const getDW = () => (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth > 0) ? glInfo.drawableWidth : 640;
-const getDH = () => (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight > 0) ? glInfo.drawableHeight : 480;
+const getDW = () => {
+  if (typeof dualPanelSize === 'function') { const s = dualPanelSize(); if (s) return s.w; }
+  return (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth > 0) ? glInfo.drawableWidth : 640;
+};
+const getDH = () => {
+  if (typeof dualPanelSize === 'function') { const s = dualPanelSize(); if (s) return s.h; }
+  return (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight > 0) ? glInfo.drawableHeight : 480;
+};
 function defDyn(k, getter) { Object.defineProperty(globalThis, k, { get: getter, configurable: true, enumerable: true }); }
 defDyn('innerWidth', getDW); defDyn('innerHeight', getDH); defDyn('outerWidth', getDW); defDyn('outerHeight', getDH); def('devicePixelRatio', 1);
 def('screen', {
@@ -344,9 +350,11 @@ function overlayFrame(gameDrew, now) {
     const gw = Graphics.width, gh = Graphics.height;
     if (typeof mainCanvas !== 'undefined' && mainCanvas && typeof canvasScreenRect === 'function') {
       const rect = canvasScreenRect(mainCanvas);
-      const dw = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640;
-      const dh = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480;
-      const ws = Math.min(dw / ov.W, dh / ov.H), wx = (dw - ov.W * ws) / 2, wy = (dh - ov.H * ws) / 2;
+      const reg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+      const dw = reg ? reg.width : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640);
+      const dh = reg ? reg.height : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480);
+      const rx = reg ? reg.x : 0, ry = reg ? reg.y : 0;
+      const ws = Math.min(dw / ov.W, dh / ov.H), wx = rx + (dw - ov.W * ws) / 2, wy = ry + (dh - ov.H * ws) / 2;
       if (typeof ov.setTransform === 'function') ov.setTransform(wx, wy, ws);
       ovSprite.scale.set(ws * gw / Math.max(1, rect.width), ws * gh / Math.max(1, rect.height));
       ovSprite.position.set((wx - rect.left) * gw / Math.max(1, rect.width), (wy - rect.top) * gh / Math.max(1, rect.height));

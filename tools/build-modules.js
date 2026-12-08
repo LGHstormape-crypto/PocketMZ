@@ -88,6 +88,7 @@ const TARGETS = [
       'beta/src/20-dom-media.js',
       'beta/src/30-scripts-globals.js',
       'beta/src/40-input-mouse.js',
+      'beta/src/45-dualscreen.js',
       'beta/src/50-lifecycle-tests.js',
     ],
   },

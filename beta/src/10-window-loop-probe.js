@@ -12,7 +12,9 @@ const shotInfos = {};
 const timings = {};
 function initWindow() {
   const t0 = nowMs();
-  glInfo = pmz.init({ width: 640, height: 480, fullscreen: true, vsync: true, title: 'pmzrun' });
+  const winW = Math.max(1, parseInt(proc.env.PMZ_WIN_W || '', 10) || 640);
+  const winH = Math.max(1, parseInt(proc.env.PMZ_WIN_H || '', 10) || 480);
+  glInfo = pmz.init({ width: winW, height: winH, fullscreen: true, vsync: true, title: 'pmzrun' });
   timings.windowInitMs = nowMs() - t0;
   log('window', JSON.stringify(glInfo), 'init ' + timings.windowInitMs.toFixed(0) + ' ms');
   pmz.glClearColor(0, 0, 0, 1); pmz.glClear(pmz.COLOR_BUFFER_BIT); pmz.swap();
@@ -29,6 +31,7 @@ function createMainGL(canvas, attrs, probe) {
     gpuWorkarounds: proc.env.PMZ_GPU_WORKAROUNDS || '',
     glMemWeight: proc.env.PMZ_GL_MEM_WEIGHT !== undefined && proc.env.PMZ_GL_MEM_WEIGHT !== '' ? parseFloat(proc.env.PMZ_GL_MEM_WEIGHT) : 0.5,
     displayMode: typeof currentDisplayMode === 'function' ? currentDisplayMode() : 'fit',
+    panelRegion: typeof dualGameRegion === 'function' ? dualGameRegion() : null,
     getLogicSize: () => (typeof Graphics !== 'undefined' && Graphics.width > 0 && Graphics.height > 0 ? { width: Graphics.width, height: Graphics.height } : null),
     onWarn: warnOnce, probe: !!probe,
   });
@@ -108,10 +111,12 @@ function frameLoop() {
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
       try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+      const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const tJs = nowMs();
       tEnd = tJs;
-      if (drew || ovSwapped) {
+      if (drew || ovSwapped || dualDirty) {
         if (pp && pp.active) pp.present();
+        if (typeof dualPresent === 'function') dualPresent();
         if (shotPending) takeShot();
         pmz.swap();
         tEnd = nowMs();

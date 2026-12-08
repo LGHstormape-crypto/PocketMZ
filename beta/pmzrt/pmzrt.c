@@ -15,6 +15,11 @@
 #include <string.h>
 #include <math.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <ctype.h>
+#include <linux/input.h>
 
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
@@ -23,6 +28,85 @@
 static SDL_Window *g_win;
 static SDL_GLContext g_ctx;
 static int g_inited, g_es3, g_has_bgra, g_fbo_invalidate = 1;
+
+// Independent non-blocking evdev MT Type-B touchscreen reader (for BananaOS bottom panel GT911)
+#define PMZ_TS_SLOTS 8
+static int g_ts_fd = -1, g_ts_cur_slot = 0;
+static int g_ts_min_x = 0, g_ts_max_x = 1023, g_ts_min_y = 0, g_ts_max_y = 767;
+static int g_ts_out_w = 1024, g_ts_out_h = 768;
+static char g_ts_name[128] = "";
+static struct { int active; int id; int x; int y; } g_ts_slots[PMZ_TS_SLOTS];
+static int g_ts_prev_cnt = 0, g_ts_prev_slot = -1, g_ts_prev_x = 0, g_ts_prev_y = 0, g_ts_prev_two = 0;
+
+static int str_contains_ci(const char *hay, const char *needle) {
+  if (!hay || !needle || !needle[0]) return 0;
+  size_t nlen = strlen(needle);
+  for (const char *p = hay; *p; p++) {
+    size_t i = 0;
+    while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+    if (i == nlen) return 1;
+  }
+  return 0;
+}
+
+static int ts_bit_set(const uint8_t *bits, int bit) {
+  return (bits[bit >> 3] >> (bit & 7)) & 1;
+}
+
+static int ts_norm(int v, int mn, int mx, int out_sz) {
+  int span = mx - mn + 1;
+  if (span <= 1) return 0;
+  int r = (int)(((int64_t)(v - mn) * out_sz) / span);
+  if (r < 0) r = 0;
+  if (r >= out_sz) r = out_sz - 1;
+  return r;
+}
+
+static void pmz_touch_reset_state(void) {
+  g_ts_cur_slot = 0;
+  memset(g_ts_slots, 0, sizeof g_ts_slots);
+  g_ts_prev_cnt = 0; g_ts_prev_slot = -1;
+  g_ts_prev_x = 0; g_ts_prev_y = 0; g_ts_prev_two = 0;
+}
+
+static void pmz_touch_close(void) {
+  if (g_ts_fd >= 0) { close(g_ts_fd); g_ts_fd = -1; }
+  g_ts_name[0] = '\0';
+  pmz_touch_reset_state();
+}
+
+static void pmz_touch_open(void) {
+  pmz_touch_close();
+  const char *dual = getenv("PMZ_DUAL_SCREEN");
+  const char *ev = getenv("PMZ_EVDEV_TOUCH");
+  if (!((dual && dual[0] == '1') || (ev && ev[0] == '1'))) return;
+  const char *ww = getenv("PMZ_WIN_W");
+  if (ww && atoi(ww) > 0) g_ts_out_w = atoi(ww);
+  const char *wh = getenv("PMZ_WIN_H");
+  if (wh && atoi(wh) > 0) g_ts_out_h = atoi(wh) / 2;
+  for (int i = 0; i < 32; i++) {
+    char path[64];
+    snprintf(path, sizeof path, "/dev/input/event%d", i);
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) continue;
+    char nm[128] = "";
+    if (ioctl(fd, EVIOCGNAME(sizeof nm), nm) < 0) { close(fd); continue; }
+    if (!str_contains_ci(nm, "touchscreen") && !str_contains_ci(nm, "goodix")) { close(fd); continue; }
+    uint8_t abs_bits[(ABS_MAX / 8) + 1] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs_bits), abs_bits) < 0) { close(fd); continue; }
+    if (!ts_bit_set(abs_bits, ABS_MT_POSITION_X) || !ts_bit_set(abs_bits, ABS_MT_POSITION_Y)) { close(fd); continue; }
+    struct input_absinfo ax = {0}, ay = {0};
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &ax) == 0 && ax.maximum > ax.minimum) {
+      g_ts_min_x = ax.minimum; g_ts_max_x = ax.maximum;
+    }
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ay) == 0 && ay.maximum > ay.minimum) {
+      g_ts_min_y = ay.minimum; g_ts_max_y = ay.maximum;
+    }
+    g_ts_fd = fd;
+    snprintf(g_ts_name, sizeof g_ts_name, "%s", nm);
+    break;
+  }
+}
 
 static int has_gl_ext(const char *exts, const char *name) {
   if (!exts || !name) return 0;
@@ -88,7 +172,10 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8); SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
   SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0); SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-  Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | (fs ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+  const char *panels_env = getenv("SDL_BANANA_PANELS");
+  const char *dual_env = getenv("PMZ_DUAL_SCREEN");
+  int is_dual_stack = (panels_env && panels_env[0]) || (dual_env && dual_env[0] == '1');
+  Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | ((fs && !is_dual_stack) ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
   g_win = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, w, h, flags);
   if (!g_win) { napi_value e = throw_sdl(env, "SDL_CreateWindow"); SDL_Quit(); return e; }
   g_ctx = SDL_GL_CreateContext(g_win);
@@ -118,6 +205,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
     if (c && !gc_map) gc_map = SDL_GameControllerMapping(c);
   }
   g_inited = 1;
+  pmz_touch_open();
 
   napi_value r; CHECK(napi_create_object(env, &r));
   set_str(env, r, "driver", SDL_GetCurrentVideoDriver());
@@ -139,6 +227,80 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
 }
 
 static void push(napi_env env, napi_value arr, uint32_t *n, napi_value o) { napi_set_element(env, arr, (*n)++, o); }
+
+static void pmz_touch_emit(napi_env env, napi_value arr, uint32_t *n, const char *type, int x, int y, int cnt, int two) {
+  napi_value o;
+  if (napi_create_object(env, &o) != napi_ok) return;
+  set_str(env, o, "type", type);
+  set_int(env, o, "x", x);
+  set_int(env, o, "y", y);
+  set_int(env, o, "activeCount", cnt);
+  set_int(env, o, "twoFinger", two ? 1 : 0);
+  push(env, arr, n, o);
+}
+
+static void pmz_touch_poll(napi_env env, napi_value arr, uint32_t *n) {
+  if (g_ts_fd < 0) return;
+  struct input_event evs[64];
+  for (;;) {
+    ssize_t rd = read(g_ts_fd, evs, sizeof evs);
+    if (rd < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+      if (g_ts_prev_cnt > 0) pmz_touch_emit(env, arr, n, "touchend", g_ts_prev_x, g_ts_prev_y, 0, g_ts_prev_two);
+      pmz_touch_close();
+      break;
+    }
+    if (rd == 0) break;
+    int nev = (int)(rd / sizeof(struct input_event));
+    for (int i = 0; i < nev; i++) {
+      struct input_event *ev = &evs[i];
+      if (ev->type == EV_ABS) {
+        if (ev->code == ABS_MT_SLOT) {
+          g_ts_cur_slot = (ev->value >= 0 && ev->value < PMZ_TS_SLOTS) ? ev->value : 0;
+        } else if (ev->code == ABS_MT_TRACKING_ID) {
+          if (ev->value >= 0) { g_ts_slots[g_ts_cur_slot].active = 1; g_ts_slots[g_ts_cur_slot].id = ev->value; }
+          else { g_ts_slots[g_ts_cur_slot].active = 0; }
+        } else if (ev->code == ABS_MT_POSITION_X) {
+          g_ts_slots[g_ts_cur_slot].x = ts_norm(ev->value, g_ts_min_x, g_ts_max_x, g_ts_out_w);
+        } else if (ev->code == ABS_MT_POSITION_Y) {
+          g_ts_slots[g_ts_cur_slot].y = ts_norm(ev->value, g_ts_min_y, g_ts_max_y, g_ts_out_h);
+        }
+      } else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
+        int cnt = 0, pslot = -1;
+        for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) cnt++;
+        if (g_ts_prev_slot >= 0 && g_ts_prev_slot < PMZ_TS_SLOTS && g_ts_slots[g_ts_prev_slot].active) {
+          pslot = g_ts_prev_slot;
+        } else {
+          for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { pslot = s; break; }
+        }
+        int px = (pslot >= 0) ? g_ts_slots[pslot].x : g_ts_prev_x;
+        int py = (pslot >= 0) ? g_ts_slots[pslot].y : g_ts_prev_y;
+        int two = cnt >= 2 ? 1 : 0;
+        if (g_ts_prev_cnt == 0 && cnt > 0) {
+          pmz_touch_emit(env, arr, n, "touchstart", px, py, cnt, two);
+        } else if (g_ts_prev_cnt > 0 && cnt > 0) {
+          if (px != g_ts_prev_x || py != g_ts_prev_y || cnt != g_ts_prev_cnt || two != g_ts_prev_two) {
+            pmz_touch_emit(env, arr, n, "touchmove", px, py, cnt, two);
+          }
+        } else if (g_ts_prev_cnt > 0 && cnt == 0) {
+          pmz_touch_emit(env, arr, n, "touchend", g_ts_prev_x, g_ts_prev_y, 0, g_ts_prev_two);
+        }
+        g_ts_prev_cnt = cnt; g_ts_prev_slot = pslot;
+        g_ts_prev_x = px; g_ts_prev_y = py; g_ts_prev_two = two;
+      }
+    }
+  }
+}
+
+static napi_value TouchInfo(napi_env env, napi_callback_info info) {
+  napi_value o; CHECK(napi_create_object(env, &o));
+  set_int(env, o, "fd", g_ts_fd);
+  set_str(env, o, "name", g_ts_name);
+  set_int(env, o, "minX", g_ts_min_x); set_int(env, o, "maxX", g_ts_max_x);
+  set_int(env, o, "minY", g_ts_min_y); set_int(env, o, "maxY", g_ts_max_y);
+  set_int(env, o, "outW", g_ts_out_w); set_int(env, o, "outH", g_ts_out_h);
+  return o;
+}
 
 static napi_value PollEvents(napi_env env, napi_callback_info info) {
   napi_value arr; CHECK(napi_create_array(env, &arr));
@@ -196,6 +358,7 @@ static napi_value PollEvents(napi_env env, napi_callback_info info) {
     }
     push(env, arr, &n, o);
   }
+  pmz_touch_poll(env, arr, &n);
   return arr;
 }
 
@@ -209,6 +372,7 @@ static void vid_close_all(void);
 static void gpufx_shutdown(void);
 static void buf_cache_reset(void);
 static napi_value Shutdown(napi_env env, napi_callback_info info) {
+  pmz_touch_close();
   vid_close_all();
   au_close();
   gpufx_shutdown();
@@ -897,7 +1061,7 @@ static napi_value WritePng(napi_env env, napi_callback_info info) {
 
 #define EXPORT(name, fn) do { napi_value fv_; napi_create_function(env, name, NAPI_AUTO_LENGTH, fn, NULL, &fv_); napi_set_named_property(env, exports, name, fv_); } while (0)
 NAPI_MODULE_INIT() {
-  EXPORT("init", Init_); EXPORT("pollEvents", PollEvents); EXPORT("swap", Swap); EXPORT("shutdown", Shutdown);
+  EXPORT("init", Init_); EXPORT("pollEvents", PollEvents); EXPORT("swap", Swap); EXPORT("shutdown", Shutdown); EXPORT("touchInfo", TouchInfo);
   EXPORT("glClearColor", GlClearColor); EXPORT("glClear", GlClear); EXPORT("glViewport", GlViewport);
   EXPORT("drawTestTriangle", DrawTestTriangle); EXPORT("decodePng", DecodePng); EXPORT("decodeJpeg", DecodeJpeg); EXPORT("decodeWebp", DecodeWebp); EXPORT("decodeGif", DecodeGif); EXPORT("writePng", WritePng); EXPORT("adjustExternalMemory", AdjustExternalMemory);
   for (int i = 0; i < g_nregs; i++) EXPORT(g_regs[i].name, g_regs[i].fn);

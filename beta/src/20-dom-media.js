@@ -14,7 +14,8 @@ function canvasScreenRect(c) {
   const gw = (typeof Graphics !== 'undefined' && Graphics.width > 0) ? Graphics.width : cw;
   const gh = (typeof Graphics !== 'undefined' && Graphics.height > 0) ? Graphics.height : ch;
   const mode = typeof currentDisplayMode === 'function' ? currentDisplayMode() : 'fit';
-  const r = webgl.computeDisplayRect(dw, dh, cw, ch, gw, gh, mode);
+  const reg = typeof dualGameRegion === 'function' ? dualGameRegion() : null;
+  const r = webgl.computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, reg);
   const left = Math.round(r.left), top = Math.round(r.top), width = Math.round(r.width), height = Math.round(r.height);
   return { left, top, right: left + width, bottom: top + height, width, height };
 }

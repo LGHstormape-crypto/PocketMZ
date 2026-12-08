@@ -117,42 +117,46 @@ function normalizeDisplayMode(mode) {
   return mode === 'cover' || mode === 'integer' ? mode : 'fit';
 }
 
-function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode) {
-  dw = Math.max(1, Number(dw) || 640);
-  dh = Math.max(1, Number(dh) || 480);
-  cw = Math.max(1, Number(cw) || dw);
-  ch = Math.max(1, Number(ch) || dh);
+function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, region) {
+  const reg = (region && region.width > 0 && region.height > 0) ? region : null;
+  const rw = reg ? reg.width : Math.max(1, Number(dw) || 640);
+  const rh = reg ? reg.height : Math.max(1, Number(dh) || 480);
+  const rx = reg ? (Number(reg.x) || 0) : 0;
+  const ry = reg ? (Number(reg.y) || 0) : 0;
+  const rglY = reg ? (Number(reg.glY) || 0) : 0;
+  cw = Math.max(1, Number(cw) || rw);
+  ch = Math.max(1, Number(ch) || rh);
   gw = Math.max(1, Number(gw) || cw);
   gh = Math.max(1, Number(gh) || ch);
   const m = normalizeDisplayMode(mode);
   if (m === 'cover') {
     return {
       mode: 'cover', effectiveMode: 'cover', k: 0,
-      left: 0, top: 0, width: dw, height: dh,
-      sx: dw / cw, sy: dh / ch, ox: 0, oy: 0,
+      left: rx, top: ry, width: rw, height: rh,
+      sx: rw / cw, sy: rh / ch, ox: rx, oy: ry, glOx: rx, glOy: rglY,
       sampling: 'linear',
     };
   }
   if (m === 'integer') {
-    const k = Math.floor(Math.min(dw / gw, dh / gh));
+    const k = Math.floor(Math.min(rw / gw, rh / gh));
     if (k >= 1) {
       const w = gw * k, h = gh * k;
-      const ox = (dw - w) / 2, oy = (dh - h) / 2;
+      const lx = (rw - w) / 2, ly = (rh - h) / 2;
       return {
         mode: 'integer', effectiveMode: 'integer', k,
-        left: ox, top: oy, width: w, height: h,
-        sx: w / cw, sy: h / ch, ox, oy,
+        left: rx + lx, top: ry + ly, width: w, height: h,
+        sx: w / cw, sy: h / ch, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
         sampling: 'nearest',
       };
     }
   }
-  const s = Math.min(dw / cw, dh / ch);
+  const s = Math.min(rw / cw, rh / ch);
   const w = cw * s, h = ch * s;
-  const ox = (dw - w) / 2, oy = (dh - h) / 2;
+  const lx = (rw - w) / 2, ly = (rh - h) / 2;
   return {
     mode: m, effectiveMode: 'fit', k: 0,
-    left: ox, top: oy, width: w, height: h,
-    sx: s, sy: s, ox, oy,
+    left: rx + lx, top: ry + ly, width: w, height: h,
+    sx: s, sy: s, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
     sampling: 'linear',
   };
 }
@@ -163,6 +167,7 @@ class WebGLRenderingContext {
     this.canvas = canvas;
     this._pmz = opts.pmz; this._dw = opts.drawableWidth; this._dh = opts.drawableHeight; this._es3 = !!opts.es3;
     this._displayMode = normalizeDisplayMode(opts.displayMode);
+    this._panelRegion = opts.panelRegion || null;
     this._getLogicSize = typeof opts.getLogicSize === 'function' ? opts.getLogicSize : null;
     this._clearFrames = 0;
     this._warn = opts.onWarn || (() => {});
@@ -322,7 +327,14 @@ class WebGLRenderingContext {
       const ls = this._getLogicSize();
       if (ls && ls.width > 0 && ls.height > 0) { gw = ls.width; gh = ls.height; }
     }
-    return computeDisplayRect(this._dw, this._dh, cw, ch, gw, gh, this._displayMode);
+    return computeDisplayRect(this._dw, this._dh, cw, ch, gw, gh, this._displayMode, this._panelRegion);
+  }
+  setPanelRegion(region) {
+    this._panelRegion = (region && region.width > 0 && region.height > 0) ? region : null;
+    this._clearFrames = 3;
+    this._applyViewport();
+    this._applyScissor();
+    return this._panelRegion;
   }
   setDisplayMode(mode) {
     const next = normalizeDisplayMode(mode);
@@ -341,12 +353,20 @@ class WebGLRenderingContext {
     const prevScissor = p.isEnabled(GL.SCISSOR_TEST);
     const cc = p.getFloatv(GL.COLOR_CLEAR_VALUE, 4);
     if (prevFb) p.bindFramebuffer(GL.FRAMEBUFFER, 0);
-    if (prevScissor) p.disable(GL.SCISSOR_TEST);
-    p.viewport(0, 0, this._dw, this._dh);
+    const reg = this._panelRegion;
+    if (reg) {
+      p.enable(GL.SCISSOR_TEST);
+      p.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+      p.viewport(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+    } else {
+      if (prevScissor) p.disable(GL.SCISSOR_TEST);
+      p.viewport(0, 0, this._dw, this._dh);
+    }
     p.clearColor(0, 0, 0, 1);
     p.clear(GL.COLOR_BUFFER_BIT);
     p.clearColor(cc[0], cc[1], cc[2], cc[3]);
     if (prevScissor) p.enable(GL.SCISSOR_TEST);
+    else if (reg) p.disable(GL.SCISSOR_TEST);
     if (prevFb) p.bindFramebuffer(GL.FRAMEBUFFER, prevFb);
     this._applyViewport();
     this._applyScissor();
@@ -354,8 +374,10 @@ class WebGLRenderingContext {
   }
   _map(x, y, w, h) {
     const r = this._displayRect();
-    const x0 = Math.round(r.ox + x * r.sx), y0 = Math.round(r.oy + y * r.sy);
-    const x1 = Math.round(r.ox + (x + w) * r.sx), y1 = Math.round(r.oy + (y + h) * r.sy);
+    const ox = r.glOx !== undefined ? r.glOx : r.ox;
+    const oy = r.glOy !== undefined ? r.glOy : r.oy;
+    const x0 = Math.round(ox + x * r.sx), y0 = Math.round(oy + y * r.sy);
+    const x1 = Math.round(ox + (x + w) * r.sx), y1 = Math.round(oy + (y + h) * r.sy);
     return [x0, y0, x1 - x0, y1 - y0];
   }
   _applyViewport() { const v = this._vp, p = this._pmz; if (this._fb || this._defaultFboId) p.viewport(v[0], v[1], v[2], v[3]); else { const m = this._map(v[0], v[1], v[2], v[3]); p.viewport(m[0], m[1], m[2], m[3]); } }
@@ -388,7 +410,22 @@ class WebGLRenderingContext {
   blendEquationSeparate(a, b) { this._pmz.blendEquationSeparate(a, b); }
   blendFunc(a, b) { this._pmz.blendFunc(a, b); }
   blendFuncSeparate(a, b, c, d) { this._pmz.blendFuncSeparate(a, b, c, d); }
-  clear(m) { if (!this._fb) this._defaultFbDirty = true; this._pmz.clear(m); }
+  clear(m) {
+    if (!this._fb) this._defaultFbDirty = true;
+    if (!this._fb && !this._defaultFboId && this._panelRegion) {
+      const p = this._pmz, reg = this._panelRegion;
+      const wasSc = p.isEnabled(GL.SCISSOR_TEST);
+      if (!wasSc) {
+        p.enable(GL.SCISSOR_TEST);
+        p.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+        p.clear(m);
+        p.disable(GL.SCISSOR_TEST);
+        this._applyScissor();
+        return;
+      }
+    }
+    this._pmz.clear(m);
+  }
   clearColor(r, g, b, a) { this._clearColor = [r, g, b, a]; this._pmz.clearColor(r, g, b, a); }
   clearDepth(d) { this._pmz.clearDepth(d); }
   clearStencil(s) { this._pmz.clearStencil(s); }
