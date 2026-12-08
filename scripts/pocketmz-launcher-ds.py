@@ -4,6 +4,11 @@
 # Top panel (y=0..767, DSI-2): game details, lazy title preview, or setting description.
 # Bottom panel (y=768..1535, DSI-1): scrollable game list / settings with gamepad + GT911 touch.
 import ctypes
+import faulthandler
+try:
+    faulthandler.enable()
+except Exception:
+    pass
 try:
     import fcntl
 except ImportError:
@@ -18,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -1245,4 +1251,15 @@ if __name__ == "__main__":
     if SELFTEST:
         selftest()
     else:
-        DualLauncher().run()
+        try:
+            DualLauncher().run()
+        except Exception:
+            err = traceback.format_exc()
+            sys.stderr.write(err)
+            try:
+                os.makedirs(RZ, exist_ok=True)
+                with open(os.path.join(RZ, "launcher-ds-crash.log"), "w", encoding="utf-8") as cf:
+                    cf.write(err)
+            except Exception:
+                pass
+            sys.exit(1)
