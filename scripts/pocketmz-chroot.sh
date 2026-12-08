@@ -79,14 +79,17 @@ do_mount() {
       [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
       _pmz_card="${_pmz_card:-0}"
       _pmz_asound_src="/tmp/pmz-asound-hw.conf"
-      printf 'pcm.!default { type plug slave.pcm "hw:%s" }\nctl.!default { type hw card %s }\n' "$_pmz_card" "$_pmz_card" > "$_pmz_asound_src"
+      _pmz_asound_rc="/tmp/pmz-asound-rc.conf"
+      printf 'pcm.!default { type plug slave { pcm "hw:%s" format S16_LE channels 2 rate 48000 } }\nctl.!default { type hw card %s }\n' "$_pmz_card" "$_pmz_card" > "$_pmz_asound_rc"
+      { printf '</usr/share/alsa/alsa.conf>\ndefaults.ctl.card %s\ndefaults.pcm.card %s\n' "$_pmz_card" "$_pmz_card"; cat "$_pmz_asound_rc"; } > "$_pmz_asound_src"
     else
       _pmz_asound_src="/etc/asound.conf"
+      _pmz_asound_rc="/etc/asound.conf"
     fi
     if [ -e "$ROOT/etc/asound.conf" ]; then
-      is_mounted "$ROOT/etc/asound.conf" || { mount --bind "$_pmz_asound_src" "$ROOT/etc/asound.conf" 2>/dev/null && mount -o remount,bind,ro "$ROOT/etc/asound.conf" 2>/dev/null || true; }
+      is_mounted "$ROOT/etc/asound.conf" || { mount --bind "$_pmz_asound_rc" "$ROOT/etc/asound.conf" 2>/dev/null && mount -o remount,bind,ro "$ROOT/etc/asound.conf" 2>/dev/null || true; }
     elif [ -w "$ROOT/etc" ]; then
-      cp -f "$_pmz_asound_src" "$ROOT/etc/asound.conf" 2>/dev/null || true
+      cp -f "$_pmz_asound_rc" "$ROOT/etc/asound.conf" 2>/dev/null || true
     fi
   fi
   _pmz_asoundrc=""
@@ -95,8 +98,8 @@ do_mount() {
   done
   if [ -n "$_pmz_asoundrc" ]; then
     cp -f "$_pmz_asoundrc" "$RZ/home/.asoundrc" 2>/dev/null || true
-  elif [ -n "$_pmz_asound_src" ] && [ ! -e "$ROOT/etc/asound.conf" ]; then
-    cp -f "$_pmz_asound_src" "$RZ/home/.asoundrc" 2>/dev/null || true
+  elif [ -n "${_pmz_asound_rc:-}" ] && [ ! -e "$ROOT/etc/asound.conf" ]; then
+    cp -f "$_pmz_asound_rc" "$RZ/home/.asoundrc" 2>/dev/null || true
   fi
   [ -n "$POCKETMZ_GAME" ] && bind_to "$POCKETMZ_GAME" game
   if [ -n "$POCKETMZ_GAME" ] && [ -n "$POCKETMZ_SAVE_DIR" ]; then
