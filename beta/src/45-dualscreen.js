@@ -631,10 +631,29 @@ function dualHandleSysKey(e, btnDown) {
   if (!dualState.active) return false;
   const down = !!e.down;
   if (e.key === 'back' || e.key === 'menu') {
+    const wasDown = !!dualState.sysKeyDown[e.key];
     dualState.sysKeyDown[e.key] = down;
-    if (down && btnDown && btnDown.has('rightshoulder')) {
+    if (!down || wasDown) return e.key === 'back';
+    if (btnDown && btnDown.has('rightshoulder')) {
       dualTriggerExclusiveHotkey();
       return true;
+    }
+    if (e.key === 'back') {
+      if (typeof isMenuOpen === 'function' && isMenuOpen()) {
+        dualMenuTapKey(27);
+        dualState.dirty = true;
+        dualState.forceFrames = 3;
+        return true;
+      }
+      if (dualState.mode === 'D1') {
+        dualLockMenuToD2();
+        return true;
+      }
+      if (dualState.mode === 'D2' || dualState.mode === 'B') {
+        dualSetMode('A');
+        return true;
+      }
+      return false;
     }
   }
   return false;
@@ -1222,6 +1241,11 @@ function dualRedrawCanvas() {
     ctx.fillStyle = '#f2bd38';
     ctx.font = 'bold 24px sans-serif';
     ctx.fillText('PocketMZ 菜单  >  ' + parsed.title + '   [模式: ' + dualState.mode + ']', 28, 39);
+    ctx.fillStyle = '#9aa8bf';
+    ctx.font = '16px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('物理[返回]: 锁页/回上屏  |  R1+返回: 切模式', W - 24, 38);
+    ctx.textAlign = 'left';
 
     if (parsed.notes.length > 0) {
       ctx.fillStyle = '#9aa8bf';

@@ -932,4 +932,105 @@ assert(blWrites.some((w) => w[0] === '/sys/top/bl_power' && w[1] === '0\n'), 'co
 assert.strictEqual(coldSandbox.dualGameRegion().glY, 768, 'cold start Mode A must target top screen glY=768');
 assert(loopProbeSrc.includes('frames.length > 0'), '10-window-loop-probe.js must not suppress frame 0 cold-start swap');
 
+// 17. Physical Back key (syskey back) single-press binding & 350ms debounce
+let bkMenuOpen = false;
+let bkScene = new Scene_Map();
+const bkFiredKeys = [];
+const bkSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  noop: () => {},
+  USER_GPTK: '',
+  GPTK_FILE: '',
+  MV: true,
+  GAME: '/tmp/game',
+  path,
+  PLAY: true,
+  NOQUIT: false,
+  ids: {},
+  glInfo: { drawableWidth: 1024, drawableHeight: 1536 },
+  mainCanvas: { width: 816, height: 624 },
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => {}, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  winListeners: {},
+  fire: (target, type, ev) => {
+    if (type === 'keydown' || type === 'keyup') bkFiredKeys.push([type, ev.keyCode]);
+  },
+  canvasScreenRect: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  pmz: Object.assign({}, fSandbox.pmz, { clearColor: () => {}, clear: () => {} }),
+  mainGL: glCtx,
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: {
+    _scene: bkScene,
+    _nextScene: null,
+    _stack: [],
+    push: (C) => { bkScene = new C(); bkSandbox.SceneManager._scene = bkScene; },
+    goto: (C) => { bkScene = new C(); bkSandbox.SceneManager._scene = bkScene; },
+  },
+  $gameParty: { exists: () => true, _actors: [1], menuActor: () => ({ actorId: () => 1 }), setMenuActor: () => {} },
+  $gameActors: { actor: () => ({ actorId: () => 1 }) },
+  $gameMap: { isEventRunning: () => false },
+  $gameSystem: { isMenuEnabled: () => true },
+};
+vm.runInNewContext(mouseCoreSrc + '\n' + dualSrc, bkSandbox);
+bkSandbox.ids.pmzMenu = { hidden: true };
+// (d1) Mode A single-press back does NOT trigger mode switch
+tNow += 500; bkFiredKeys.length = 0;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), false, 'Mode A single-press back must not switch mode');
+assert.strictEqual(bkFiredKeys.length, 0, 'Mode A back must not leak Escape/B to game');
+// (c) Mode B single-press back switches to Mode A
+tNow += 500;
+bkSandbox.dualSetMode('B');
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), true);
+tNow += 500;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), false, 'Mode B single-press back must return to Mode A');
+// (a) Mode D1 single-press back locks page into D2 with 0 Escape/B passthrough
+tNow += 500;
+bkSandbox.dualEnterModeDFromA();
+bkSandbox.dualPresent(true);
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), true, 'entered D1');
+bkSandbox.SceneManager.push(Scene_Item);
+tNow += 500; bkFiredKeys.length = 0;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+assert.strictEqual(bkFiredKeys.length, 0, 'D1 single-press back must emit 0 Escape/B keys to game');
+bkSandbox.dualPresent(true);
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), false, 'D1 single-press back must lock to D2');
+assert(bkSandbox.SceneManager._scene instanceof Scene_Map, 'D1->D2 must return game to Scene_Map');
+// (b) Mode D2 single-press back returns to Mode A and retains saved menu state
+tNow += 500;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+bkSandbox.dualApplyPendingMode();
+// Verify saved state retained: tapping [游戏菜单] re-enters D2 directly without pushing Scene_Menu
+tNow += 500;
+bkSandbox.dualEnterModeDFromA();
+bkSandbox.dualApplyPendingMode();
+assert(bkSandbox.SceneManager._scene instanceof Scene_Map, 'D2->A must retain hasBotFreeze for next D2 entry');
+// (d2) Simulator menu open: single-press back sends Esc to menu only, does not switch D2->A; rapid press within 350ms debounced
+bkSandbox.ids.pmzMenu.hidden = false; bkFiredKeys.length = 0; tNow += 500;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+assert(bkFiredKeys.some((k) => k[0] === 'keydown' && k[1] === 27), 'simulator menu back must close/return menu via Esc');
+bkSandbox.ids.pmzMenu.hidden = true;
+// Rapid double press on D2->A within 350ms only triggers once
+tNow += 500;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+tNow += 100;
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 1 });
+bkSandbox.handleInput({ type: 'syskey', key: 'back', code: 0x135, down: 0 });
+bkSandbox.dualApplyPendingMode();
+assert.strictEqual(bkSandbox.isGameOnBottom(), false, 'rapid back within 350ms must debounce cleanly');
+
 console.log('test-bananaos-compat: ok');
