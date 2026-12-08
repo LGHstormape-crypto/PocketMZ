@@ -888,54 +888,48 @@ pillSandbox.dualHandleTouch({ type: 'touchend', x: 960, y: 30, activeCount: 0, t
 pillSandbox.dualApplyPendingMode();
 assert.strictEqual(pillSandbox.isGameOnBottom(), false, 'tapping semi-hidden capsule must trigger B->A on first tap');
 
-// 16. Mode D2 joystick -> virtual mouse direction & crosstalk regressions
+// 16. BananaOS dual-screen stick-mouse hard isolation & cold-start top-screen wake regressions
 tNow += 500;
-cSandbox.__pmzVmouse.set(true, true);
-cSandbox.__vmouse.rx = 20000;
-cSandbox.__vmouse.ry = -20000;
 cSandbox.dualSetMode('D2');
 cSandbox.dualApplyPendingMode();
-assert.strictEqual(cSandbox.__pmzVmouse.get(), false, 'entering D2 must reset leftover vmouseMode');
-assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'entering D2 must clear vmouse.visibleUntil');
-assert.strictEqual(cSandbox.__vmouse.rx, 0, 'entering D2 must clear residual rx');
-assert.strictEqual(cSandbox.__vmouse.ry, 0, 'entering D2 must clear residual ry');
-// Left stick walking in D2 must NOT wake or move vmouse
-tNow += 16;
-cSandbox.stepVirtualMouse(tNow);
+// (a) Pushing left stick & right stick 100%, plus Select+L1 combo & __pmzVmouse.set(true) must NOT enable vmouse or emit mousemove
+firedEvents.length = 0;
+cSandbox.__pmzVmouse.set(true, true);
+cSandbox.handleInput({ type: 'buttondown', button: 'back' });
+cSandbox.handleInput({ type: 'buttondown', button: 'leftshoulder' });
+cSandbox.handleInput({ type: 'buttonup', button: 'leftshoulder' });
+cSandbox.handleInput({ type: 'buttonup', button: 'back' });
+assert.strictEqual(cSandbox.__pmzVmouse.get(), false, 'BananaOS dual-screen must keep vmouseMode=false');
 cSandbox.handleInput({ type: 'axis', axis: 'leftx', value: 32767 });
 cSandbox.handleInput({ type: 'axis', axis: 'lefty', value: -32767 });
-tNow += 40;
-cSandbox.stepVirtualMouse(tNow);
-assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'left stick walking in D2 must not wake vmouse');
-assert.strictEqual(cSandbox.__vmouse.lx, 0, 'left stick walking must not leak into vmouse.lx');
-// Mild right-stick drift (<25% DZ) must not wake vmouse
-cSandbox.handleInput({ type: 'axis', axis: 'rightx', value: -6000 });
-cSandbox.handleInput({ type: 'axis', axis: 'righty', value: 5500 });
-tNow += 40;
-cSandbox.stepVirtualMouse(tNow);
-assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'sub-deadzone right stick drift must not wake vmouse');
-// Active right stick push (+X = right, +Y = down) moves cursor in matching top-screen direction
-cSandbox.__vmouse.x = 512; cSandbox.__vmouse.y = 384;
-const prevX = cSandbox.__vmouse.x, prevY = cSandbox.__vmouse.y;
 cSandbox.handleInput({ type: 'axis', axis: 'rightx', value: 32767 });
-cSandbox.handleInput({ type: 'axis', axis: 'righty', value: 0 });
-tNow += 40;
-cSandbox.stepVirtualMouse(tNow);
-assert(cSandbox.__vmouse.x > prevX, 'right stick +X must move cursor right');
-const afterX = cSandbox.__vmouse.x;
-cSandbox.handleInput({ type: 'axis', axis: 'rightx', value: 0 });
 cSandbox.handleInput({ type: 'axis', axis: 'righty', value: 32767 });
 tNow += 40;
 cSandbox.stepVirtualMouse(tNow);
-assert(cSandbox.__vmouse.y > prevY, 'right stick +Y must move cursor down');
-// In vmouseMode=true, residual right stick must NOT cross-talk when left stick is centered
-cSandbox.__pmzVmouse.set(true, true);
-cSandbox.handleInput({ type: 'axis', axis: 'rightx', value: -32767 });
-cSandbox.handleInput({ type: 'axis', axis: 'leftx', value: 0 });
-cSandbox.handleInput({ type: 'axis', axis: 'lefty', value: 0 });
-const vX0 = cSandbox.__vmouse.x;
-tNow += 40;
-cSandbox.stepVirtualMouse(tNow);
-assert.strictEqual(cSandbox.__vmouse.x, vX0, 'vmouseMode=true must not cross-talk from right stick');
+assert.strictEqual(cSandbox.__vmouse.visibleUntil, 0, 'Mode D2 stick input must keep vmouse.visibleUntil === 0');
+assert.strictEqual(cSandbox.__vmouse.lx, 0, 'Mode D2 must keep vmouse.lx === 0');
+assert.strictEqual(cSandbox.__vmouse.rx, 0, 'Mode D2 must keep vmouse.rx === 0');
+assert.strictEqual(firedEvents.filter((t) => t === 'mousemove').length, 0, 'Mode D2 stick input must emit 0 mousemove events');
+// Mode A touchpad still moves cursor and wakes visibleUntil normally
+tNow += 500;
+cSandbox.dualSetMode('A');
+cSandbox.dualApplyPendingMode();
+cSandbox.handleInput({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
+tNow += 50;
+cSandbox.handleInput({ type: 'touchmove', x: 260, y: 230, activeCount: 1, twoFinger: 0 });
+tNow += 50;
+cSandbox.handleInput({ type: 'touchend', x: 260, y: 230, activeCount: 0, twoFinger: 0 });
+assert(cSandbox.__vmouse.visibleUntil > tNow, 'Mode A touchpad must still update vmouse.visibleUntil');
+
+// (b) Cold start into Mode A wakes top backlight ('0\n'), sets top viewport glY=768, and first frame is not blocked
+const blWrites = [];
+const coldSandbox = Object.assign({}, jSandbox, {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536', PMZ_TOP_BL_POWER: '/sys/top/bl_power' } },
+  fs: Object.assign({}, fs, { writeFileSync: (p, d) => blWrites.push([p, String(d)]) }),
+});
+vm.runInNewContext(dualSrc, coldSandbox);
+assert(blWrites.some((w) => w[0] === '/sys/top/bl_power' && w[1] === '0\n'), 'cold start must force top backlight on (0)');
+assert.strictEqual(coldSandbox.dualGameRegion().glY, 768, 'cold start Mode A must target top screen glY=768');
+assert(loopProbeSrc.includes('frames.length > 0'), '10-window-loop-probe.js must not suppress frame 0 cold-start swap');
 
 console.log('test-bananaos-compat: ok');

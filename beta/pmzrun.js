@@ -611,7 +611,7 @@ function frameLoop() {
       try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped;
+      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty) && !suppressEmptyDualSwap) {
@@ -1735,6 +1735,11 @@ function resetVirtualMouseMotion() {
 }
 function setVirtualMouseMode(on, silent) {
   const next = !!on;
+  if (next && typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled()) {
+    vmouseMode = false;
+    resetVirtualMouseMotion();
+    return false;
+  }
   if (next === vmouseMode) return vmouseMode;
   vmouseMode = next;
   releaseAllKeys();
@@ -1860,6 +1865,7 @@ function releaseAllMouse() {
 function stepVirtualMouse(now) {
   const dt = vmouse.lastStep ? Math.min(0.05, Math.max(0, (now - vmouse.lastStep) / 1000)) : 0;
   vmouse.lastStep = now;
+  if (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled()) return;
   if (isMenuOpen()) {
     if (vmouse.left || vmouse.right) releaseAllMouse();
     return;
@@ -1972,6 +1978,7 @@ function handleInput(e) {
             return;
           }
           if ((b === 'leftshoulder' && btnDown.has('back')) || (b === 'back' && btnDown.has('leftshoulder'))) {
+            if (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled()) return;
             if (typeof setVirtualMouseMode === 'function') setVirtualMouseMode(!vmouseMode);
             return;
           }
@@ -1997,7 +2004,8 @@ function handleInput(e) {
       }
       if (a === 'leftx' || a === 'lefty') {
         const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';   // dead zone: on at 50 %, off at 35 % (hysteresis)
-        if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+        const stickMouseBlocked = (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled());
+        if (!stickMouseBlocked && typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
           if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
           for (const dir of [neg, pos]) {
             if (stick[dir]) { stick[dir] = false; const k = inputMap['stick:' + dir]; if (k) keyRelease('stick:' + dir, k); }
@@ -2012,7 +2020,9 @@ function handleInput(e) {
         return;
       }
       if (a === 'rightx' || a === 'righty') {
-        if (a === 'rightx') vmouse.rx = v; else vmouse.ry = v;
+        const stickMouseBlocked = (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled());
+        if (stickMouseBlocked) { vmouse.rx = 0; vmouse.ry = 0; }
+        else { if (a === 'rightx') vmouse.rx = v; else vmouse.ry = v; }
         if (rightStickMode === 'keys') {
           const neg = a === 'rightx' ? 'left' : 'up', pos = a === 'rightx' ? 'right' : 'down';
           for (const [dir, active] of [[neg, v < -(rstick[neg] ? 11500 : 16384)], [pos, v > (rstick[pos] ? 11500 : 16384)]]) {
@@ -2284,6 +2294,10 @@ function isGameOnBottom() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
 }
 
+function isDualStickMouseDisabled() {
+  return !!(dualState.active && proc.env.PMZ_DUAL_STICK_MOUSE !== '1');
+}
+
 function isDualDirectTouchActive() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1') && !(typeof isMenuOpen === 'function' && isMenuOpen()));
 }
@@ -2321,12 +2335,15 @@ function dualSetBacklight(on) {
   try { fs.writeFileSync(DUAL_BOT_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
 }
 
-function dualSetTopBacklight(on) {
+function dualSetTopBacklight(on, force) {
   const wantOff = !on;
-  if (dualState.topBlOff === wantOff) return;
+  if (!force && dualState.topBlOff === wantOff) return;
   dualState.topBlOff = wantOff;
   if (!DUAL_TOP_BL_PATH) return;
   try { fs.writeFileSync(DUAL_TOP_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
+}
+if (DUAL_ENABLED) {
+  dualSetTopBacklight(true, true);
 }
 
 function dualHookSpeed() {

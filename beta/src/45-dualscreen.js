@@ -129,6 +129,10 @@ function isGameOnBottom() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
 }
 
+function isDualStickMouseDisabled() {
+  return !!(dualState.active && proc.env.PMZ_DUAL_STICK_MOUSE !== '1');
+}
+
 function isDualDirectTouchActive() {
   return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1') && !(typeof isMenuOpen === 'function' && isMenuOpen()));
 }
@@ -166,12 +170,15 @@ function dualSetBacklight(on) {
   try { fs.writeFileSync(DUAL_BOT_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
 }
 
-function dualSetTopBacklight(on) {
+function dualSetTopBacklight(on, force) {
   const wantOff = !on;
-  if (dualState.topBlOff === wantOff) return;
+  if (!force && dualState.topBlOff === wantOff) return;
   dualState.topBlOff = wantOff;
   if (!DUAL_TOP_BL_PATH) return;
   try { fs.writeFileSync(DUAL_TOP_BL_PATH, on ? '0\n' : '4\n'); } catch (e) {}
+}
+if (DUAL_ENABLED) {
+  dualSetTopBacklight(true, true);
 }
 
 function dualHookSpeed() {

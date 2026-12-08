@@ -124,7 +124,7 @@ function frameLoop() {
       try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped;
+      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty) && !suppressEmptyDualSwap) {
