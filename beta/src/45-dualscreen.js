@@ -83,6 +83,10 @@ const dualState = {
   hasBotFreeze: false,
   savedMenuState: null,
   pendingRestoreMenu: false,
+  pendingMenuEnter: false,
+  pendingMenuDeadline: 0,
+  pendingMenuPrevMode: 'A',
+  enteredMenuScene: false,
   captureTopPending: false,
   captureBotPending: false,
   afterCaptureAction: null,
@@ -91,18 +95,33 @@ const dualState = {
   sysKeyDown: { back: false, menu: false },
 };
 
+function isGameOnBottom() {
+  return !!(dualState.active && (dualState.mode === 'B' || dualState.mode === 'D1'));
+}
+
+function isMenuScene(sc) {
+  if (!sc) return false;
+  try {
+    const smb = typeof Scene_MenuBase !== 'undefined' ? Scene_MenuBase : (globalThis.Scene_MenuBase || (globalThis.window && globalThis.window.Scene_MenuBase));
+    if (typeof smb === 'function' && (sc instanceof smb)) return true;
+  } catch (e) {}
+  const nm = (sc.constructor && sc.constructor.name) ? String(sc.constructor.name) : '';
+  if (!nm || nm === 'Scene_Map' || nm === 'Scene_Title' || nm === 'Scene_Boot' || nm === 'Scene_Battle') return false;
+  return /(Menu|Item|Skill|Equip|Status|Options|Save|Load|Shop|Name)/i.test(nm);
+}
+
 function dualPanelSize() {
   return dualState.active ? { w: DUAL_W, h: DUAL_PANEL_H } : null;
 }
 
 function dualGameRegion() {
   if (!dualState.active) return null;
-  return (dualState.mode === 'B' || dualState.mode === 'D1') ? DUAL_BOT_REG : DUAL_TOP_REG;
+  return isGameOnBottom() ? DUAL_BOT_REG : DUAL_TOP_REG;
 }
 
 function dualSubRegion() {
   if (!dualState.active) return null;
-  return (dualState.mode === 'B' || dualState.mode === 'D1') ? DUAL_TOP_REG : DUAL_BOT_REG;
+  return isGameOnBottom() ? DUAL_TOP_REG : DUAL_BOT_REG;
 }
 
 function dualSetBacklight(on) {
@@ -288,7 +307,9 @@ function dualEnterModeDFromA() {
   if (!dualState.active) return;
   const now = nowMs();
   if (now < dualState.switchLockUntil) return;
-  if (typeof SceneManager !== 'undefined' && typeof Scene_MenuBase !== 'undefined' && SceneManager._scene instanceof Scene_MenuBase) {
+  if (typeof SceneManager !== 'undefined' && isMenuScene(SceneManager._scene)) {
+    dualState.enteredMenuScene = true;
+    dualState.pendingMenuEnter = false;
     dualSetMode('D1');
     return;
   }
@@ -303,17 +324,22 @@ function dualEnterModeDFromA() {
     return;
   }
   dualState.switchLockUntil = now + DUAL_SWITCH_DEBOUNCE_MS;
+  dualState.pendingMenuEnter = true;
+  dualState.pendingMenuDeadline = now + 2000;
+  dualState.pendingMenuPrevMode = dualState.mode;
+  dualState.enteredMenuScene = false;
   dualState.captureTopPending = true;
   dualState.afterCaptureAction = () => {
     try {
-      if (typeof SceneManager !== 'undefined' && typeof Scene_Menu !== 'undefined') {
-        SceneManager.push(Scene_Menu);
-      }
+      const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
+      const scMenu = typeof Scene_Menu !== 'undefined' ? Scene_Menu : globalThis.Scene_Menu;
+      if (sm && scMenu) sm.push(scMenu);
     } catch (e) {}
+    log('[DS] state A->D1 (pending)');
     dualState.pendingMode = 'D1';
     dualApplyPendingMode();
   };
-  dualState.forceFrames = 2;
+  dualState.forceFrames = 4;
 }
 
 function dualLockMenuToD2() {
@@ -321,6 +347,8 @@ function dualLockMenuToD2() {
   const now = nowMs();
   if (now < dualState.switchLockUntil) return;
   dualState.switchLockUntil = now + DUAL_SWITCH_DEBOUNCE_MS;
+  dualState.pendingMenuEnter = false;
+  dualState.enteredMenuScene = false;
   dualState.savedMenuState = dualSnapshotMenuState();
   dualState.captureBotPending = true;
   dualState.afterCaptureAction = () => {
@@ -329,7 +357,7 @@ function dualLockMenuToD2() {
     dualState.pendingMode = 'D2';
     dualApplyPendingMode();
   };
-  dualState.forceFrames = 2;
+  dualState.forceFrames = 4;
 }
 
 function dualUnlockD2ToD1() {
@@ -343,14 +371,21 @@ function dualUnlockD2ToD1() {
     return;
   }
   dualState.switchLockUntil = now + DUAL_SWITCH_DEBOUNCE_MS;
+  dualState.pendingMenuEnter = true;
+  dualState.pendingMenuDeadline = now + 2000;
+  dualState.pendingMenuPrevMode = 'D2';
+  dualState.enteredMenuScene = false;
   dualState.captureTopPending = true;
   dualState.afterCaptureAction = () => {
     if (dualRestoreSavedMenuScene(dualState.savedMenuState)) {
+      log('[DS] state D2->D1 (pending)');
       dualState.pendingMode = 'D1';
       dualApplyPendingMode();
+    } else {
+      dualState.pendingMenuEnter = false;
     }
   };
-  dualState.forceFrames = 2;
+  dualState.forceFrames = 4;
 }
 
 function dualApplyPendingMode() {
@@ -364,20 +399,35 @@ function dualApplyPendingMode() {
         dualState.lastSceneName = sname;
         if (sname === 'Scene_Title' || sname === 'Scene_Load') {
           dualClearModeDCache();
+          dualState.pendingMenuEnter = false;
+          dualState.enteredMenuScene = false;
           if (dualState.mode === 'D1' || dualState.mode === 'D2') dualState.pendingMode = 'A';
         }
       }
     }
   } catch (e) {}
 
-  // In D1, apply saved sub-window cursor indices once scene is started
-  if (dualState.mode === 'D1') {
+  // In D1, manage transition lock -> enteredMenuScene -> return to D2 only after real menu exit
+  if (dualState.mode === 'D1' && !dualState.pendingMode && !dualState.captureBotPending) {
     dualApplySavedWindowIndices();
-    // If player backed out of Scene_MenuBase to Scene_Map via B button
     try {
-      if (!dualState.pendingMode && !dualState.captureBotPending &&
-          typeof SceneManager !== 'undefined' && typeof Scene_Map !== 'undefined' &&
-          SceneManager._scene instanceof Scene_Map) {
+      const curSc = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+      if (isMenuScene(curSc)) {
+        if (!dualState.enteredMenuScene) {
+          dualState.enteredMenuScene = true;
+          dualState.pendingMenuEnter = false;
+          const sn = (curSc && curSc.constructor && curSc.constructor.name) ? curSc.constructor.name : 'Menu';
+          log('[DS] state D1 (' + sn + ') gameOnBottom=' + isGameOnBottom());
+        }
+      } else if (dualState.pendingMenuEnter) {
+        if (nowMs() >= dualState.pendingMenuDeadline) {
+          dualState.pendingMenuEnter = false;
+          const fb = dualState.pendingMenuPrevMode || 'A';
+          log('[DS] timeout waiting menu -> fallback ' + fb);
+          dualState.pendingMode = fb;
+        }
+      } else if (dualState.enteredMenuScene) {
+        dualState.enteredMenuScene = false;
         dualState.pendingMode = 'D2';
       }
     } catch (e) {}
@@ -389,19 +439,23 @@ function dualApplyPendingMode() {
   if (dualState.mode === next) return;
   try {
     dualReleaseActiveMouse();
-    const prevGame = (dualState.mode === 'B' || dualState.mode === 'D1') ? 'bot' : 'top';
+    const prevBottom = isGameOnBottom();
     dualState.mode = next;
+    if (next !== 'D1') {
+      dualState.pendingMenuEnter = false;
+      dualState.enteredMenuScene = false;
+    }
     dualSetTopBacklight(next !== 'B');
     dualSetBacklight(next !== 'C');
-    const nextGame = (next === 'B' || next === 'D1') ? 'bot' : 'top';
-    if (prevGame !== nextGame && mainGL && typeof mainGL.setPanelRegion === 'function') {
+    const nextBottom = isGameOnBottom();
+    if (prevBottom !== nextBottom && mainGL && typeof mainGL.setPanelRegion === 'function') {
       mainGL.setPanelRegion(dualGameRegion());
       if (typeof ensureMousePos === 'function') ensureMousePos();
     }
-    dualState.clearBothFrames = 3;
+    dualState.clearBothFrames = 4;
     dualState.dirty = true;
     dualState.forceFrames = 4;
-    log('DUAL mode -> ' + next);
+    log('[DS] mode -> ' + next + ' gameOnBottom=' + nextBottom);
   } catch (e) {
     log('DUAL mode switch error: ' + (e && e.stack ? e.stack : e));
   }
@@ -851,7 +905,7 @@ function dualNeedsDraw() {
     return true;
   }
   if (dualState.mode === 'C') return false;
-  if (dualState.mode === 'D1' || dualState.mode === 'D2') return true;
+  if (dualState.pendingMenuEnter) return true;
   return dualState.dirty || dualState.forceFrames > 0 || dualState.clearBothFrames > 0;
 }
 
@@ -1277,6 +1331,15 @@ function dualPresent() {
     } else if (dualState.mode === 'D2') {
       if (dualState.hasBotFreeze && dualState.botFreezeTex) {
         dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false);
+      } else {
+        pmz.bindFramebuffer(0x8D40, 0);
+        pmz.enable(0x0C11);
+        pmz.scissor(DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height);
+        pmz.viewport(DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height);
+        const cc2 = pmz.getFloatv(0x0C22, 4);
+        pmz.clearColor(0, 0, 0, 1);
+        pmz.clear(0x4000);
+        pmz.clearColor(cc2[0], cc2[1], cc2[2], cc2[3]);
       }
       const d2Tex = dualMakeCapsuleTex('d2CornerCanvas', 'd2CornerTex', '返回', 'rgba(20,26,36,0.82)', 'rgba(92,158,255,0.85)', 112);
       dualDrawQuad(st, d2Tex, DUAL_W - 124, DUAL_PANEL_H - 60, 112, 48, true);

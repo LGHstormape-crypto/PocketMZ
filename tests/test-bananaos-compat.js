@@ -361,4 +361,81 @@ dSandbox.SceneManager.goto(Scene_Title);
 dSandbox.dualApplyPendingMode();
 assert.strictEqual(dSandbox.dualHitButtonA(250, 700), 1);
 
+// 10. Targeted regressions: (a) 5-frame Scene_Menu transition lock, (b) 10-frame 0-redraw / 10-blit, (c) rapid tap debounce
+let rScene = new Scene_Map();
+let rCanvasDraws = 0;
+let rQuadBlits = 0;
+let rPushes = 0;
+const rGlCalls = [];
+const rSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => { rCanvasDraws++; }, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  pmz: {
+    createShader: () => 1, shaderSource: () => {}, compileShader: () => {}, createProgram: () => 1,
+    attachShader: () => {}, bindAttribLocation: () => {}, linkProgram: () => {}, deleteShader: () => {},
+    getProgramParameter: () => 1, createBuffer: () => 1, bindBuffer: () => {}, bufferData: () => {},
+    createTexture: () => 7, bindTexture: () => {}, texParameteri: () => {}, texImage2D: () => {},
+    copyTexSubImage2D: (...a) => rGlCalls.push(a),
+    getUniformLocation: () => 0, uniform1i: () => {}, activeTexture: () => {}, useProgram: () => {},
+    bindFramebuffer: () => {}, enable: () => {}, disable: () => {}, scissor: () => {}, viewport: () => {},
+    colorMask: () => {}, isEnabled: () => false, getIntegerv: () => [0], getFloatv: () => [0, 0, 0, 1],
+    blendFunc: () => {}, blendFuncSeparate: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    drawArrays: () => { rQuadBlits++; },
+  },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: () => {},
+  mousePress: () => {},
+  mouseRelease: () => {},
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: {
+    _scene: rScene,
+    _stack: [],
+    push: (C) => { rPushes++; /* delayed transition: _scene stays Scene_Map for 5 frames */ },
+    goto: (C) => { rScene = new C(); rSandbox.SceneManager._scene = rScene; },
+  },
+  $gameParty: { exists: () => true, _actors: [1], menuActor: () => ({ actorId: () => 1 }), setMenuActor: () => {} },
+  $gameActors: { actor: () => ({ actorId: () => 1 }) },
+  $gameMap: { isEventRunning: () => false },
+  $gameSystem: { isMenuEnabled: () => true },
+};
+vm.runInNewContext(dualSrc, rSandbox);
+// (c) Rapid taps on [游戏菜单] only trigger 1 push
+tNow += 500;
+rSandbox.dualHandleTouch({ type: 'touchstart', x: 250, y: 700, activeCount: 1, twoFinger: 0 });
+tNow += 30;
+rSandbox.dualHandleTouch({ type: 'touchend', x: 250, y: 700, activeCount: 0, twoFinger: 0 });
+rSandbox.dualHandleTouch({ type: 'touchstart', x: 250, y: 700, activeCount: 1, twoFinger: 0 });
+tNow += 30;
+rSandbox.dualHandleTouch({ type: 'touchend', x: 250, y: 700, activeCount: 0, twoFinger: 0 });
+rSandbox.dualPresent();
+assert.strictEqual(rPushes, 1, 'rapid taps on 游戏菜单 must trigger only once');
+// (a) 5 frames of Scene_Map before Scene_Menu arrives: D1 stays active, never kicked to D2
+for (let f = 0; f < 5; f++) {
+  tNow += 16;
+  rSandbox.dualApplyPendingMode();
+  assert.strictEqual(rSandbox.isGameOnBottom(), true, 'D1 must stay on bottom during 5 transition frames');
+}
+rScene = new Scene_Menu(); rSandbox.SceneManager._scene = rScene;
+tNow += 16;
+rSandbox.dualApplyPendingMode();
+assert.strictEqual(rSandbox.isGameOnBottom(), true, 'D1 must remain on bottom once Scene_Menu arrives');
+assert.strictEqual(rSandbox.dualGameRegion().glY, 0, 'D1 game region glY must be 0');
+// (b) 10 frames with dirty=false in Mode A: 0 canvas redraws, 10 GPU quad blits
+tNow += 500; rSandbox.dualSetMode('A'); rSandbox.dualApplyPendingMode();
+rSandbox.dualPresent(); // flush initial dirty=true
+rCanvasDraws = 0; rQuadBlits = 0;
+for (let f = 0; f < 10; f++) {
+  tNow += 16;
+  rSandbox.dualPresent();
+}
+assert.strictEqual(rCanvasDraws, 0, 'idle Mode A must perform 0 2D canvas redraws over 10 frames');
+assert.strictEqual(rQuadBlits, 10, 'idle Mode A must perform 10 GPU quad blits to keep GBM buffers synced');
+
 console.log('test-bananaos-compat: ok');
