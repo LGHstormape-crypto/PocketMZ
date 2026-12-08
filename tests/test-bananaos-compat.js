@@ -261,4 +261,104 @@ tNow += 40;
 menuSandbox.dualHandleTouch({ type: 'touchend', x: 800, y: 720, activeCount: 0, twoFinger: 0 });
 assert.deepStrictEqual(menuKeys, [27], 'tapping bottom right return must emit Escape');
 
+// 9. Mode A 5-button bar + Mode D (D1 -> lock D2 -> unlock D1 / fallback / safety guard / Scene_Title clear / return A)
+let dScene = null;
+let dStack = [];
+let dEventRunning = false;
+let dMenuEnabled = true;
+const dGlCalls = [];
+function Scene_Map() {}
+function Scene_MenuBase() {}
+function Scene_Menu() {}
+Scene_Menu.prototype = Object.create(Scene_MenuBase.prototype);
+Scene_Menu.prototype.constructor = Scene_Menu;
+function Scene_Item() { this._categoryWindow = { index: () => 2, select: (v) => { this._catSel = v; } }; }
+Scene_Item.prototype = Object.create(Scene_MenuBase.prototype);
+Scene_Item.prototype.constructor = Scene_Item;
+function Scene_Title() {}
+const dSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => {}, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  pmz: {
+    createShader: () => 1, shaderSource: () => {}, compileShader: () => {}, createProgram: () => 1,
+    attachShader: () => {}, bindAttribLocation: () => {}, linkProgram: () => {}, deleteShader: () => {},
+    getProgramParameter: () => 1, createBuffer: () => 1, bindBuffer: () => {}, bufferData: () => {},
+    createTexture: () => 7, bindTexture: () => {}, texParameteri: () => {}, texImage2D: () => {},
+    copyTexSubImage2D: (...a) => dGlCalls.push(['copyTexSubImage2D', ...a]),
+    getUniformLocation: () => 0, uniform1i: () => {}, activeTexture: () => {}, useProgram: () => {},
+    bindFramebuffer: () => {}, enable: () => {}, disable: () => {}, scissor: () => {}, viewport: () => {},
+    colorMask: () => {}, isEnabled: () => false, getIntegerv: () => [0], getFloatv: () => [0, 0, 0, 1],
+    blendFunc: () => {}, blendFuncSeparate: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    drawArrays: () => {},
+  },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: () => {},
+  mousePress: () => {},
+  mouseRelease: () => {},
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: {
+    _scene: new Scene_Map(),
+    _stack: dStack,
+    push: (C) => { dStack.push(dScene ? dScene.constructor : Scene_Map); dScene = new C(); dSandbox.SceneManager._scene = dScene; },
+    goto: (C) => { dScene = new C(); dSandbox.SceneManager._scene = dScene; },
+  },
+  $gameParty: { exists: () => true, _actors: [1], menuActor: () => ({ actorId: () => 1 }), setMenuActor: () => {} },
+  $gameActors: { actor: () => ({ actorId: () => 1 }) },
+  $gameMap: { isEventRunning: () => dEventRunning },
+  $gameSystem: { isMenuEnabled: () => dMenuEnabled },
+};
+dScene = dSandbox.SceneManager._scene;
+vm.runInNewContext(dualSrc, dSandbox);
+// 5-button bar hit test: 2nd button [游戏菜单]
+assert.strictEqual(dSandbox.dualHitButtonA(250, 700), 1, '5-button bar index 1 must be 游戏菜单');
+assert.strictEqual(dSandbox.dualHitButtonA(920, 700), 4, '5-button bar index 4 must be 息屏');
+// Enter Mode D from A on Scene_Map -> captures top & switches to D1
+tNow += 500;
+dSandbox.dualTriggerButtonA(1);
+dSandbox.dualPresent();
+assert(dGlCalls.some(c => c[0] === 'copyTexSubImage2D' && c[6] === 768), 'entering D1 must capture top panel glY=768');
+assert.strictEqual(dSandbox.dualGameRegion().glY, 0, 'D1 must render game menu on bottom glY=0');
+// Switch to Scene_Item and lock page to D2
+dSandbox.SceneManager.push(Scene_Item);
+dGlCalls.length = 0; tNow += 500;
+dSandbox.dualHandleTouch({ type: 'touchstart', x: 960, y: 30, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+dSandbox.dualHandleTouch({ type: 'touchend', x: 960, y: 30, activeCount: 0, twoFinger: 0 });
+dSandbox.dualPresent();
+assert(dGlCalls.some(c => c[0] === 'copyTexSubImage2D' && c[6] === 0), 'locking D1->D2 must capture bottom panel glY=0');
+assert.strictEqual(dSandbox.dualGameRegion().glY, 768, 'D2 must render game on top glY=768');
+assert(dSandbox.SceneManager._scene instanceof Scene_Map, 'D2 must return game to Scene_Map');
+// Safety guard: event running blocks unlocking D2 -> D1
+dEventRunning = true; tNow += 500;
+dSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 400, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+dSandbox.dualHandleTouch({ type: 'touchend', x: 400, y: 400, activeCount: 0, twoFinger: 0 });
+assert(dSandbox.SceneManager._scene instanceof Scene_Map, 'safety guard must block menu during event');
+// Unlock D2 -> restores Scene_Item
+dEventRunning = false; tNow += 500;
+dSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 400, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+dSandbox.dualHandleTouch({ type: 'touchend', x: 400, y: 400, activeCount: 0, twoFinger: 0 });
+dSandbox.dualPresent();
+assert(dSandbox.SceneManager._scene instanceof Scene_Item, 'tapping D2 body must restore Scene_Item');
+// Lock back to D2, then tap top-right [返回] -> returns to Mode A
+tNow += 500; dSandbox.dualLockMenuToD2(); dSandbox.dualPresent();
+tNow += 500;
+dSandbox.dualHandleTouch({ type: 'touchstart', x: 960, y: 30, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+dSandbox.dualHandleTouch({ type: 'touchend', x: 960, y: 30, activeCount: 0, twoFinger: 0 });
+dSandbox.dualApplyPendingMode();
+assert.strictEqual(dSandbox.dualGameRegion().glY, 768, 'returning from D2 to Mode A keeps game on top');
+// Scene_Title clears Mode D saved state
+dSandbox.SceneManager.goto(Scene_Title);
+dSandbox.dualApplyPendingMode();
+assert.strictEqual(dSandbox.dualHitButtonA(250, 700), 1);
+
 console.log('test-bananaos-compat: ok');

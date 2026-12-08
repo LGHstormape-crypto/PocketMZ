@@ -314,6 +314,10 @@ function handleInput(e) {
         const firstDown = !btnDown.has(b);
         btnDown.add(b);
         if (!HANDHELD_HOTKEYS && firstDown) {
+          if (typeof dualCheckCombo === 'function' && dualCheckCombo(b, true, btnDown)) {
+            releaseAllKeys(); releaseAllMouse();
+            return;
+          }
           if ((b === 'start' && btnDown.has('back')) || (b === 'back' && btnDown.has('start'))) {
             releaseAllKeys(); releaseAllMouse();
             quitCombo();
@@ -378,6 +382,11 @@ function handleInput(e) {
           }
         }
         return;
+      }
+      return; }
+    case 'syskey': {
+      if (typeof dualHandleSysKey === 'function') {
+        if (dualHandleSysKey(e, btnDown)) { releaseAllKeys(); releaseAllMouse(); }
       }
       return; }
     case 'touchstart': case 'touchmove': case 'touchend': {

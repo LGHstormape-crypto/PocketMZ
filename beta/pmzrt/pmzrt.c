@@ -69,10 +69,38 @@ static void pmz_touch_reset_state(void) {
   g_ts_prev_x = 0; g_ts_prev_y = 0; g_ts_prev_two = 0;
 }
 
+static int g_sk_fds[4] = { -1, -1, -1, -1 };
+static int g_sk_nfds = 0;
+
+static void pmz_syskey_close(void) {
+  for (int i = 0; i < g_sk_nfds; i++) {
+    if (g_sk_fds[i] >= 0) { close(g_sk_fds[i]); g_sk_fds[i] = -1; }
+  }
+  g_sk_nfds = 0;
+}
+
+static void pmz_syskey_open(void) {
+  pmz_syskey_close();
+  const char *dual = getenv("PMZ_DUAL_SCREEN");
+  const char *ev = getenv("PMZ_EVDEV_TOUCH");
+  if (!((dual && dual[0] == '1') || (ev && ev[0] == '1'))) return;
+  for (int i = 0; i < 32 && g_sk_nfds < 4; i++) {
+    char path[64];
+    snprintf(path, sizeof path, "/dev/input/event%d", i);
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) continue;
+    char nm[128] = "";
+    if (ioctl(fd, EVIOCGNAME(sizeof nm), nm) < 0) { close(fd); continue; }
+    if (!str_contains_ci(nm, "adc-keys-back") && !str_contains_ci(nm, "retrogame_joypad")) { close(fd); continue; }
+    g_sk_fds[g_sk_nfds++] = fd;
+  }
+}
+
 static void pmz_touch_close(void) {
   if (g_ts_fd >= 0) { close(g_ts_fd); g_ts_fd = -1; }
   g_ts_name[0] = '\0';
   pmz_touch_reset_state();
+  pmz_syskey_close();
 }
 
 static void pmz_touch_open(void) {
@@ -106,6 +134,7 @@ static void pmz_touch_open(void) {
     snprintf(g_ts_name, sizeof g_ts_name, "%s", nm);
     break;
   }
+  pmz_syskey_open();
 }
 
 static int has_gl_ext(const char *exts, const char *name) {
@@ -239,7 +268,39 @@ static void pmz_touch_emit(napi_env env, napi_value arr, uint32_t *n, const char
   push(env, arr, n, o);
 }
 
+static void pmz_syskey_poll(napi_env env, napi_value arr, uint32_t *n) {
+  struct input_event evs[32];
+  for (int k = 0; k < g_sk_nfds; k++) {
+    int fd = g_sk_fds[k];
+    if (fd < 0) continue;
+    for (;;) {
+      ssize_t rd = read(fd, evs, sizeof evs);
+      if (rd <= 0) break;
+      int nev = (int)(rd / sizeof(struct input_event));
+      for (int i = 0; i < nev; i++) {
+        struct input_event *ev = &evs[i];
+        if (ev->type == EV_KEY && (ev->value == 0 || ev->value == 1)) {
+          const char *kname = NULL;
+          if (ev->code == 0x135) kname = "back";
+          else if (ev->code == 0x13c) kname = "menu";
+          if (kname) {
+            napi_value o;
+            if (napi_create_object(env, &o) == napi_ok) {
+              set_str(env, o, "type", "syskey");
+              set_str(env, o, "key", kname);
+              set_int(env, o, "code", ev->code);
+              set_int(env, o, "down", ev->value);
+              push(env, arr, n, o);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 static void pmz_touch_poll(napi_env env, napi_value arr, uint32_t *n) {
+  pmz_syskey_poll(env, arr, n);
   if (g_ts_fd < 0) return;
   struct input_event evs[64];
   for (;;) {
