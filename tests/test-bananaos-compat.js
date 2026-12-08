@@ -60,4 +60,11 @@ const chrootSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-chroot.sh
 assert(chrootSrc.includes('_pmz_missing_alsa_lib'), 'pocketmz-chroot.sh must guard missing ALSA plugin libs');
 assert(chrootSrc.includes('/tmp/pmz-asound-hw.conf'), 'pocketmz-chroot.sh must synthesize fallback hw asound.conf');
 
+// 5. beta/run-pmzrun.sh binds host SDL2 & forwards SDL_KMSDRM_FIRST/REQUIRE_DRM_MASTER
+const betaRunSrc = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
+assert(betaRunSrc.includes('PMZ_HOST_SDL=1'), 'beta/run-pmzrun.sh must auto-enable PMZ_HOST_SDL for SDL_KMSDRM_FIRST');
+assert(betaRunSrc.includes('[ "$HOST_GL" = 1 ] || [ "${PMZ_HOST_SDL:-0}" = 1 ]'), 'PMZ_HOST_SDL must work independently of HOST_GL');
+assert(betaRunSrc.includes('SDL_KMSDRM_FIRST=$SDL_KMSDRM_FIRST'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_FIRST');
+assert(betaRunSrc.includes('SDL_KMSDRM_REQUIRE_DRM_MASTER=$SDL_KMSDRM_REQUIRE_DRM_MASTER'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_REQUIRE_DRM_MASTER');
+
 console.log('test-bananaos-compat: ok');
