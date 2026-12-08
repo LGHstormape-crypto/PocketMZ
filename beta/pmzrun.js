@@ -2152,6 +2152,7 @@ const DUAL_BTN_W = Math.floor((DUAL_W - DUAL_BTN_PAD * 2 - DUAL_BTN_GAP * (DUAL_
 const DUAL_TP_SENS = 1.4;
 const DUAL_TAP_MS = 220;
 const DUAL_TAP_DIST = 12;
+const DUAL_TOUCH_DEADZONE_PX = 8;
 const DUAL_DBL_TAP_MS = 250;
 const DUAL_SWITCH_DEBOUNCE_MS = 350;
 
@@ -2173,6 +2174,9 @@ const dualState = {
   startY: 0,
   lastX: 0,
   lastY: 0,
+  anchorX: 0,
+  anchorY: 0,
+  deadzoneBroken: false,
   totalDist: 0,
   lastTapAt: 0,
   dragActive: false,
@@ -2191,6 +2195,8 @@ const dualState = {
   menuDragActive: false,
   menuDragMoved: 0,
   menuDragLastY: 0,
+  menuAnchorY: 0,
+  menuDeadzoneBroken: false,
   menuDownAt: 0,
   glReady: false,
   glFailed: false,
@@ -2226,6 +2232,10 @@ const dualState = {
   captureTopPending: false,
   captureBotPending: false,
   afterCaptureAction: null,
+  d1MaskBotUntilReady: false,
+  d1MenuReadyForPresent: false,
+  d2MaskTopUntilReady: false,
+  d2TopReadyForPresent: false,
   lastSceneName: '',
   speedHooked: false,
   sysKeyDown: { back: false, menu: false },
@@ -2386,6 +2396,17 @@ function dualRestoreSavedMenuScene(snap) {
   }
 }
 
+function dualSuppressFade(sc) {
+  if (!sc) return;
+  try {
+    if (typeof sc._fadeDuration === 'number' && sc._fadeDuration > 0) sc._fadeDuration = 0;
+    if (typeof sc._fadeOpacity === 'number' && sc._fadeOpacity > 0) sc._fadeOpacity = 0;
+    if (typeof sc.updateFade === 'function' && sc._fadeSprite && typeof sc._fadeSprite.opacity === 'number') {
+      sc._fadeSprite.opacity = 0;
+    }
+  } catch (e) {}
+}
+
 function dualApplySavedWindowIndices() {
   if (!dualState.pendingRestoreMenu || !dualState.savedMenuState) return;
   try {
@@ -2393,10 +2414,15 @@ function dualApplySavedWindowIndices() {
     const sc = SceneManager._scene;
     if (typeof sc.isStarted === 'function' && !sc.isStarted()) return;
     dualState.pendingRestoreMenu = false;
+    dualSuppressFade(sc);
     const idx = dualState.savedMenuState.indices || {};
     const setIdx = (win, v) => {
       if (win && v >= 0 && typeof win.select === 'function') {
-        try { win.select(v); } catch (e) {}
+        try {
+          win.select(v);
+          if (typeof win.refresh === 'function') win.refresh();
+          if (typeof win.updateCursor === 'function') win.updateCursor();
+        } catch (e) {}
       }
     };
     setIdx(sc._commandWindow, idx.cmd);
@@ -2473,7 +2499,6 @@ function dualEnterModeDFromA() {
     } catch (e) {}
     log('[DS] state A->D1 (pending)');
     dualState.pendingMode = 'D1';
-    dualApplyPendingMode();
   };
   dualState.forceFrames = 4;
 }
@@ -2490,8 +2515,9 @@ function dualLockMenuToD2() {
   dualState.afterCaptureAction = () => {
     dualState.hasBotFreeze = true;
     dualReturnToMapFromMenu();
+    dualState.d2MaskTopUntilReady = !!dualState.topFreezeTex;
+    dualState.d2TopReadyForPresent = false;
     dualState.pendingMode = 'D2';
-    dualApplyPendingMode();
   };
   dualState.forceFrames = 4;
 }
@@ -2515,8 +2541,9 @@ function dualUnlockD2ToD1() {
   dualState.afterCaptureAction = () => {
     if (dualRestoreSavedMenuScene(dualState.savedMenuState)) {
       log('[DS] state D2->D1 (pending)');
+      dualState.d1MaskBotUntilReady = !!(dualState.hasBotFreeze && dualState.botFreezeTex);
+      dualState.d1MenuReadyForPresent = false;
       dualState.pendingMode = 'D1';
-      dualApplyPendingMode();
     } else {
       dualState.pendingMenuEnter = false;
     }
@@ -2578,6 +2605,11 @@ function dualApplyPendingMode() {
     try {
       const curSc = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
       if (isMenuScene(curSc)) {
+        const started = (typeof curSc.isStarted !== 'function' || curSc.isStarted());
+        if (started && !dualState.pendingRestoreMenu) {
+          dualSuppressFade(curSc);
+          if (dualState.d1MaskBotUntilReady) dualState.d1MenuReadyForPresent = true;
+        }
         if (!dualState.enteredMenuScene) {
           dualState.enteredMenuScene = true;
           dualState.pendingMenuEnter = false;
@@ -2587,13 +2619,29 @@ function dualApplyPendingMode() {
       } else if (dualState.pendingMenuEnter) {
         if (nowMs() >= dualState.pendingMenuDeadline) {
           dualState.pendingMenuEnter = false;
+          dualState.d1MaskBotUntilReady = false;
+          dualState.d1MenuReadyForPresent = false;
           const fb = dualState.pendingMenuPrevMode || 'A';
           log('[DS] timeout waiting menu -> fallback ' + fb);
           dualState.pendingMode = fb;
         }
       } else if (dualState.enteredMenuScene) {
         dualState.enteredMenuScene = false;
+        dualState.d2MaskTopUntilReady = !!dualState.topFreezeTex;
+        dualState.d2TopReadyForPresent = false;
         dualState.pendingMode = 'D2';
+      }
+    } catch (e) {}
+  }
+
+  // In D2, unmask top screen only once Scene_Map is ready
+  if (dualState.mode === 'D2' && !dualState.pendingMode && dualState.d2MaskTopUntilReady) {
+    try {
+      const curSc = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+      const scMap = typeof Scene_Map !== 'undefined' ? Scene_Map : globalThis.Scene_Map;
+      if (curSc && scMap && (curSc instanceof scMap) && (typeof curSc.isStarted !== 'function' || curSc.isStarted())) {
+        dualSuppressFade(curSc);
+        dualState.d2TopReadyForPresent = true;
       }
     } catch (e) {}
   }
@@ -2609,6 +2657,30 @@ function dualApplyPendingMode() {
     if (next !== 'D1') {
       dualState.pendingMenuEnter = false;
       dualState.enteredMenuScene = false;
+      dualState.d1MaskBotUntilReady = false;
+      dualState.d1MenuReadyForPresent = false;
+    } else {
+      try {
+        dualApplySavedWindowIndices();
+        const curSc = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        if (isMenuScene(curSc) && (typeof curSc.isStarted !== 'function' || curSc.isStarted()) && !dualState.pendingRestoreMenu) {
+          dualSuppressFade(curSc);
+          if (dualState.d1MaskBotUntilReady) dualState.d1MenuReadyForPresent = true;
+        }
+      } catch (e) {}
+    }
+    if (next !== 'D2') {
+      dualState.d2MaskTopUntilReady = false;
+      dualState.d2TopReadyForPresent = false;
+    } else if (dualState.d2MaskTopUntilReady) {
+      try {
+        const curSc = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        const scMap = typeof Scene_Map !== 'undefined' ? Scene_Map : globalThis.Scene_Map;
+        if (curSc && scMap && (curSc instanceof scMap) && (typeof curSc.isStarted !== 'function' || curSc.isStarted())) {
+          dualSuppressFade(curSc);
+          dualState.d2TopReadyForPresent = true;
+        }
+      } catch (e) {}
     }
     dualSetTopBacklight(next !== 'B');
     dualSetBacklight(next !== 'C');
@@ -2797,10 +2869,17 @@ function dualHandleMenuTouch(e) {
     dualState.menuDragActive = true;
     dualState.menuDragMoved = 0;
     dualState.menuDragLastY = ty;
+    dualState.menuAnchorY = ty;
+    dualState.menuDeadzoneBroken = false;
     dualState.menuDownAt = now;
     return;
   }
   if (e.type === 'touchmove' && dualState.menuDragActive) {
+    if (!dualState.menuDeadzoneBroken) {
+      if (Math.abs(ty - dualState.menuAnchorY) <= DUAL_TOUCH_DEADZONE_PX) return;
+      dualState.menuDeadzoneBroken = true;
+      dualState.menuDragLastY = dualState.menuAnchorY;
+    }
     const dy = ty - dualState.menuDragLastY;
     dualState.menuDragMoved += Math.abs(dy);
     dualState.menuDragLastY = ty;
@@ -2814,9 +2893,10 @@ function dualHandleMenuTouch(e) {
   if (e.type === 'touchend' && dualState.menuDragActive) {
     dualState.menuDragActive = false;
     if (dualState.menuDragMoved > 18 || (now - dualState.menuDownAt) > 450) return;
+    const hitY = dualState.menuDeadzoneBroken ? ty : dualState.menuAnchorY;
 
     const barY = DUAL_PANEL_H - 76;
-    if (ty >= barY) {
+    if (hitY >= barY) {
       if (tx < DUAL_W / 2) dualMenuTapKey(13);
       else dualMenuTapKey(27);
       dualState.dirty = true;
@@ -2825,10 +2905,10 @@ function dualHandleMenuTouch(e) {
     }
     const listY0 = 72;
     const rowH = 70;
-    if (ty >= listY0 && ty < barY) {
+    if (hitY >= listY0 && hitY < barY) {
       const parsed = dualParseMenuDom();
       const first = Math.floor(dualState.menuScroll);
-      const hitIdx = first + Math.floor((ty - listY0) / rowH);
+      const hitIdx = first + Math.floor((hitY - listY0) / rowH);
       if (hitIdx >= 0 && hitIdx < parsed.rows.length) {
         const curIdx = parsed.selIdx >= 0 ? parsed.selIdx : 0;
         const diff = hitIdx - curIdx;
@@ -2902,6 +2982,9 @@ function dualHandleTouch(e) {
       dualState.startY = ty;
       dualState.lastX = tx;
       dualState.lastY = ty;
+      dualState.anchorX = tx;
+      dualState.anchorY = ty;
+      dualState.deadzoneBroken = false;
       dualState.totalDist = 0;
       dualState.twoFingerSeen = !!e.twoFinger;
       dualState.twoFingerDownAt = e.twoFinger ? now : 0;
@@ -2930,6 +3013,9 @@ function dualHandleTouch(e) {
       dualState.twoFingerDownAt = now;
       return;
     }
+    dualState.anchorX = tx;
+    dualState.anchorY = ty;
+    dualState.deadzoneBroken = false;
     const pt = dualMapDirectToGame(tx, ty);
     moveMouseTo(pt.gx, pt.gy, now, true);
     dualState.touchDown = true;
@@ -2952,6 +3038,13 @@ function dualHandleTouch(e) {
     }
     if (dualState.mode === 'A') {
       if (dualState.twoFingerSeen) return;
+      if (!dualState.deadzoneBroken) {
+        const anchorDist = Math.hypot(tx - dualState.anchorX, ty - dualState.anchorY);
+        if (anchorDist <= DUAL_TOUCH_DEADZONE_PX) return;
+        dualState.deadzoneBroken = true;
+        dualState.lastX = dualState.anchorX;
+        dualState.lastY = dualState.anchorY;
+      }
       const dx = (tx - dualState.lastX) * DUAL_TP_SENS;
       const dy = (ty - dualState.lastY) * DUAL_TP_SENS;
       dualState.totalDist += Math.hypot(tx - dualState.lastX, ty - dualState.lastY);
@@ -2966,6 +3059,10 @@ function dualHandleTouch(e) {
     // Mode B / D1
     if (dualState.twoFingerSeen || !dualState.touchDown) return;
     if (dualHitCornerCapsule(tx, ty)) return;
+    if (!dualState.deadzoneBroken) {
+      if (Math.hypot(tx - dualState.anchorX, ty - dualState.anchorY) <= DUAL_TOUCH_DEADZONE_PX) return;
+      dualState.deadzoneBroken = true;
+    }
     const pt = dualMapDirectToGame(tx, ty);
     moveMouseTo(pt.gx, pt.gy, now, false);
     return;
@@ -3036,6 +3133,10 @@ function dualHandleTouch(e) {
     // Mode B / D1
     if (dualState.touchDown) {
       dualState.touchDown = false;
+      if (!dualState.deadzoneBroken) {
+        const pt = dualMapDirectToGame(dualState.anchorX, dualState.anchorY);
+        moveMouseTo(pt.gx, pt.gy, now, false);
+      }
       mouseRelease('dualtouch:left', 'left');
     }
   }
@@ -3070,7 +3171,7 @@ function dualNeedsDraw() {
     return true;
   }
   if (dualState.mode === 'C') return false;
-  if (dualState.pendingMenuEnter) return true;
+  if (dualState.pendingMenuEnter || dualState.d1MaskBotUntilReady || dualState.d2MaskTopUntilReady) return true;
   return dualState.dirty || dualState.forceFrames > 0 || dualState.clearBothFrames > 0;
 }
 
@@ -3388,10 +3489,11 @@ function dualRestoreGLState(gl, st) {
 }
 
 function dualDrawQuad(st, texId, x, y, w, h, blend, flipY) {
+  const rx = Math.round(x), ry = Math.round(y), rw = Math.round(w), rh = Math.round(h);
   pmz.bindFramebuffer(0x8D40, 0);
   pmz.enable(0x0C11);
-  pmz.scissor(x | 0, y | 0, w | 0, h | 0);
-  pmz.viewport(x | 0, y | 0, w | 0, h | 0);
+  pmz.scissor(rx, ry, rw, rh);
+  pmz.viewport(rx, ry, rw, rh);
   if (blend) { pmz.enable(0x0BE2); pmz.blendFunc(0x0302, 0x0303); }
   else pmz.disable(0x0BE2);
   pmz.disable(0x0B71);
@@ -3466,6 +3568,8 @@ function dualPresent() {
           dualState.pendingMenuDeadline = nowMs() + 2000;
           dualState.pendingMenuPrevMode = 'D2';
           dualState.enteredMenuScene = false;
+          dualState.d1MaskBotUntilReady = !!(dualState.hasBotFreeze && dualState.botFreezeTex);
+          dualState.d1MenuReadyForPresent = false;
           dualState.pendingMode = 'D1';
         }
       } catch (e) {}
@@ -3483,17 +3587,17 @@ function dualPresent() {
       } catch (e) {}
     }
 
+    if (dualState.mode === 'B') {
+      pmz.bindFramebuffer(0x8D40, 0);
+      pmz.enable(0x0C11);
+      pmz.scissor(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+      pmz.viewport(Math.round(DUAL_TOP_REG.x), Math.round(DUAL_TOP_REG.glY), Math.round(DUAL_TOP_REG.width), Math.round(DUAL_TOP_REG.height));
+      const cc = pmz.getFloatv(0x0C22, 4);
+      pmz.clearColor(0, 0, 0, 1);
+      pmz.clear(0x4000);
+      pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
+    }
     if (dualState.clearBothFrames > 0) {
-      if (dualState.mode === 'B') {
-        pmz.bindFramebuffer(0x8D40, 0);
-        pmz.enable(0x0C11);
-        pmz.scissor(DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height);
-        pmz.viewport(DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height);
-        const cc = pmz.getFloatv(0x0C22, 4);
-        pmz.clearColor(0, 0, 0, 1);
-        pmz.clear(0x4000);
-        pmz.clearColor(cc[0], cc[1], cc[2], cc[3]);
-      }
       dualState.clearBothFrames--;
     }
 
@@ -3523,16 +3627,32 @@ function dualPresent() {
       if (dualState.topFreezeTex) {
         dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL);
       }
+      if (dualState.d1MaskBotUntilReady) {
+        if (dualState.d1MenuReadyForPresent) {
+          dualState.d1MaskBotUntilReady = false;
+          dualState.d1MenuReadyForPresent = false;
+        } else if (dualState.hasBotFreeze && dualState.botFreezeTex) {
+          dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL);
+        }
+      }
       const d1Tex = dualMakeCapsuleTex('d1CornerCanvas', 'd1CornerTex', '锁页回上', 'rgba(20,26,36,0.84)', 'rgba(242,189,56,0.9)', 144);
       dualDrawQuad(st, d1Tex, DUAL_W - 156, DUAL_PANEL_H - 60, 144, 48, true, false);
     } else if (dualState.mode === 'D2') {
+      if (dualState.d2MaskTopUntilReady) {
+        if (dualState.d2TopReadyForPresent) {
+          dualState.d2MaskTopUntilReady = false;
+          dualState.d2TopReadyForPresent = false;
+        } else if (dualState.topFreezeTex) {
+          dualDrawQuad(st, dualState.topFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.topFreezeFromGL);
+        }
+      }
       if (dualState.hasBotFreeze && dualState.botFreezeTex) {
         dualDrawQuad(st, dualState.botFreezeTex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, !!dualState.botFreezeFromGL);
       } else {
         pmz.bindFramebuffer(0x8D40, 0);
         pmz.enable(0x0C11);
-        pmz.scissor(DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height);
-        pmz.viewport(DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height);
+        pmz.scissor(Math.round(DUAL_BOT_REG.x), Math.round(DUAL_BOT_REG.glY), Math.round(DUAL_BOT_REG.width), Math.round(DUAL_BOT_REG.height));
+        pmz.viewport(Math.round(DUAL_BOT_REG.x), Math.round(DUAL_BOT_REG.glY), Math.round(DUAL_BOT_REG.width), Math.round(DUAL_BOT_REG.height));
         const cc2 = pmz.getFloatv(0x0C22, 4);
         pmz.clearColor(0, 0, 0, 1);
         pmz.clear(0x4000);
@@ -3553,8 +3673,6 @@ function dualPresent() {
       const fn = dualState.afterCaptureAction;
       dualState.afterCaptureAction = null;
       fn();
-    } else if (dualState.pendingMode) {
-      dualApplyPendingMode();
     }
   } catch (e) {
     log('DUAL present error: ' + (e && e.stack ? e.stack : e));

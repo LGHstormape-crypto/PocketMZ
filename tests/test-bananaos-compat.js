@@ -323,6 +323,7 @@ assert.strictEqual(dSandbox.dualHitButtonA(920, 700), 4, '5-button bar index 4 m
 tNow += 500;
 dSandbox.dualTriggerButtonA(1);
 dSandbox.dualPresent();
+dSandbox.dualApplyPendingMode();
 assert(dGlCalls.some(c => c[0] === 'copyTexSubImage2D' && c[6] === 768), 'entering D1 must capture top panel glY=768');
 assert.strictEqual(dSandbox.dualGameRegion().glY, 0, 'D1 must render game menu on bottom glY=0');
 // Switch to Scene_Item and lock page to D2
@@ -332,6 +333,7 @@ dSandbox.dualHandleTouch({ type: 'touchstart', x: 960, y: 30, activeCount: 1, tw
 tNow += 40;
 dSandbox.dualHandleTouch({ type: 'touchend', x: 960, y: 30, activeCount: 0, twoFinger: 0 });
 dSandbox.dualPresent();
+dSandbox.dualApplyPendingMode();
 assert(dGlCalls.some(c => c[0] === 'copyTexSubImage2D' && c[6] === 0), 'locking D1->D2 must capture bottom panel glY=0');
 assert.strictEqual(dSandbox.dualGameRegion().glY, 768, 'D2 must render game on top glY=768');
 assert(dSandbox.SceneManager._scene instanceof Scene_Map, 'D2 must return game to Scene_Map');
@@ -347,9 +349,10 @@ dSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 400, activeCount: 1, t
 tNow += 40;
 dSandbox.dualHandleTouch({ type: 'touchend', x: 400, y: 400, activeCount: 0, twoFinger: 0 });
 dSandbox.dualPresent();
+dSandbox.dualApplyPendingMode();
 assert(dSandbox.SceneManager._scene instanceof Scene_Item, 'tapping D2 body must restore Scene_Item');
 // Lock back to D2, then tap top-right [返回] -> returns to Mode A
-tNow += 500; dSandbox.dualLockMenuToD2(); dSandbox.dualPresent();
+tNow += 500; dSandbox.dualLockMenuToD2(); dSandbox.dualPresent(); dSandbox.dualApplyPendingMode();
 tNow += 500;
 dSandbox.dualHandleTouch({ type: 'touchstart', x: 960, y: 30, activeCount: 1, twoFinger: 0 });
 tNow += 40;
@@ -516,11 +519,140 @@ const nextMenu = new Scene_Menu();
 fSandbox.SceneManager._nextScene = nextMenu;
 fSandbox.dualPresent();
 assert(fCopies.some((c) => c[5] === 768), 'D2->_nextScene(Scene_Menu) must capture top region (glY=768)');
-assert.strictEqual(fSandbox.isGameOnBottom(), true, 'D2->_nextScene(Scene_Menu) must switch to D1 on bottom');
+assert.strictEqual(fSandbox.isGameOnBottom(), false, 'D2->_nextScene(Scene_Menu) must NOT switch panelRegion mid-frame before swap');
 fScene = nextMenu; fSandbox.SceneManager._scene = fScene; fSandbox.SceneManager._nextScene = null;
 tNow += 16;
 fSandbox.dualApplyPendingMode();
-assert.strictEqual(fSandbox.isGameOnBottom(), true, 'D1 must stay on bottom after _scene transitions to Scene_Menu');
+assert.strictEqual(fSandbox.isGameOnBottom(), true, 'D1 must switch atomically at next frame start');
 assert.strictEqual(fSandbox.dualGameRegion().glY, 0, 'D1 game region glY must be 0');
+
+// 12. Jitter elimination regressions: (a) GT911 8px deadzone, (b) D2->D1 transition masking, (c) integer rect alignment
+// (a) GT911 deadzone in Mode B direct touch
+let jMoves = [];
+let jReleases = [];
+let jScene = new Scene_Map();
+const jSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => false,
+  doc: { createElement: () => ({ width: 1024, height: 768, getContext: () => ({ clearRect: () => {}, fillRect: () => {}, strokeRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {}, fill: () => {}, fillText: () => {}, getImageData: () => ({ data: new Uint8Array(1024 * 768 * 4) }) }) }) },
+  pmz: fSandbox.pmz,
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 768, right: 1024, bottom: 1536, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: (x, y, now, force) => { jMoves.push({ x, y, force }); },
+  mousePress: () => {},
+  mouseRelease: (src, which) => { jReleases.push({ src, which }); },
+  Scene_Map, Scene_MenuBase, Scene_Menu, Scene_Item, Scene_Title,
+  SceneManager: {
+    _scene: jScene,
+    _nextScene: null,
+    _stack: [],
+    push: (C) => { jScene = new C(); jSandbox.SceneManager._scene = jScene; },
+    goto: (C) => { jScene = new C(); jSandbox.SceneManager._scene = jScene; },
+  },
+  $gameParty: { exists: () => true, _actors: [1], menuActor: () => ({ actorId: () => 1 }), setMenuActor: () => {} },
+  $gameActors: { actor: () => ({ actorId: () => 1 }) },
+  $gameMap: { isEventRunning: () => false },
+  $gameSystem: { isMenuEnabled: () => true },
+};
+vm.runInNewContext(dualSrc, jSandbox);
+tNow += 500;
+jSandbox.dualSetMode('B');
+jSandbox.dualApplyPendingMode();
+jMoves = []; jReleases = [];
+jSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 300, activeCount: 1, twoFinger: 0 });
+assert.strictEqual(jMoves.length, 1);
+assert.strictEqual(jMoves[0].x, 400);
+assert.strictEqual(jMoves[0].y, 1068);
+jMoves = [];
+jSandbox.dualHandleTouch({ type: 'touchmove', x: 403, y: 302, activeCount: 1, twoFinger: 0 });
+jSandbox.dualHandleTouch({ type: 'touchmove', x: 398, y: 299, activeCount: 1, twoFinger: 0 });
+assert.strictEqual(jMoves.length, 0, 'GT911 sub-8px jitter must not emit mousemove');
+jSandbox.dualHandleTouch({ type: 'touchend', x: 404, y: 301, activeCount: 0, twoFinger: 0 });
+assert.strictEqual(jMoves[jMoves.length - 1].x, 400, 'touchend inside deadzone must keep anchor x=400');
+assert.strictEqual(jMoves[jMoves.length - 1].y, 1068, 'touchend inside deadzone must keep anchor y=1068');
+assert.strictEqual(jReleases.length, 1);
+// Move beyond 8px deadzone triggers normal movement
+jMoves = [];
+jSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 300, activeCount: 1, twoFinger: 0 });
+jMoves = [];
+jSandbox.dualHandleTouch({ type: 'touchmove', x: 420, y: 300, activeCount: 1, twoFinger: 0 });
+assert.strictEqual(jMoves.length, 1, 'movement > 8px deadzone must emit mousemove');
+assert.strictEqual(jMoves[0].x, 420);
+jSandbox.dualHandleTouch({ type: 'touchend', x: 420, y: 300, activeCount: 0, twoFinger: 0 });
+
+// (b) D2->D1 transition masking holds botFreezeTex until menu is started and fade is suppressed
+const maskDraws = [];
+const mSandbox = Object.assign({}, jSandbox, {
+  isMenuOpen: () => false,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  pmz: Object.assign({}, fSandbox.pmz, {
+    scissor: (x, y, w, h) => maskDraws.push({ x, y, w, h }),
+  }),
+  SceneManager: {
+    _scene: new Scene_Map(),
+    _nextScene: null,
+    _stack: [],
+    push: () => {},
+    goto: () => { /* delayed transition: _scene stays Scene_Map */ },
+  },
+});
+vm.runInNewContext(dualSrc, mSandbox);
+tNow += 500;
+mSandbox.dualEnterModeDFromA();
+mSandbox.dualPresent();
+mSandbox.dualApplyPendingMode();
+mSandbox.SceneManager._scene = new Scene_Menu();
+mSandbox.dualApplyPendingMode();
+tNow += 500;
+mSandbox.dualLockMenuToD2();
+mSandbox.dualPresent();
+mSandbox.SceneManager._scene = new Scene_Map();
+mSandbox.dualApplyPendingMode();
+// Now in D2 with hasBotFreeze=true; tap D2 body to enter D1 while _scene lags behind
+tNow += 500;
+mSandbox.dualHandleTouch({ type: 'touchstart', x: 400, y: 300, activeCount: 1, twoFinger: 0 });
+tNow += 30;
+mSandbox.dualHandleTouch({ type: 'touchend', x: 400, y: 300, activeCount: 0, twoFinger: 0 });
+mSandbox.dualPresent();
+mSandbox.dualApplyPendingMode();
+// Frame 1: _scene is still Scene_Map -> bottom must be masked with botFreezeTex (full 1024x768 at y=0)
+maskDraws.length = 0;
+mSandbox.dualPresent();
+assert(maskDraws.some((d) => d.x === 0 && d.y === 0 && d.w === 1024 && d.h === 768), 'D2->D1 frame 1 must mask bottom with botFreezeTex');
+// Frame 2: _scene is Scene_Menu but not started yet -> still masked
+const unstartedMenu = new Scene_Menu();
+unstartedMenu.isStarted = () => false;
+unstartedMenu._fadeDuration = 24;
+unstartedMenu._fadeOpacity = 255;
+mSandbox.SceneManager._scene = unstartedMenu;
+mSandbox.dualApplyPendingMode();
+maskDraws.length = 0;
+mSandbox.dualPresent();
+assert(maskDraws.some((d) => d.x === 0 && d.y === 0 && d.w === 1024 && d.h === 768), 'D2->D1 unstarted menu must stay masked');
+// Frame 3: _scene.isStarted() -> true -> fade suppressed to 0 and bottom mask released
+unstartedMenu.isStarted = () => true;
+mSandbox.dualApplyPendingMode();
+assert.strictEqual(unstartedMenu._fadeDuration, 0, 'D2->D1 restored menu must suppress _fadeDuration');
+assert.strictEqual(unstartedMenu._fadeOpacity, 0, 'D2->D1 restored menu must suppress _fadeOpacity');
+maskDraws.length = 0;
+mSandbox.dualPresent();
+assert(!maskDraws.some((d) => d.x === 0 && d.y === 0 && d.w === 1024 && d.h === 768), 'D2->D1 ready menu frame must unmask bottom');
+
+// (c) Integer pixel alignment of computeDisplayRect in fit/integer modes
+const webglSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'pmzrt', 'webgl.js'), 'utf8');
+const wSandbox = { module: { exports: {} }, exports: {}, console, Math, Number, Array, Object, Uint8Array, Float32Array };
+vm.runInNewContext(webglSrc, wSandbox);
+const computeDisplayRect = wSandbox.module.exports.computeDisplayRect || wSandbox.computeDisplayRect;
+assert.strictEqual(typeof computeDisplayRect, 'function');
+for (const dm of ['fit', 'integer', 'cover']) {
+  const r = computeDisplayRect(1024, 1536, 816, 624, 816, 624, dm, { x: 0, y: 0, width: 1024, height: 768, glY: 768 });
+  assert(Number.isInteger(r.left) && Number.isInteger(r.top) && Number.isInteger(r.width) && Number.isInteger(r.height), dm + ' rect must be integer aligned');
+  assert(Number.isInteger(r.glOx) && Number.isInteger(r.glOy), dm + ' glOx/glOy must be integer aligned');
+}
 
 console.log('test-bananaos-compat: ok');

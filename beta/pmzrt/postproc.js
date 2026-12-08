@@ -282,7 +282,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const reg = gl._panelRegion;
       if (reg) {
         pmz.enable(0x0C11);
-        pmz.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+        pmz.scissor(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
       } else if (prevScissor) {
         pmz.disable(0x0C11);
       }
@@ -293,7 +293,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 
       if (reg) {
-        pmz.viewport(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+        pmz.viewport(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
       } else {
         pmz.viewport(0, 0, dw, dh);
       }

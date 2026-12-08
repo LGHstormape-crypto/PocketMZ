@@ -141,7 +141,8 @@ function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, region) {
     const k = Math.floor(Math.min(rw / gw, rh / gh));
     if (k >= 1) {
       const w = gw * k, h = gh * k;
-      const lx = (rw - w) / 2, ly = (rh - h) / 2;
+      const lx = reg ? Math.round((rw - w) / 2) : (rw - w) / 2;
+      const ly = reg ? Math.round((rh - h) / 2) : (rh - h) / 2;
       return {
         mode: 'integer', effectiveMode: 'integer', k,
         left: rx + lx, top: ry + ly, width: w, height: h,
@@ -151,12 +152,14 @@ function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, region) {
     }
   }
   const s = Math.min(rw / cw, rh / ch);
-  const w = cw * s, h = ch * s;
-  const lx = (rw - w) / 2, ly = (rh - h) / 2;
+  const w = reg ? Math.round(cw * s) : cw * s;
+  const h = reg ? Math.round(ch * s) : ch * s;
+  const lx = reg ? Math.round((rw - w) / 2) : (rw - w) / 2;
+  const ly = reg ? Math.round((rh - h) / 2) : (rh - h) / 2;
   return {
     mode: m, effectiveMode: 'fit', k: 0,
     left: rx + lx, top: ry + ly, width: w, height: h,
-    sx: s, sy: s, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
+    sx: reg ? (w / cw) : s, sy: reg ? (h / ch) : s, ox: rx + lx, oy: ry + ly, glOx: rx + lx, glOy: rglY + ly,
     sampling: 'linear',
   };
 }
@@ -356,8 +359,8 @@ class WebGLRenderingContext {
     const reg = this._panelRegion;
     if (reg) {
       p.enable(GL.SCISSOR_TEST);
-      p.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
-      p.viewport(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+      p.scissor(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
+      p.viewport(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
     } else {
       if (prevScissor) p.disable(GL.SCISSOR_TEST);
       p.viewport(0, 0, this._dw, this._dh);
