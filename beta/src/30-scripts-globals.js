@@ -330,6 +330,16 @@ function overlayFrame(gameDrew, now) {
     const R0 = MV ? Graphics._renderer : Graphics.app.renderer, last0 = R0._lastObjectRendered; ovSprite.alpha = 0; ovTex.baseTexture.update();
     (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R0, ovCont, undefined, false); R0._lastObjectRendered = last0; ovSprite.alpha = 1;
   }
+  if (typeof dualMenuSuppressOverlay === 'function' && dualMenuSuppressOverlay()) {
+    if (ov && ovWasVis) {
+      ovWasVis = false; ovLastInterSig = ''; ovLastFpsSig = '';
+      if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') {
+        mainGL._clearFrames = Math.max(mainGL._clearFrames || 0, 2);
+      }
+      return true;
+    }
+    return false;
+  }
   const forceRedraw = !gameDrew && !!globalThis.PMZ_FORCE_REDRAW;
   if (forceRedraw) globalThis.PMZ_FORCE_REDRAW = false;
   const sig = ovScanSig(doc, getCursor);

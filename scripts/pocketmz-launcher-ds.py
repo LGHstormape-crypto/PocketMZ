@@ -39,12 +39,17 @@ TOP_Y = 0
 BOT_Y = PANEL_H
 
 sdl2 = None
+sdlimg = None
 ttf = None
 if not SELFTEST:
     sys.path.insert(0, os.path.join(HERE, "vendor"))
     os.environ.setdefault("PYSDL2_DLL_PATH", "/usr/lib:/usr/lib/aarch64-linux-gnu:/usr/local/lib:/lib/aarch64-linux-gnu")
     os.environ["SDL_VIDEO_WAYLAND_WMCLASS"] = "pocketmz-menu"
     import sdl2
+    try:
+        import sdl2.sdlimage as sdlimg
+    except Exception:
+        sdlimg = None
     import sdl2.sdlttf as ttf
 
 FONT_CANDIDATES = [
@@ -284,35 +289,158 @@ def detect_storage_label(gdir):
     return os.path.dirname(gdir)
 
 
-def find_title_image(g):
+def detect_game_base(g):
     gdir = g.get("dir") or ""
     if not gdir or not os.path.isdir(gdir):
-        return None
-    sub = "www/img/titles1" if g.get("engine") == "MV" else "img/titles1"
-    td = os.path.join(gdir, sub)
-    if not os.path.isdir(td):
-        td = os.path.join(gdir, "img/titles1")
-    if not os.path.isdir(td):
-        return None
+        return ""
+    if os.path.isdir(os.path.join(gdir, "www", "data")):
+        return os.path.join(gdir, "www")
+    return gdir
+
+
+def read_system_meta(base):
+    if not base:
+        return "", False, ""
+    sp = os.path.join(base, "data", "System.json")
+    if not os.path.isfile(sp):
+        return "", False, ""
     try:
-        for fn in sorted(os.listdir(td)):
-            low = fn.lower()
-            if low.endswith(".png"):
-                return os.path.join(td, fn)
+        with open(sp, "r", encoding="utf-8-sig") as f:
+            sd = json.load(f)
+        return (
+            str(sd.get("title1Name") or ""),
+            bool(sd.get("hasEncryptedImages", False)),
+            str(sd.get("encryptionKey") or "").strip(),
+        )
     except Exception:
-        pass
-    return None
+        return "", False, ""
 
 
-# ---------- Minimal pure-Python PNG decoder (8-bit RGB/RGBA/Grayscale) ----------
-def decode_png_rgba(path, max_dim=1024):
+def compute_fit_rect(src_w, src_h, box_x, box_y, box_w, box_h):
+    if src_w <= 0 or src_h <= 0 or box_w <= 0 or box_h <= 0:
+        return box_x, box_y, 0, 0
+    sc = min(float(box_w) / src_w, float(box_h) / src_h)
+    dw = max(1, int(round(src_w * sc)))
+    dh = max(1, int(round(src_h * sc)))
+    dx = box_x + (box_w - dw) // 2
+    dy = box_y + (box_h - dh) // 2
+    return dx, dy, dw, dh
+
+
+def decrypt_rpgm_bytes(data, hex_key):
+    if not data or len(data) <= 32:
+        return data
+    if data[:4] != b"RPGM":
+        return data
+    try:
+        kb = bytes.fromhex(hex_key)
+    except Exception:
+        return data
+    if len(kb) < 16:
+        return data
+    hdr = bytes(data[16 + i] ^ kb[i] for i in range(16))
+    return hdr + data[32:]
+
+
+_IMG_EXTS = (".png", ".rpgmvp", ".png_", ".jpg", ".jpeg")
+
+
+def resolve_title_image(g):
+    base = detect_game_base(g)
+    if not base:
+        return None, ""
+    t1_name, _, enc_key = read_system_meta(base)
+    tdir = os.path.join(base, "img", "titles1")
+    if os.path.isdir(tdir):
+        try:
+            entries = sorted(os.listdir(tdir))
+        except Exception:
+            entries = []
+        if t1_name:
+            low_map = {fn.lower(): fn for fn in entries}
+            t1_low = t1_name.lower()
+            for ext in _IMG_EXTS:
+                hit = low_map.get(t1_low + ext)
+                if hit:
+                    return os.path.join(tdir, hit), enc_key
+        for fn in entries:
+            if fn.lower().endswith(_IMG_EXTS):
+                return os.path.join(tdir, fn), enc_key
+    idir = os.path.join(base, "icon")
+    if os.path.isdir(idir):
+        for fn in ("icon.png", "icon.rpgmvp", "icon.png_"):
+            ip = os.path.join(idir, fn)
+            if os.path.isfile(ip):
+                return ip, enc_key
+    return None, enc_key
+
+
+def load_image_bytes_for_game(path, enc_key=""):
     try:
         with open(path, "rb") as f:
-            data = f.read(4 * 1024 * 1024)
+            raw = f.read(8 * 1024 * 1024)
+    except Exception:
+        return None
+    low = path.lower()
+    if low.endswith((".rpgmvp", ".png_")) or raw[:4] == b"RPGM":
+        return decrypt_rpgm_bytes(raw, enc_key)
+    return raw
+
+
+# ---------- Pure-Python PNG decoder (RGB/RGBA/Gray/PLTE+tRNS, non-interlaced & Adam7) ----------
+def _paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+
+
+def _unfilter_scanlines(raw, w, h, bpp):
+    stride = (w * bpp + 7) // 8 if bpp < 8 else w * (bpp // 8)
+    fstep = max(1, bpp // 8)
+    if len(raw) < h * (stride + 1):
+        return None
+    recon = bytearray(h * stride)
+    prev = bytearray(stride)
+    idx = 0
+    for y in range(h):
+        ft = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx:idx + stride])
+        idx += stride
+        if ft == 1:
+            for i in range(fstep, stride):
+                row[i] = (row[i] + row[i - fstep]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                a = row[i - fstep] if i >= fstep else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = row[i - fstep] if i >= fstep else 0
+                b = prev[i]
+                c = prev[i - fstep] if i >= fstep else 0
+                row[i] = (row[i] + _paeth(a, b, c)) & 0xFF
+        recon[y * stride:(y + 1) * stride] = row
+        prev = row
+    return recon, stride
+
+
+def decode_png_rgba(src, max_dim=2048):
+    try:
+        if isinstance(src, (bytes, bytearray)):
+            data = bytes(src)
+        else:
+            with open(src, "rb") as f:
+                data = f.read(8 * 1024 * 1024)
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
             return None
         pos = 8
-        w = h = bit = ctype = 0
+        w = h = bit = ctype = inter = 0
+        plte = b""
+        trns = b""
         idat = bytearray()
         while pos + 8 <= len(data):
             ln, kind = struct.unpack(">I4s", data[pos:pos + 8])
@@ -321,63 +449,82 @@ def decode_png_rgba(path, max_dim=1024):
             pos += ln + 4
             if kind == b"IHDR":
                 w, h, bit, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", chunk)
-                if bit != 8 or comp != 0 or filt != 0 or inter != 0 or w <= 0 or h <= 0 or w > max_dim or h > max_dim:
+                if comp != 0 or filt != 0 or inter not in (0, 1) or w <= 0 or h <= 0 or w > max_dim or h > max_dim:
                     return None
+                if bit != 8 and not (ctype == 3 and bit in (1, 2, 4, 8)):
+                    return None
+            elif kind == b"PLTE":
+                plte = chunk
+            elif kind == b"tRNS":
+                trns = chunk
             elif kind == b"IDAT":
                 idat.extend(chunk)
             elif kind == b"IEND":
                 break
-        bpp = {0: 1, 2: 3, 3: 0, 4: 2, 6: 4}.get(ctype, 0)
-        if bpp == 0 or not idat:
+        ch_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+        ch = ch_map.get(ctype, 0)
+        if ch == 0 or not idat or (ctype == 3 and not plte):
             return None
         raw = zlib.decompress(bytes(idat))
-        stride = w * bpp
-        if len(raw) < h * (stride + 1):
-            return None
-        recon = bytearray(h * stride)
-        prev = bytearray(stride)
-        idx = 0
-        for y in range(h):
-            ft = raw[idx]
-            idx += 1
-            row = bytearray(raw[idx:idx + stride])
-            idx += stride
-            if ft == 1:
-                for i in range(bpp, stride):
-                    row[i] = (row[i] + row[i - bpp]) & 0xFF
-            elif ft == 2:
-                for i in range(stride):
-                    row[i] = (row[i] + prev[i]) & 0xFF
-            elif ft == 3:
-                for i in range(stride):
-                    a = row[i - bpp] if i >= bpp else 0
-                    row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
-            elif ft == 4:
-                for i in range(stride):
-                    a = row[i - bpp] if i >= bpp else 0
-                    b = prev[i]
-                    c = prev[i - bpp] if i >= bpp else 0
-                    p = a + b - c
-                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                    row[i] = (row[i] + pr) & 0xFF
-            recon[y * stride:(y + 1) * stride] = row
-            prev = row
+        bpp = bit * ch
         out = bytearray(w * h * 4)
-        if ctype == 6:
-            out[:] = recon
-        elif ctype == 2:
-            for i in range(w * h):
-                out[i * 4:i * 4 + 3] = recon[i * 3:i * 3 + 3]
-                out[i * 4 + 3] = 255
-        elif ctype == 0:
-            for i in range(w * h):
-                v = recon[i]
-                out[i * 4:i * 4 + 4] = bytes((v, v, v, 255))
-        elif ctype == 4:
-            for i in range(w * h):
-                v, a = recon[i * 2], recon[i * 2 + 1]
-                out[i * 4:i * 4 + 4] = bytes((v, v, v, a))
+
+        def write_px(px_idx, row_bytes, col_x):
+            o = px_idx * 4
+            if ctype == 6:
+                out[o:o + 4] = row_bytes[col_x * 4:col_x * 4 + 4]
+            elif ctype == 2:
+                out[o:o + 3] = row_bytes[col_x * 3:col_x * 3 + 3]
+                out[o + 3] = 255
+            elif ctype == 0:
+                v = row_bytes[col_x]
+                out[o:o + 4] = bytes((v, v, v, 255))
+            elif ctype == 4:
+                v, a = row_bytes[col_x * 2], row_bytes[col_x * 2 + 1]
+                out[o:o + 4] = bytes((v, v, v, a))
+            elif ctype == 3:
+                if bit == 8:
+                    pi = row_bytes[col_x]
+                else:
+                    ppb = 8 // bit
+                    mask = (1 << bit) - 1
+                    shift = (ppb - 1 - (col_x % ppb)) * bit
+                    pi = (row_bytes[col_x // ppb] >> shift) & mask
+                po = pi * 3
+                if po + 3 <= len(plte):
+                    out[o:o + 3] = plte[po:po + 3]
+                    out[o + 3] = trns[pi] if pi < len(trns) else 255
+
+        if inter == 0:
+            res = _unfilter_scanlines(raw, w, h, bpp)
+            if not res:
+                return None
+            recon, stride = res
+            for y in range(h):
+                rb = recon[y * stride:(y + 1) * stride]
+                base_px = y * w
+                for x in range(w):
+                    write_px(base_px + x, rb, x)
+        else:
+            passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+            off = 0
+            for x0, y0, xs, ys in passes:
+                pw = (w - x0 + xs - 1) // xs if w > x0 else 0
+                ph = (h - y0 + ys - 1) // ys if h > y0 else 0
+                if pw <= 0 or ph <= 0:
+                    continue
+                pstride = (pw * bpp + 7) // 8 if bpp < 8 else pw * (bpp // 8)
+                need = ph * (pstride + 1)
+                res = _unfilter_scanlines(raw[off:off + need], pw, ph, bpp)
+                if not res:
+                    return None
+                recon, _ = res
+                off += need
+                for py in range(ph):
+                    rb = recon[py * pstride:(py + 1) * pstride]
+                    dy = y0 + py * ys
+                    for px in range(pw):
+                        write_px(dy * w + (x0 + px * xs), rb, px)
         return w, h, bytes(out)
     except Exception:
         return None
@@ -609,6 +756,11 @@ class DualLauncher:
     def _init_sdl(self):
         sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_EVENTS)
         ttf.TTF_Init()
+        if sdlimg:
+            try:
+                sdlimg.IMG_Init(sdlimg.IMG_INIT_PNG | sdlimg.IMG_INIT_JPG)
+            except Exception:
+                pass
         if os.path.exists(GAMEPAD_DB):
             sdl2.SDL_GameControllerAddMappingsFromFile(GAMEPAD_DB.encode("utf-8"))
         self.win = sdl2.SDL_CreateWindow(
@@ -721,22 +873,48 @@ class DualLauncher:
     def _title_tex(self, g):
         gid = g.get("id")
         if gid in self.title_tex_cache:
-            return self.title_tex_cache[gid]
+            val = self.title_tex_cache.pop(gid)
+            self.title_tex_cache[gid] = val
+            return val
+        if len(self.title_tex_cache) >= 24:
+            old_k = next(iter(self.title_tex_cache))
+            old_v = self.title_tex_cache.pop(old_k)
+            if old_v:
+                sdl2.SDL_DestroyTexture(old_v[0])
         self.title_tex_cache[gid] = None
-        p = find_title_image(g)
+        p, enc_key = resolve_title_image(g)
         if not p:
             return None
-        dec = decode_png_rgba(p)
-        if not dec:
+        img_bytes = load_image_bytes_for_game(p, enc_key)
+        if not img_bytes:
             return None
-        w, h, rgba = dec
-        surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
-            ctypes.c_char_p(rgba), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_RGBA32
-        )
+        surf = None
+        if sdlimg:
+            try:
+                rw = sdl2.SDL_RWFromConstMem(ctypes.c_char_p(img_bytes), len(img_bytes))
+                if rw:
+                    surf = sdlimg.IMG_Load_RW(rw, 1)
+            except Exception:
+                surf = None
         if not surf:
-            return None
+            dec = decode_png_rgba(img_bytes)
+            if not dec:
+                return None
+            w, h, rgba = dec
+            surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
+                ctypes.c_char_p(rgba), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_RGBA32
+            )
+            if not surf:
+                return None
+            tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
+            sdl2.SDL_FreeSurface(surf)
+            self.title_tex_cache[gid] = (tx, w, h)
+            return self.title_tex_cache[gid]
+        w, h = surf.contents.w, surf.contents.h
         tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
         sdl2.SDL_FreeSurface(surf)
+        if not tx:
+            return None
         self.title_tex_cache[gid] = (tx, w, h)
         return self.title_tex_cache[gid]
 
@@ -874,44 +1052,40 @@ class DualLauncher:
         g = gs[self.sel_idx]
         gid = g.get("id", "")
         title = g.get("title") or gid
-        # Left card: Title image preview (420x315) or Engine badge
-        self._fill(28, TOP_Y + 84, 440, 340, COL_CARD)
-        self._box(28, TOP_Y + 84, 440, 340, COL_BORDER)
+        eng = "MV" if detect_game_base(g).endswith("www") else (g.get("engine") or "MZ")
+
+        # Top title + engine pill
+        self._text(title, 28, TOP_Y + 68, 28, COL_TEXT, "left", WIN_W - 180)
+        self._fill(WIN_W - 128, TOP_Y + 68, 100, 34, COL_CARD2)
+        self._box(WIN_W - 128, TOP_Y + 68, 100, 34, COL_ACCENT)
+        self._text(eng, WIN_W - 78, TOP_Y + 73, 20, COL_ACCENT, "center")
+
+        # Centered preview frame (x=72, y=112, w=880, h=496)
+        fx, fy, fw, fh = 72, TOP_Y + 112, WIN_W - 144, 496
+        self._fill(fx, fy, fw, fh, COL_CARD)
+        self._box(fx, fy, fw, fh, COL_BORDER)
         tx_info = self._title_tex(g)
         if tx_info:
             tx, tw, th = tx_info
-            sc = min(416.0 / tw, 316.0 / th)
-            dw, dh = int(tw * sc), int(th * sc)
-            dst = sdl2.SDL_Rect(28 + (440 - dw) // 2, TOP_Y + 84 + (340 - dh) // 2, dw, dh)
+            dx, dy, dw, dh = compute_fit_rect(tw, th, fx + 8, fy + 8, fw - 16, fh - 16)
+            dst = sdl2.SDL_Rect(dx, dy, dw, dh)
             sdl2.SDL_RenderCopy(self.ren, tx, None, ctypes.byref(dst))
         else:
-            eng = g.get("engine") or "MZ"
-            self._text("RPG Maker " + eng, 248, TOP_Y + 230, 34, COL_ACCENT, "center")
+            self._text("RPG Maker " + eng, WIN_W // 2, fy + fh // 2 - 18, 36, COL_ACCENT, "center")
 
-        # Right card: Metadata
-        self._fill(492, TOP_Y + 84, 504, 650, COL_CARD)
-        self._box(492, TOP_Y + 84, 504, 650, COL_BORDER)
-        self._wrap_text(title, 520, TOP_Y + 112, 448, 30, COL_TEXT, 38)
+        # Bottom compact metadata bar (x=28, y=624, w=968, h=124)
+        by = TOP_Y + 624
+        self._fill(28, by, WIN_W - 56, 124, COL_CARD)
+        self._box(28, by, WIN_W - 56, 124, COL_BORDER)
         saves, backups = count_saves_and_backups(gid)
         gcfg = load_game_cfg(gid)
         ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
-        rows = [
-            (self.T["engine"], "RPG Maker " + (g.get("engine") or "MZ")),
-            (self.T["storage"], detect_storage_label(g.get("dir", ""))),
-            (self.T["saves"], "%d / %d" % (saves, backups)),
-            (self.T["overrides"], ov_str),
-        ]
-        ry = TOP_Y + 250
-        for lab, val in rows:
-            self._text(lab, 520, ry, 20, COL_MUTED)
-            self._wrap_text(val, 520, ry + 28, 448, 22, COL_GOLD if lab == self.T["overrides"] and gcfg else COL_TEXT, 30)
-            ry += 92
-
-        # Bottom-left info box
-        self._fill(28, TOP_Y + 444, 440, 290, COL_CARD)
-        self._box(28, TOP_Y + 444, 440, 290, COL_BORDER)
-        self._text(self.T["app"], 52, TOP_Y + 468, 22, COL_ACCENT)
-        self._wrap_text("Select + X: 游戏内菜单\nSelect + Start: 退出游戏\n模式 A: 下屏相对触控板\n模式 B: 下屏直触游玩 (熄上屏)", 52, TOP_Y + 516, 392, 20, COL_MUTED, 32)
+        cat = g.get("category") or self.T["all"]
+        self._text("%s: %s    |    %s: %s    |    %s: %d / %d" % (
+            self.T["lib"], cat, self.T["storage"], detect_storage_label(g.get("dir", "")),
+            self.T["saves"], saves, backups
+        ), 50, by + 20, 20, COL_MUTED, "left", WIN_W - 100)
+        self._text("%s: %s" % (self.T["overrides"], ov_str), 50, by + 64, 22, COL_GOLD if gcfg else COL_TEXT, "left", WIN_W - 100)
 
     def _render_bottom(self):
         # Top category / header bar on bottom panel
@@ -1210,6 +1384,11 @@ class DualLauncher:
                 ttf.TTF_CloseFont(f)
             sdl2.SDL_DestroyRenderer(self.ren)
             sdl2.SDL_DestroyWindow(self.win)
+            if sdlimg:
+                try:
+                    sdlimg.IMG_Quit()
+                except Exception:
+                    pass
             ttf.TTF_Quit()
             sdl2.SDL_Quit()
 
@@ -1240,10 +1419,28 @@ def selftest():
         assert load_settings() == DEFAULTS
         assert load_game_cfg("g1") == {}
         assert os.path.exists(os.path.join(save_dir, "file1.rmmzsave"))
-        # 3. Storage label & PNG decode negative guard
+        # 3. Storage label, PNG decode negative guard, RPGM XOR decrypt & fit rect
         assert detect_storage_label("/run/sd2/rpgmaker/A") == "TF2 (/run/sd2)"
         assert detect_storage_label("/data/roms/rpgmaker/A") == "TF1 (/data)"
         assert decode_png_rgba(os.path.join(tmp, "missing.png")) is None
+        png_hdr = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        key_hex = "d41d8cd98f00b204e9800998ecf8427e"
+        kb = bytes.fromhex(key_hex)
+        enc = b"RPGMV\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" + bytes(png_hdr[i] ^ kb[i] for i in range(16)) + b"BODY"
+        assert decrypt_rpgm_bytes(enc, key_hex) == png_hdr + b"BODY"
+        dx, dy, dw, dh = compute_fit_rect(816, 624, 72, 112, 880, 496)
+        assert dy >= 112 and dy + dh <= 112 + 496 and dx >= 72 and dx + dw <= 72 + 880
+        assert abs((dw / float(dh)) - (816 / 624.0)) < 0.02
+        # 4. Indexed PLTE PNG decode
+        def mk_chunk(k, d):
+            return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xFFFFFFFF)
+        ihdr = struct.pack(">IIBBBBB", 2, 1, 8, 3, 0, 0, 0)
+        plte = bytes([255, 0, 0, 0, 255, 0])
+        trns = bytes([128, 255])
+        idat = zlib.compress(bytes([0, 0, 1]))
+        plte_png = b"\x89PNG\r\n\x1a\n" + mk_chunk(b"IHDR", ihdr) + mk_chunk(b"PLTE", plte) + mk_chunk(b"tRNS", trns) + mk_chunk(b"IDAT", idat) + mk_chunk(b"IEND", b"")
+        dec = decode_png_rgba(plte_png)
+        assert dec == (2, 1, bytes([255, 0, 0, 128, 0, 255, 0, 255]))
     print("pocketmz-launcher-ds selftest ok")
 
 

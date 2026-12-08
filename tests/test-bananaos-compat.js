@@ -215,4 +215,50 @@ const menuShSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-menu.sh')
 assert(menuShSrc.includes('pocketmz-launcher-ds.py'), 'pocketmz-menu.sh must route dual-screen mode to pocketmz-launcher-ds.py');
 assert(menuShSrc.includes('pocketmz-launcher.py'), 'pocketmz-menu.sh must preserve single-screen pocketmz-launcher.py');
 
+// 8. Dual-screen bottom BananaOS menu DOM bridge & touch dispatch
+const menuKeys = [];
+const mockMenuDom = {
+  children: [{
+    children: [
+      { tagName: 'H1', _text: 'PocketMZ', children: [] },
+      { tagName: 'DIV', _attrs: { class: 'list' }, children: [
+        { tagName: 'DIV', _attrs: { class: 'row sel' }, children: [{ _text: '默认帧率', children: [] }, { _text: '30', children: [] }] },
+        { tagName: 'DIV', _attrs: { class: 'row' }, children: [{ _text: '画面显示', children: [] }, { _text: 'fit', children: [] }] },
+      ] },
+      { tagName: 'DIV', _attrs: { class: 'note' }, children: [] },
+    ],
+  }],
+};
+const menuSandbox = {
+  proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+  fs,
+  nowMs: () => tNow,
+  log: () => {},
+  isMenuOpen: () => true,
+  doc: { getElementById: id => (id === 'pmzMenu' ? mockMenuDom : null), createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+  fireKey: (t, code) => { if (t === 'keydown') menuKeys.push(code); },
+  vmouse: { x: 512, y: 384, left: false, right: false },
+  mainGL: glCtx,
+  mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+  ensureMousePos: () => {},
+  moveMouseTo: () => {},
+  mousePress: () => {},
+  mouseRelease: () => {},
+};
+vm.runInNewContext(dualSrc, menuSandbox);
+assert.strictEqual(menuSandbox.dualMenuSuppressOverlay(), true, 'dualMenuSuppressOverlay must hide top overlay when menu open');
+assert.strictEqual(menuSandbox.dualParseMenuDom().rows.length, 2, 'dualParseMenuDom must parse #pmzMenu rows');
+// Tap 2nd row right '>' capsule -> ArrowDown (40) + ArrowRight (39)
+tNow += 100;
+menuSandbox.dualHandleTouch({ type: 'touchstart', x: 920, y: 160, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+menuSandbox.dualHandleTouch({ type: 'touchend', x: 920, y: 160, activeCount: 0, twoFinger: 0 });
+assert(menuKeys.includes(40) && menuKeys.includes(39), 'tapping 2nd row right capsule must emit ArrowDown + ArrowRight');
+// Tap bottom right [返回] -> Escape (27)
+menuKeys.length = 0; tNow += 100;
+menuSandbox.dualHandleTouch({ type: 'touchstart', x: 800, y: 720, activeCount: 1, twoFinger: 0 });
+tNow += 40;
+menuSandbox.dualHandleTouch({ type: 'touchend', x: 800, y: 720, activeCount: 0, twoFinger: 0 });
+assert.deepStrictEqual(menuKeys, [27], 'tapping bottom right return must emit Escape');
+
 console.log('test-bananaos-compat: ok');

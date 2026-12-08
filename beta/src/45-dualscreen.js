@@ -51,6 +51,14 @@ const dualState = {
   cursorNy: -1,
   topBlOff: false,
   blOff: false,
+  menuWasOpen: false,
+  menuSig: '',
+  menuScroll: 0,
+  menuRows: [],
+  menuDragActive: false,
+  menuDragMoved: 0,
+  menuDragLastY: 0,
+  menuDownAt: 0,
   glReady: false,
   glFailed: false,
   prog: 0,
@@ -224,6 +232,118 @@ function dualStepTimers(now) {
   }
 }
 
+function dualMenuSuppressOverlay() {
+  return !!(dualState.active && typeof isMenuOpen === 'function' && isMenuOpen());
+}
+
+function dualReadDomText(el) {
+  if (!el) return '';
+  if (el._text !== undefined && el._text !== '') return String(el._text);
+  if (el.textContent !== undefined && el.textContent !== '') return String(el.textContent);
+  let out = '';
+  if (Array.isArray(el.children)) {
+    for (const c of el.children) out += dualReadDomText(c);
+  }
+  return out;
+}
+
+function dualParseMenuDom() {
+  const res = { title: 'PocketMZ', notes: [], rows: [], selIdx: -1, sig: '' };
+  if (typeof doc === 'undefined' || !doc || typeof doc.getElementById !== 'function') return res;
+  const layer = doc.getElementById('pmzMenu');
+  if (!layer || !layer.children || !layer.children[0]) return res;
+  const box = layer.children[0];
+  const walk = (list) => {
+    for (const el of (list || [])) {
+      const cls = String((el.className != null ? el.className : (el._attrs && el._attrs.class)) || '');
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'H1') {
+        res.title = dualReadDomText(el).trim() || 'PocketMZ';
+      } else if (cls.includes('row')) {
+        const ch = el.children || [];
+        const lab = (ch[0] ? dualReadDomText(ch[0]) : dualReadDomText(el)).trim();
+        const val = (ch[1] ? dualReadDomText(ch[1]) : '').trim();
+        const sel = cls.includes('sel');
+        const dim = cls.includes('dim');
+        if (sel) res.selIdx = res.rows.length;
+        res.rows.push({ lab, val, sel, dim });
+      } else if (cls.includes('ask') || cls.includes('note')) {
+        const t = dualReadDomText(el).trim();
+        if (t) res.notes.push(t);
+      } else if (cls.includes('list')) {
+        walk(el.children);
+      }
+    }
+  };
+  walk(box.children);
+  res.sig = res.title + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
+  return res;
+}
+
+function dualMenuTapKey(code) {
+  if (typeof fireKey !== 'function') return;
+  fireKey('keydown', code);
+  fireKey('keyup', code);
+}
+
+function dualHandleMenuTouch(e) {
+  const tx = Number(e.x) || 0, ty = Number(e.y) || 0;
+  const now = nowMs();
+  if (e.type === 'touchstart') {
+    dualState.menuDragActive = true;
+    dualState.menuDragMoved = 0;
+    dualState.menuDragLastY = ty;
+    dualState.menuDownAt = now;
+    return;
+  }
+  if (e.type === 'touchmove' && dualState.menuDragActive) {
+    const dy = ty - dualState.menuDragLastY;
+    dualState.menuDragMoved += Math.abs(dy);
+    dualState.menuDragLastY = ty;
+    const maxScr = Math.max(0, dualState.menuRows.length - 8);
+    if (ty >= 72 && ty < DUAL_PANEL_H - 76 && maxScr > 0) {
+      dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll - dy / 70));
+      dualState.dirty = true;
+    }
+    return;
+  }
+  if (e.type === 'touchend' && dualState.menuDragActive) {
+    dualState.menuDragActive = false;
+    if (dualState.menuDragMoved > 18 || (now - dualState.menuDownAt) > 450) return;
+
+    const barY = DUAL_PANEL_H - 76;
+    if (ty >= barY) {
+      if (tx < DUAL_W / 2) dualMenuTapKey(13); // Enter
+      else dualMenuTapKey(27);                  // Escape
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
+    const listY0 = 72;
+    const rowH = 70;
+    if (ty >= listY0 && ty < barY) {
+      const parsed = dualParseMenuDom();
+      const first = Math.floor(dualState.menuScroll);
+      const hitIdx = first + Math.floor((ty - listY0) / rowH);
+      if (hitIdx >= 0 && hitIdx < parsed.rows.length) {
+        const curIdx = parsed.selIdx >= 0 ? parsed.selIdx : 0;
+        const diff = hitIdx - curIdx;
+        if (diff > 0) for (let i = 0; i < diff; i++) dualMenuTapKey(40);
+        else if (diff < 0) for (let i = 0; i < -diff; i++) dualMenuTapKey(38);
+
+        const row = parsed.rows[hitIdx];
+        if (row && row.val && tx >= DUAL_W - 300) {
+          dualMenuTapKey(tx < DUAL_W - 160 ? 37 : 39);
+        } else if (hitIdx === curIdx || !row.val) {
+          dualMenuTapKey(13);
+        }
+        dualState.dirty = true;
+        dualState.forceFrames = 3;
+      }
+    }
+  }
+}
+
 function dualHandleTouch(e) {
   if (!dualState.active) return;
   const tx = Number(e.x) || 0, ty = Number(e.y) || 0;
@@ -241,6 +361,11 @@ function dualHandleTouch(e) {
 
   if (dualState.swallowUntilUp) {
     if (e.type === 'touchend') dualState.swallowUntilUp = false;
+    return;
+  }
+
+  if (typeof isMenuOpen === 'function' && isMenuOpen()) {
+    dualHandleMenuTouch(e);
     return;
   }
 
@@ -396,10 +521,32 @@ function dualHandleTouch(e) {
 function dualNeedsDraw() {
   if (!dualState.active) return false;
   if (dualState.pendingMode) return true;
-  if (dualState.mode === 'C') {
-    if (isMenuOpen()) { dualSetMode('A'); return true; }
-    return false;
+  const menuNow = (typeof isMenuOpen === 'function') && isMenuOpen();
+  if (menuNow) {
+    if (dualState.mode === 'C') { dualSetMode('A'); return true; }
+    const parsed = dualParseMenuDom();
+    if (!dualState.menuWasOpen || parsed.sig !== dualState.menuSig) {
+      dualState.menuWasOpen = true;
+      dualState.menuSig = parsed.sig;
+      dualState.menuRows = parsed.rows;
+      if (parsed.selIdx >= 0) {
+        if (parsed.selIdx < Math.floor(dualState.menuScroll)) dualState.menuScroll = parsed.selIdx;
+        else if (parsed.selIdx >= Math.floor(dualState.menuScroll) + 8) dualState.menuScroll = parsed.selIdx - 7;
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+    }
+    return dualState.dirty || dualState.forceFrames > 0;
+  } else if (dualState.menuWasOpen) {
+    dualState.menuWasOpen = false;
+    dualState.menuSig = '';
+    dualState.menuScroll = 0;
+    dualState.dirty = true;
+    dualState.forceFrames = 4;
+    if (mainGL) mainGL._clearFrames = Math.max(mainGL._clearFrames || 0, 3);
+    return true;
   }
+  if (dualState.mode === 'C') return false;
   return dualState.dirty || dualState.forceFrames > 0 || dualState.clearBothFrames > 0;
 }
 
@@ -491,6 +638,79 @@ function dualRedrawCanvas() {
   if (!ctx) return;
   const W = DUAL_W, H = DUAL_PANEL_H;
   ctx.clearRect(0, 0, W, H);
+
+  if (dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen())) {
+    const parsed = dualParseMenuDom();
+    dualState.menuRows = parsed.rows;
+    ctx.fillStyle = '#181a20';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = '#1f2531';
+    ctx.fillRect(0, 0, W, 62);
+    ctx.fillStyle = '#343e50';
+    ctx.fillRect(0, 61, W, 1);
+    ctx.fillStyle = '#f2bd38';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('PocketMZ 菜单  >  ' + parsed.title, 28, 39);
+
+    if (parsed.notes.length > 0) {
+      ctx.fillStyle = '#9aa8bf';
+      ctx.font = '18px sans-serif';
+      ctx.fillText(parsed.notes[0], 28, H - 92);
+    }
+
+    const listY0 = 72, rowH = 70;
+    const maxVis = 8;
+    const maxScr = Math.max(0, parsed.rows.length - maxVis);
+    dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll));
+    const first = Math.floor(dualState.menuScroll);
+    for (let vi = 0; vi < Math.min(maxVis, parsed.rows.length - first); vi++) {
+      const idx = first + vi;
+      const r = parsed.rows[idx];
+      const ry = listY0 + vi * rowH;
+      ctx.fillStyle = r.sel ? '#f2bd38' : '#1f2531';
+      ctx.fillRect(20, ry + 4, W - 40, rowH - 8);
+      if (!r.sel) {
+        ctx.strokeStyle = '#343e50';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(20, ry + 4, W - 40, rowH - 8);
+      }
+      ctx.fillStyle = r.sel ? '#121418' : (r.dim ? '#6c778b' : '#e8eef7');
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillText(r.lab, 42, ry + 43);
+      if (r.val) {
+        ctx.fillStyle = r.sel ? '#1e2430' : '#283142';
+        ctx.fillRect(W - 300, ry + 12, 260, 46);
+        ctx.fillStyle = r.sel ? '#f2bd38' : '#e8eef7';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('<  ' + r.val + '  >', W - 170, ry + 42);
+        ctx.textAlign = 'left';
+      }
+    }
+
+    const barY = H - 76;
+    ctx.fillStyle = '#1f2531';
+    ctx.fillRect(0, barY, W, 76);
+    ctx.fillStyle = '#343e50';
+    ctx.fillRect(0, barY, W, 1);
+    const mBtns = ['[A / 轻点] 确认', '[B / 轻点] 返回'];
+    const mbw = Math.floor((W - 48) / 2);
+    for (let i = 0; i < 2; i++) {
+      const bx = 16 + i * (mbw + 16);
+      ctx.fillStyle = '#283142';
+      ctx.fillRect(bx, barY + 12, mbw, 52);
+      ctx.strokeStyle = '#3d495e';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, barY + 12, mbw, 52);
+      ctx.fillStyle = '#e8eef7';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(mBtns[i], bx + mbw / 2, barY + 45);
+    }
+    ctx.textAlign = 'left';
+    return;
+  }
 
   if (dualState.mode === 'B') {
     ctx.fillStyle = '#07090d';
@@ -701,8 +921,9 @@ function dualPresent() {
       dualState.clearBothFrames--;
     }
 
-    if (dualState.mode !== 'B') {
-      const reg = dualSubRegion();
+    const menuOpenNow = dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen());
+    if (dualState.mode !== 'B' || menuOpenNow) {
+      const reg = menuOpenNow ? DUAL_BOT_REG : dualSubRegion();
       if (reg) {
         if (dualState.dirty) {
           dualRedrawCanvas();
@@ -715,7 +936,7 @@ function dualPresent() {
       }
     }
 
-    if (dualState.mode === 'B') {
+    if (dualState.mode === 'B' && !menuOpenNow) {
       const bTex = dualEnsureBCornerTex();
       dualDrawQuad(st, bTex, DUAL_W - 148, DUAL_PANEL_H - 60, 136, 48, true);
     }
