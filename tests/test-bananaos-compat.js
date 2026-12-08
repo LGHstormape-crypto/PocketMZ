@@ -742,4 +742,99 @@ cSandbox.handleInput({ type: 'touchend', x: 260, y: 230, activeCount: 0, twoFing
 assert(cSandbox.__vmouse.visibleUntil > tNow, 'Mode A touchpad slide must update vmouse.visibleUntil');
 assert(cSandbox.getCursor() !== null, 'Mode A touchpad slide must show getCursor()');
 
+// 14. High-load / skipped-frame flicker regressions:
+// (a) !pp.active + running: drew === false suppresses clearPendingLetterbox & pmz.swap until next drew === true frame
+const loopProbeSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '10-window-loop-probe.js'), 'utf8');
+assert(loopProbeSrc.includes('suppressEmptyDualSwap'), '10-window-loop-probe.js must guard empty dual-screen swaps');
+const WGLClass = wSandbox.module.exports.WebGLRenderingContext;
+const pmzLog = [];
+const mockPmzGl = {
+  COLOR_BUFFER_BIT: 0x4000,
+  FRAMEBUFFER: 0x8D40,
+  SCISSOR_TEST: 0x0C11,
+  COLOR_CLEAR_VALUE: 0x0C22,
+  isEnabled: (cap) => cap === 0x0C11 ? mockPmzGl._sc : false,
+  enable: (cap) => { if (cap === 0x0C11) mockPmzGl._sc = true; },
+  disable: (cap) => { if (cap === 0x0C11) mockPmzGl._sc = false; },
+  scissor: (x, y, w, h) => pmzLog.push(['scissor', x, y, w, h]),
+  viewport: (x, y, w, h) => pmzLog.push(['viewport', x, y, w, h]),
+  clearColor: () => {},
+  clear: (m) => pmzLog.push(['clear', m]),
+  drawArrays: () => pmzLog.push(['drawArrays']),
+  getFloatv: () => [0, 0, 0, 1],
+  getIntegerv: () => [0],
+  getString: () => '',
+  getShaderPrecisionFormat: () => [127, 127, 23],
+  bindFramebuffer: () => {},
+  colorMask: () => {},
+  getParameter: () => 0,
+  getExtension: () => null,
+  _sc: false,
+};
+const testGL = new WGLClass({ width: 816, height: 624 }, {}, {
+  pmz: mockPmzGl,
+  drawableWidth: 1024,
+  drawableHeight: 1536,
+  panelRegion: { x: 0, y: 0, width: 1024, height: 768, glY: 768 },
+});
+let lazyClears = 0;
+const origClearPending = testGL.clearPendingLetterbox.bind(testGL);
+testGL.clearPendingLetterbox = () => { lazyClears++; return origClearPending(); };
+testGL._clearFrames = 3;
+// Simulate 3 drew === false frames: _pendingLazyClear is set, no draw -> 0 clearPendingLetterbox
+for (let f = 0; f < 3; f++) {
+  testGL._pendingLazyClear = (testGL._clearFrames > 0);
+  testGL._defaultFbDirty = false;
+}
+assert.strictEqual(lazyClears, 0, 'drew === false frames must trigger 0 clearPendingLetterbox calls');
+assert.strictEqual(testGL._clearFrames, 3, 'drew === false frames must preserve _clearFrames');
+// Simulate drew === true frame: drawArrays triggers _flushLazyClear once
+testGL.drawArrays(4, 0, 6);
+assert.strictEqual(lazyClears, 1, 'drew === true frame must flush lazy clearPendingLetterbox once');
+assert.strictEqual(testGL._clearFrames, 2);
+
+// (d) webgl.js default FBO clear() intersects plugin SCISSOR_TEST with _panelRegion
+pmzLog.length = 0;
+testGL.enable(testGL.SCISSOR_TEST);
+testGL.scissor(-100, -100, 2000, 2000);
+pmzLog.length = 0;
+testGL.clear(0x4000);
+const clearIdx = pmzLog.findIndex((e) => e[0] === 'clear');
+assert(clearIdx > 0, 'clear() must issue scissor before native clear');
+const clearSc = pmzLog[clearIdx - 1];
+assert.deepStrictEqual(clearSc, ['scissor', 0, 768, 1024, 768], 'clear() scissor must intersect with _panelRegion');
+
+// (b) Simulator menu pause (drew === false) blits menuGameFreezeTex onto top panel before bottom menu
+let mOpen = false;
+const mPauseDraws = [];
+const mPauseCopies = [];
+const pSandbox = Object.assign({}, jSandbox, {
+  isMenuOpen: () => mOpen,
+  pmz: Object.assign({}, fSandbox.pmz, {
+    scissor: (x, y, w, h) => mPauseDraws.push({ x, y, w, h }),
+    copyTexSubImage2D: (...a) => mPauseCopies.push(a),
+  }),
+});
+vm.runInNewContext(dualSrc, pSandbox);
+mOpen = true;
+// Initial drew === true frame captures top game screen into menuGameFreezeTex
+mPauseCopies.length = 0;
+pSandbox.dualPresent(true);
+assert(mPauseCopies.some((c) => c[5] === 768), 'opening simulator menu on drew===true must capture top game freeze');
+// Subsequent drew === false frame while paused in menu blits menuGameFreezeTex onto top (y=768) + menu onto bottom (y=0)
+mPauseDraws.length = 0;
+pSandbox.dualPresent(false);
+assert(mPauseDraws.some((d) => d.x === 0 && d.y === 768 && d.w === 1024 && d.h === 768), 'paused menu drew===false must blit top game freeze');
+assert(mPauseDraws.some((d) => d.x === 0 && d.y === 0 && d.w === 1024 && d.h === 768), 'paused menu drew===false must draw bottom menu');
+
+// (c) Mode D capture defers on drew === false until next drew === true frame
+mOpen = false;
+tNow += 500;
+pSandbox.dualEnterModeDFromA();
+mPauseCopies.length = 0;
+pSandbox.dualPresent(false);
+assert.strictEqual(mPauseCopies.length, 0, 'Mode D capture must NOT run on drew === false');
+pSandbox.dualPresent(true);
+assert(mPauseCopies.some((c) => c[5] === 768), 'Mode D capture must execute on next drew === true frame');
+
 console.log('test-bananaos-compat: ok');

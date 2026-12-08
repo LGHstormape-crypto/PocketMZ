@@ -102,9 +102,18 @@ function frameLoop() {
       }
       if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
       nextTickAt += 1000 / 60;
+      const dualActive = (typeof dualGameRegion === 'function' && !!dualGameRegion());
+      const ppActive = !!(pp && pp.active);
       if (typeof dualApplyPendingMode === 'function') dualApplyPendingMode();
-      if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') mainGL.clearPendingLetterbox();
-      if (pp && pp.active) pp.beginFrame();
+      if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') {
+        if (dualActive && !ppActive) {
+          mainGL._pendingLazyClear = (mainGL._clearFrames > 0);
+        } else {
+          mainGL._pendingLazyClear = false;
+          mainGL.clearPendingLetterbox();
+        }
+      }
+      if (ppActive) pp.beginFrame();
       if (mainGL) mainGL._defaultFbDirty = false;
       const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();
       for (const f of cbs) { try { f(ts); } catch (e) { otherErrors.push('raf: ' + e.stack); log('RAF ERROR', e && e.stack); } }
@@ -114,11 +123,13 @@ function frameLoop() {
       let ovSwapped = false;
       try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
+      const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
+      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped;
       const tJs = nowMs();
       tEnd = tJs;
-      if (drew || ovSwapped || dualDirty) {
-        if (pp && pp.active) pp.present();
-        if (typeof dualPresent === 'function') dualPresent();
+      if ((drew || ovSwapped || dualDirty) && !suppressEmptyDualSwap) {
+        if (ppActive) pp.present();
+        if (typeof dualPresent === 'function') dualPresent(drew || ovSwapped);
         if (shotPending) takeShot();
         pmz.swap();
         tEnd = nowMs();

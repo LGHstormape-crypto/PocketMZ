@@ -89,6 +89,9 @@ const dualState = {
   topFreezeFromGL: true,
   botFreezeTex: 0,
   botFreezeFromGL: true,
+  menuGameFreezeTex: 0,
+  menuGameFreezeFromGL: true,
+  hasMenuGameFreeze: false,
   hasBotFreeze: false,
   savedMenuState: null,
   pendingRestoreMenu: false,
@@ -1039,6 +1042,7 @@ function dualNeedsDraw() {
     return dualState.dirty || dualState.forceFrames > 0;
   } else if (dualState.menuWasOpen) {
     dualState.menuWasOpen = false;
+    dualState.hasMenuGameFreeze = false;
     dualState.menuSig = '';
     dualState.menuScroll = 0;
     dualState.dirty = true;
@@ -1413,28 +1417,29 @@ function dualMakeCapsuleTex(propCanvas, propTex, label, bg, stroke, width) {
   return t;
 }
 
-function dualPresent() {
+function dualPresent(frameDrew) {
   if (!dualState.active || dualState.mode === 'C') return;
   const gl = mainGL;
   if (!gl) return;
+  const canCapture = (frameDrew === undefined) ? true : !!frameDrew;
   try {
     dualHookSpeed();
     if (!dualEnsureGL()) return;
 
     const st = dualSaveGLState(gl);
 
-    // 1. Frame-boundary VRAM captures before swapWindow
-    if (dualState.captureTopPending) {
+    // 1. Frame-boundary VRAM captures before swapWindow (only on valid rendered frames)
+    if (canCapture && dualState.captureTopPending) {
       dualState.captureTopPending = false;
       dualCaptureRegionToTex('topFreezeTex', DUAL_TOP_REG);
     }
-    if (dualState.captureBotPending) {
+    if (canCapture && dualState.captureBotPending) {
       dualState.captureBotPending = false;
       dualCaptureRegionToTex('botFreezeTex', DUAL_BOT_REG);
     }
 
     // In D2, detect _nextScene -> menu (e.g. player pressed B button on map) BEFORE swapWindow
-    if (dualState.mode === 'D2' && !dualState.pendingMode && !dualState.afterCaptureAction) {
+    if (canCapture && dualState.mode === 'D2' && !dualState.pendingMode && !dualState.afterCaptureAction) {
       try {
         const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
         if (sm && sm._nextScene && isMenuScene(sm._nextScene)) {
@@ -1452,7 +1457,7 @@ function dualPresent() {
     }
 
     // In D1, if player backed out via B button (_nextScene -> Scene_Map) and no botFreeze yet, capture last menu frame
-    if (dualState.mode === 'D1' && !dualState.hasBotFreeze && !dualState.afterCaptureAction) {
+    if (canCapture && dualState.mode === 'D1' && !dualState.hasBotFreeze && !dualState.afterCaptureAction) {
       try {
         const sm = typeof SceneManager !== 'undefined' ? SceneManager : globalThis.SceneManager;
         const scMap = typeof Scene_Map !== 'undefined' ? Scene_Map : globalThis.Scene_Map;
@@ -1479,6 +1484,13 @@ function dualPresent() {
 
     const menuOpenNow = dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen());
     if (menuOpenNow) {
+      if (!dualState.hasMenuGameFreeze && !isGameOnBottom() && canCapture) {
+        dualCaptureRegionToTex('menuGameFreezeTex', DUAL_TOP_REG);
+        dualState.menuGameFreezeFromGL = true;
+        dualState.hasMenuGameFreeze = true;
+      } else if (dualState.hasMenuGameFreeze && dualState.menuGameFreezeTex && !isGameOnBottom()) {
+        dualDrawQuad(st, dualState.menuGameFreezeTex, DUAL_TOP_REG.x, DUAL_TOP_REG.glY, DUAL_TOP_REG.width, DUAL_TOP_REG.height, false, !!dualState.menuGameFreezeFromGL);
+      }
       if (dualState.dirty) {
         dualRedrawCanvas();
         dualState.dirty = false;
@@ -1545,7 +1557,7 @@ function dualPresent() {
     dualRestoreGLState(gl, st);
     if (dualState.forceFrames > 0) dualState.forceFrames--;
 
-    if (dualState.afterCaptureAction) {
+    if (canCapture && dualState.afterCaptureAction) {
       const fn = dualState.afterCaptureAction;
       dualState.afterCaptureAction = null;
       fn();

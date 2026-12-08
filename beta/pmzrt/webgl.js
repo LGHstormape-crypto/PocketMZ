@@ -411,19 +411,37 @@ class WebGLRenderingContext {
   blendEquationSeparate(a, b) { this._pmz.blendEquationSeparate(a, b); }
   blendFunc(a, b) { this._pmz.blendFunc(a, b); }
   blendFuncSeparate(a, b, c, d) { this._pmz.blendFuncSeparate(a, b, c, d); }
+  _flushLazyClear() {
+    if (!this._fb && this._pendingLazyClear) {
+      this._pendingLazyClear = false;
+      this.clearPendingLetterbox();
+    }
+  }
   clear(m) {
+    this._flushLazyClear();
     if (!this._fb) this._defaultFbDirty = true;
     if (!this._fb && !this._defaultFboId && this._panelRegion) {
       const p = this._pmz, reg = this._panelRegion;
+      const rx = Math.round(reg.x), ry = Math.round(reg.glY), rw = Math.round(reg.width), rh = Math.round(reg.height);
       const wasSc = p.isEnabled(GL.SCISSOR_TEST);
       if (!wasSc) {
         p.enable(GL.SCISSOR_TEST);
-        p.scissor(reg.x | 0, reg.glY | 0, reg.width | 0, reg.height | 0);
+        p.scissor(rx, ry, rw, rh);
         p.clear(m);
         p.disable(GL.SCISSOR_TEST);
         this._applyScissor();
         return;
       }
+      const v = this._sc;
+      const mapped = this._map(v[0], v[1], v[2], v[3]);
+      const x0 = Math.max(rx, mapped[0]);
+      const y0 = Math.max(ry, mapped[1]);
+      const x1 = Math.min(rx + rw, mapped[0] + mapped[2]);
+      const y1 = Math.min(ry + rh, mapped[1] + mapped[3]);
+      p.scissor(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+      p.clear(m);
+      this._applyScissor();
+      return;
     }
     this._pmz.clear(m);
   }
@@ -524,8 +542,8 @@ class WebGLRenderingContext {
           break;
         case 'ANGLE_instanced_arrays':
           o = { VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 0x88FE,
-            drawArraysInstancedANGLE: (m, f, c, n) => { if (!this._fb) this._defaultFbDirty = true; pm.drawArraysInstanced(m, f, c, n); },
-            drawElementsInstancedANGLE: (m, c, t, off, n) => { if (!this._fb) this._defaultFbDirty = true; pm.drawElementsInstanced(m, c, t, off, n); },
+            drawArraysInstancedANGLE: (m, f, c, n) => { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; pm.drawArraysInstanced(m, f, c, n); },
+            drawElementsInstancedANGLE: (m, c, t, off, n) => { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; pm.drawElementsInstanced(m, c, t, off, n); },
             vertexAttribDivisorANGLE: (i, d) => pm.vertexAttribDivisor(i, d) };
           break;
       }
@@ -892,8 +910,8 @@ class WebGLRenderingContext {
   vertexAttrib4fv(i, v) { this._pmz.vertexAttrib4fv(i, f32(v)); }
   getVertexAttrib(i, p) { const v = this._pmz.getVertexAttrib(i, p); return p === GL.VERTEX_ATTRIB_ARRAY_ENABLED || p === GL.VERTEX_ATTRIB_ARRAY_NORMALIZED ? v !== 0 : v; }
   getVertexAttribOffset(i, p) { return this._pmz.getVertexAttribOffset(i, p); }
-  drawArrays(m, f, c) { if (!this._fb) this._defaultFbDirty = true; this._pmz.drawArrays(m, f, c); }
-  drawElements(m, c, t, o) { if (!this._fb) this._defaultFbDirty = true; this._pmz.drawElements(m, c, t, o); }
+  drawArrays(m, f, c) { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; this._pmz.drawArrays(m, f, c); }
+  drawElements(m, c, t, o) { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; this._pmz.drawElements(m, c, t, o); }
 }
 Object.assign(WebGLRenderingContext, GL);
 Object.assign(WebGLRenderingContext.prototype, GL);
