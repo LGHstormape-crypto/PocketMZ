@@ -75,19 +75,40 @@ do_mount() {
       [ -e "$ROOT$_alib" ] || _pmz_missing_alsa_lib=1
     done
     if [ "$_pmz_missing_alsa_lib" = 1 ] || [ -f /run/banana/asound.conf ]; then
-      _pmz_card=$(sed -n 's/.*playback\.pcm.*slave\.pcm[[:space:]]*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
-      [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*ctl\.!default.*card[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
-      [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
-      if command -v amixer >/dev/null 2>&1; then
-        if amixer -c 0 cget "name=Headphones Jack" 2>/dev/null | grep -q "values=on"; then
-          _pmz_card=0
-        fi
-      fi
-      _pmz_card="${_pmz_card:-0}"
       _pmz_asound_src="/tmp/pmz-asound-hw.conf"
       _pmz_asound_rc="/tmp/pmz-asound-rc.conf"
-      printf 'pcm.!default { type plug slave { pcm "hw:%s" format S16_LE channels 2 rate 48000 } }\nctl.!default { type hw card %s }\n' "$_pmz_card" "$_pmz_card" > "$_pmz_asound_rc"
-      { printf '</usr/share/alsa/alsa.conf>\ndefaults.ctl.card %s\ndefaults.pcm.card %s\n' "$_pmz_card" "$_pmz_card"; cat "$_pmz_asound_rc"; } > "$_pmz_asound_src"
+      _pmz_bt_mac=""
+      _pmz_bt_prof=""
+      if grep -q "type bluealsa" /etc/asound.conf 2>/dev/null; then
+        _pmz_bt_mac=$(sed -n 's/.*type bluealsa[^}]*device[[:space:]]*"\([0-9A-Fa-f:]\{17\}\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+        _pmz_bt_prof=$(sed -n 's/.*type bluealsa[^}]*profile[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+        _pmz_bt_prof="${_pmz_bt_prof:-a2dp}"
+      fi
+      if [ -n "$_pmz_bt_mac" ]; then
+        if [ ! -f /tmp/pmz-bluealsa.conf ] && [ -f /etc/alsa/conf.d/20-bluealsa.conf ]; then
+          cp -f /etc/alsa/conf.d/20-bluealsa.conf /tmp/pmz-bluealsa.conf 2>/dev/null || true
+        fi
+        _pmz_bt_inc=""
+        if [ -f /tmp/pmz-bluealsa.conf ]; then
+          _pmz_bt_inc="</tmp/pmz-bluealsa.conf>"
+        elif [ -f "$ROOT/etc/alsa/conf.d/20-bluealsa.conf" ]; then
+          _pmz_bt_inc="</etc/alsa/conf.d/20-bluealsa.conf>"
+        fi
+        printf 'pcm.!default { type plug slave.pcm { type bluealsa device "%s" profile "%s" } }\nctl.!default { type hw card 1 }\n' "$_pmz_bt_mac" "$_pmz_bt_prof" > "$_pmz_asound_rc"
+        { printf '</usr/share/alsa/alsa.conf>\n'; [ -n "$_pmz_bt_inc" ] && printf '%s\n' "$_pmz_bt_inc"; cat "$_pmz_asound_rc"; } > "$_pmz_asound_src"
+      else
+        _pmz_card=$(sed -n 's/.*playback\.pcm.*slave\.pcm[[:space:]]*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+        [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*ctl\.!default.*card[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+        [ -z "$_pmz_card" ] && _pmz_card=$(sed -n 's/.*"hw:\([0-9][0-9]*\)".*/\1/p' /etc/asound.conf 2>/dev/null | head -n 1)
+        if command -v amixer >/dev/null 2>&1; then
+          if amixer -c 0 cget "name=Headphones Jack" 2>/dev/null | grep -q "values=on"; then
+            _pmz_card=0
+          fi
+        fi
+        _pmz_card="${_pmz_card:-0}"
+        printf 'pcm.!default { type plug slave { pcm "hw:%s" format S16_LE channels 2 rate 48000 } }\nctl.!default { type hw card %s }\n' "$_pmz_card" "$_pmz_card" > "$_pmz_asound_rc"
+        { printf '</usr/share/alsa/alsa.conf>\ndefaults.ctl.card %s\ndefaults.pcm.card %s\n' "$_pmz_card" "$_pmz_card"; cat "$_pmz_asound_rc"; } > "$_pmz_asound_src"
+      fi
     else
       rm -f /tmp/pmz-asound-hw.conf /tmp/pmz-asound-rc.conf
       _pmz_asound_src="/etc/asound.conf"

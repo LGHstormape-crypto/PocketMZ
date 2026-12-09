@@ -92,9 +92,22 @@ static SDL_mutex *au_alloc_mx, *au_cap_mx, *au_dev_mx;
 static SDL_AudioDeviceID au_dev;
 static int au_rate = 44100, au_blk, au_no_stream;
 static int au_want_rate = 44100, au_want_blk = 1024;
+typedef enum {
+  AU_ROUTE_NONE = 0,
+  AU_ROUTE_HW = 1,
+  AU_ROUTE_BLUEALSA = 2
+} AuRouteKind;
+
+typedef struct {
+  AuRouteKind kind;
+  int card;
+  char mac[32];
+  char profile[32];
+} AuRoute;
+
 static SDL_Thread *au_hotplug_thr;
 static volatile int au_hotplug_run;
-static int au_cur_card = -1;
+static AuRoute au_cur_route = { AU_ROUTE_NONE, -1, "", "" };
 static double au_vol = 1.0;
 static volatile int64_t au_frames;      // frames mixed so far (the clock)
 
@@ -722,14 +735,61 @@ static void au_write_dump(void) {
   fwrite("data", 1, 4, f); fwrite(&dl, 4, 1, f); fwrite(au_cap, 4, au_capN, f); fclose(f);
 }
 
-// ---- Hotplug switching (BananaOS dual-card ALSA: hw:0 headphones <-> hw:1 speakers) ----
-static int au_parse_card_file(const char *path) {
-  FILE *f = fopen(path, "r");
-  if (!f) return -1;
-  char buf[2048];
-  size_t n = fread(buf, 1, sizeof buf - 1, f);
-  fclose(f);
-  buf[n] = '\0';
+// ---- Hotplug switching (BananaOS: BlueALSA <-> hw:0 headphones <-> hw:1 speakers) ----
+static int au_is_hex(char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static int au_valid_mac(const char *s) {
+  if (!s || strlen(s) != 17) return 0;
+  for (int i = 0; i < 17; i++) {
+    if (i % 3 == 2) {
+      if (s[i] != ':') return 0;
+    } else if (!au_is_hex(s[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int au_valid_ident(const char *s) {
+  if (!s || !s[0]) return 0;
+  for (const char *p = s; *p; p++) {
+    char c = *p;
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int au_extract_quoted(const char *hay, const char *key, char *out, size_t out_sz) {
+  const char *p = strstr(hay, key);
+  if (!p) return 0;
+  p += strlen(key);
+  while (*p == ' ' || *p == '\t') p++;
+  if (*p != '"') return 0;
+  p++;
+  const char *q = strchr(p, '"');
+  if (!q) return 0;
+  size_t len = (size_t)(q - p);
+  if (len == 0 || len >= out_sz) return 0;
+  memcpy(out, p, len);
+  out[len] = '\0';
+  return 1;
+}
+
+static int au_route_eq(const AuRoute *a, const AuRoute *b) {
+  if (a->kind != b->kind) return 0;
+  if (a->kind == AU_ROUTE_HW) return a->card == b->card;
+  if (a->kind == AU_ROUTE_BLUEALSA) {
+    return strcmp(a->mac, b->mac) == 0 && strcmp(a->profile, b->profile) == 0;
+  }
+  return 1;
+}
+
+static int au_parse_hw_card(const char *buf) {
   const char *p = strstr(buf, "playback.pcm");
   const char *hw = p ? strstr(p, "\"hw:") : NULL;
   if (hw) return atoi(hw + 4);
@@ -742,24 +802,90 @@ static int au_parse_card_file(const char *path) {
   return hw ? atoi(hw + 4) : -1;
 }
 
-static int au_write_hw_conf(const char *out_path, int card) {
+static int au_parse_route_file(const char *path, AuRoute *out) {
+  memset(out, 0, sizeof *out);
+  out->kind = AU_ROUTE_NONE;
+  out->card = -1;
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  char buf[2048];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+
+  int fb_card = au_parse_hw_card(buf);
+  const char *pb = strstr(buf, "playback.pcm");
+  const char *scope = pb ? pb : buf;
+  const char *ba = strstr(scope, "type bluealsa");
+  if (!ba && pb) ba = strstr(buf, "type bluealsa");
+  if (ba) {
+    char mac[32] = "";
+    char prof[32] = "a2dp";
+    if (au_extract_quoted(ba, "device", mac, sizeof mac) && au_valid_mac(mac)) {
+      char pbuf[32] = "";
+      if (au_extract_quoted(ba, "profile", pbuf, sizeof pbuf) && au_valid_ident(pbuf)) {
+        snprintf(prof, sizeof prof, "%s", pbuf);
+      }
+      out->kind = AU_ROUTE_BLUEALSA;
+      out->card = fb_card >= 0 ? fb_card : 1;
+      snprintf(out->mac, sizeof out->mac, "%s", mac);
+      snprintf(out->profile, sizeof out->profile, "%s", prof);
+      return 0;
+    }
+  }
+  if (fb_card >= 0) {
+    out->kind = AU_ROUTE_HW;
+    out->card = fb_card;
+    return 0;
+  }
+  return -1;
+}
+
+static int au_write_route_conf(const char *out_path, const AuRoute *want, AuRoute *actual) {
+  AuRoute eff = *want;
+  const char *ba_inc = NULL;
+  if (eff.kind == AU_ROUTE_BLUEALSA) {
+    if (access("/tmp/pmz-bluealsa.conf", R_OK) == 0) ba_inc = "/tmp/pmz-bluealsa.conf";
+    else if (access("/etc/alsa/conf.d/20-bluealsa.conf", R_OK) == 0) ba_inc = "/etc/alsa/conf.d/20-bluealsa.conf";
+    else {
+      fprintf(stderr, "pmz-audio: bluealsa conf missing, falling back to hw:%d\n", eff.card >= 0 ? eff.card : 1);
+      eff.kind = AU_ROUTE_HW;
+      if (eff.card < 0) eff.card = 1;
+      eff.mac[0] = '\0';
+      eff.profile[0] = '\0';
+    }
+  }
+  if (actual) *actual = eff;
+
   char tmp[512];
   snprintf(tmp, sizeof tmp, "%s.tmp.%d", out_path, (int)getpid());
   FILE *f = fopen(tmp, "w");
   if (!f) return -1;
-  fprintf(f,
-    "</usr/share/alsa/alsa.conf>\n"
-    "defaults.ctl.card %d\n"
-    "defaults.pcm.card %d\n"
-    "pcm.!default { type plug slave { pcm \"hw:%d\" format S16_LE channels 2 rate 48000 } }\n"
-    "ctl.!default { type hw card %d }\n",
-    card, card, card, card);
+  if (eff.kind == AU_ROUTE_BLUEALSA) {
+    int ctl_card = eff.card >= 0 ? eff.card : 1;
+    fprintf(f,
+      "</usr/share/alsa/alsa.conf>\n"
+      "<%s>\n"
+      "pcm.!default { type plug slave.pcm { type bluealsa device \"%s\" profile \"%s\" } }\n"
+      "ctl.!default { type hw card %d }\n",
+      ba_inc, eff.mac, eff.profile[0] ? eff.profile : "a2dp", ctl_card);
+  } else {
+    int card = eff.card >= 0 ? eff.card : 0;
+    fprintf(f,
+      "</usr/share/alsa/alsa.conf>\n"
+      "defaults.ctl.card %d\n"
+      "defaults.pcm.card %d\n"
+      "pcm.!default { type plug slave { pcm \"hw:%d\" format S16_LE channels 2 rate 48000 } }\n"
+      "ctl.!default { type hw card %d }\n",
+      card, card, card, card);
+  }
   fclose(f);
   return rename(tmp, out_path);
 }
 
-static int au_reopen_card(int card, const char *cfg_out) {
-  if (au_write_hw_conf(cfg_out, card) == 0) {
+static int au_reopen_route(const AuRoute *next, const char *cfg_out) {
+  AuRoute eff = *next;
+  if (au_write_route_conf(cfg_out, next, &eff) == 0) {
     setenv("ALSA_CONFIG_PATH", cfg_out, 1);
   }
   if (!au_dev_mx) return -1;
@@ -768,10 +894,22 @@ static int au_reopen_card(int card, const char *cfg_out) {
   SDL_AudioSpec w, h;
   SDL_zero(w); w.freq = au_want_rate; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = au_want_blk; w.callback = au_cb;
   au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  if (!au_dev && eff.kind == AU_ROUTE_BLUEALSA) {
+    fprintf(stderr, "pmz-audio: bluealsa open failed (%s), falling back to hw:%d\n", SDL_GetError(), eff.card >= 0 ? eff.card : 1);
+    AuRoute fb;
+    memset(&fb, 0, sizeof fb);
+    fb.kind = AU_ROUTE_HW;
+    fb.card = eff.card >= 0 ? eff.card : 1;
+    if (au_write_route_conf(cfg_out, &fb, &eff) == 0) {
+      setenv("ALSA_CONFIG_PATH", cfg_out, 1);
+    }
+    SDL_zero(w); w.freq = au_want_rate; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = au_want_blk; w.callback = au_cb;
+    au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  }
   if (au_dev) {
     au_rate = h.freq; au_blk = h.samples;
     SDL_PauseAudioDevice(au_dev, 0);
-    au_cur_card = card;
+    au_cur_route = eff;
   }
   SDL_UnlockMutex(au_dev_mx);
   return au_dev ? 0 : -1;
@@ -794,10 +932,14 @@ static int SDLCALL au_hotplug_worker(void *arg) {
     if (st.st_mtime == prev_st.st_mtime && st.st_size == prev_st.st_size) continue;
     SDL_Delay(50);
     stat(state_file, &prev_st);
-    int next_card = au_parse_card_file(state_file);
-    if (next_card >= 0 && next_card != au_cur_card) {
-      if (au_reopen_card(next_card, cfg_out) == 0) {
-        fprintf(stderr, "pmz-audio: hotplug switched to card %d\n", next_card);
+    AuRoute next_route;
+    if (au_parse_route_file(state_file, &next_route) == 0 && !au_route_eq(&next_route, &au_cur_route)) {
+      if (au_reopen_route(&next_route, cfg_out) == 0) {
+        if (au_cur_route.kind == AU_ROUTE_BLUEALSA) {
+          fprintf(stderr, "pmz-audio: hotplug switched to bluealsa %s (%s)\n", au_cur_route.mac, au_cur_route.profile);
+        } else {
+          fprintf(stderr, "pmz-audio: hotplug switched to card %d\n", au_cur_route.card);
+        }
       }
     }
   }
@@ -851,15 +993,16 @@ DEFR(auInit, 4,
   au_want_rate = want; au_want_blk = blk;
   const char *hp_env = getenv("PMZ_ALSA_HOTPLUG");
   int use_hotplug = (hp_env && !strcmp(hp_env, "1"));
+  const char *co = getenv("PMZ_ALSA_CONFIG_OUT");
+  if (!co || !co[0]) co = "/tmp/pmz-asound-hw.conf";
   if (use_hotplug) {
     const char *sf = getenv("PMZ_ALSA_STATE_FILE");
     if (!sf || !sf[0]) sf = "/run/banana/asound.conf";
-    const char *co = getenv("PMZ_ALSA_CONFIG_OUT");
-    if (!co || !co[0]) co = "/tmp/pmz-asound-hw.conf";
-    int init_card = au_parse_card_file(sf);
-    if (init_card >= 0) {
-      au_cur_card = init_card;
-      if (au_write_hw_conf(co, init_card) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+    AuRoute init_route;
+    if (au_parse_route_file(sf, &init_route) == 0) {
+      AuRoute eff = init_route;
+      if (au_write_route_conf(co, &init_route, &eff) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+      au_cur_route = eff;
     }
   }
   if (!au_stream_sem) au_stream_sem = SDL_CreateSemaphore(0);
@@ -871,6 +1014,18 @@ DEFR(auInit, 4,
   au_inited_sub = 1;
   SDL_AudioSpec w, h; SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
   au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  if (!au_dev && use_hotplug && au_cur_route.kind == AU_ROUTE_BLUEALSA) {
+    fprintf(stderr, "pmz-audio: initial bluealsa open failed (%s), falling back to hw:%d\n", SDL_GetError(), au_cur_route.card >= 0 ? au_cur_route.card : 1);
+    AuRoute fb;
+    memset(&fb, 0, sizeof fb);
+    fb.kind = AU_ROUTE_HW;
+    fb.card = au_cur_route.card >= 0 ? au_cur_route.card : 1;
+    AuRoute eff = fb;
+    if (au_write_route_conf(co, &fb, &eff) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+    au_cur_route = eff;
+    SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
+    au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  }
   if (!au_dev) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o; }
   au_rate = h.freq; au_blk = h.samples;
   SDL_PauseAudioDevice(au_dev, 0);

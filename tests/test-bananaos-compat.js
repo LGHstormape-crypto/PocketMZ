@@ -1096,4 +1096,49 @@ try {
 const dsSelftest = spawnSync(py, [path.join(REPO, 'scripts', 'pocketmz-launcher-ds.py'), '--selftest'], { encoding: 'utf8' });
 assert.strictEqual(dsSelftest.status, 0, dsSelftest.stderr || dsSelftest.stdout);
 
+// 14. BananaOS BlueALSA passthrough & bi-directional audio hotplug invariants
+assert(chrootSrc.includes('type bluealsa'), 'pocketmz-chroot.sh must detect type bluealsa');
+assert(chrootSrc.includes('/tmp/pmz-bluealsa.conf'), 'pocketmz-chroot.sh must support /tmp/pmz-bluealsa.conf');
+assert(betaRunSrc.includes('libasound_module_pcm_bluealsa.so'), 'beta/run-pmzrun.sh must bind host libasound_module_pcm_bluealsa.so');
+assert(betaRunSrc.includes('libasound.so.2'), 'beta/run-pmzrun.sh must bind host libasound.so.2 for ALSA_1.2.15 ABI');
+assert(betaRunSrc.includes('ALSA_PLUGIN_DIR=/tmp/pmz-hostgl/alsa-lib'), 'beta/run-pmzrun.sh must set ALSA_PLUGIN_DIR');
+assert(betaRunSrc.includes('ALSA_PLUGIN_DIR=$ALSA_PLUGIN_DIR'), 'beta/run-pmzrun.sh must forward ALSA_PLUGIN_DIR');
+assert(audioCSrc.includes('AU_ROUTE_BLUEALSA'), 'pmzrt_audio.c must support AU_ROUTE_BLUEALSA');
+assert(audioCSrc.includes('au_valid_mac'), 'pmzrt_audio.c must validate Bluetooth MAC');
+assert(audioCSrc.includes('falling back to hw:'), 'pmzrt_audio.c must fall back to physical hw card on bluealsa open failure');
+
+const bashBin = ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe', '/bin/bash']
+  .find((p) => { try { execFileSync(p, ['--version'], { stdio: 'ignore' }); return true; } catch (_) { return false; } });
+if (bashBin) {
+  const tmpAsound = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-asound-test-'));
+  try {
+    const btConf = path.join(tmpAsound, 'bt.conf');
+    fs.writeFileSync(btConf, 'pcm.!default { type asym playback.pcm { type plug slave.pcm { type bluealsa device "42:7F:AC:7C:A2:E9" profile "a2dp" } } capture.pcm { type plug slave { pcm "hw:0" } } }\nctl.!default { type hw card 1 }\n');
+    const spkConf = path.join(tmpAsound, 'spk.conf');
+    fs.writeFileSync(spkConf, 'pcm.!default { type asym playback.pcm { type plug slave.pcm "hw:1" } }\nctl.!default { type hw card 1 }\n');
+    const btPosix = btConf.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+    const spkPosix = spkConf.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+    const parseCmd = (f) => execFileSync(bashBin, ['-c', `
+      CONF="${f}"
+      _pmz_bt_mac=""
+      _pmz_bt_prof=""
+      if grep -q "type bluealsa" "$CONF"; then
+        _pmz_bt_mac=$(sed -n 's/.*type bluealsa[^}]*device[[:space:]]*"\\([0-9A-Fa-f:]\\{17\\}\\)".*/\\1/p' "$CONF" | head -n 1)
+        _pmz_bt_prof=$(sed -n 's/.*type bluealsa[^}]*profile[[:space:]]*"\\([A-Za-z0-9_-]*\\)".*/\\1/p' "$CONF" | head -n 1)
+        _pmz_bt_prof="\${_pmz_bt_prof:-a2dp}"
+      fi
+      if [ -n "$_pmz_bt_mac" ]; then
+        echo "BT:$_pmz_bt_mac:$_pmz_bt_prof"
+      else
+        _c=$(sed -n 's/.*playback\\.pcm.*slave\\.pcm[[:space:]]*"hw:\\([0-9][0-9]*\\)".*/\\1/p' "$CONF" | head -n 1)
+        echo "HW:$_c"
+      fi
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(parseCmd(btPosix), 'BT:42:7F:AC:7C:A2:E9:a2dp', 'Bluetooth asound.conf must not be hijacked by capture hw:0');
+    assert.strictEqual(parseCmd(spkPosix), 'HW:1', 'Non-Bluetooth asound.conf must resolve hw:1');
+  } finally {
+    fs.rmSync(tmpAsound, { recursive: true, force: true });
+  }
+}
+
 console.log('test-bananaos-compat: ok');
