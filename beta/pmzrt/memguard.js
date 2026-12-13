@@ -153,7 +153,8 @@ function createMemGuard(opts) {
     }
 
     streak += 1;
-    if (streak < hardStreak) {
+    const effectiveHardStreak = (!ev.hasConfiguredSwap && ev.availMB < 50) ? 1 : hardStreak;
+    if (streak < effectiveHardStreak) {
       prevAvailMB = ev.availMB;
       return 'warn';
     }

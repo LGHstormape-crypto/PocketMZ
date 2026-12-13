@@ -1555,7 +1555,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   BitmapS.prototype._callLoadListeners = function() {};
   const sbScale = {
     window: null,
-    process: { env: { POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
     RS_ENV: 'on',
     Bitmap: BitmapS,
     Image: FakeImg,
@@ -1772,6 +1772,143 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.ok(icInst._items['img/pictures/vis_pic.png:0'], 'visible picture must be preserved');
   assert.ok(icInst._items['img/pictures/fade_pic.png:0'], 'fading-in picture must be preserved');
   assert.ok(!icInst._items['img/pictures/hist_pic.png:0'], 'invisible historical picture must be evicted');
+}
+
+// 22. FakeImage _releasePix on src='', B.blur/B._createCanvas physical scale + _pix release, PictureColorChange defaultBitmap clear, and memguard swapless <50MB hardStreak=1
+{
+  // 22a. FakeImage.src='' and src=null immediately release _pix and decrement acct.imageLive
+  const domMediaSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '20-dom-media.js'), 'utf8');
+  const fakeImgMatch = domMediaSrc.match(/class FakeImage extends FakeElement \{[\s\S]*?\n\}/);
+  assert(fakeImgMatch, 'FakeImage class must be found in 20-dom-media.js');
+  const acctM = { imageLive: 0, imageCount: 0, imageEver: 0 };
+  let dropCalls = 0;
+  const sbImg = {
+    FakeElement: class { constructor(t) { this.tagName = t.toUpperCase(); } },
+    c2d: { dropImageSurface: () => { dropCalls++; } },
+    acct: acctM,
+    imageReg: { register: () => {} },
+    imageKind: () => 'png',
+    pmz: { decodePng: () => ({ width: 100, height: 100, data: new Uint8Array(40000) }) },
+    vfsReadQueued: (p, cb) => setImmediate(() => cb(null, Buffer.from([1]))),
+    resolvePath: p => p,
+    fire: () => {},
+    blobs: new Map(),
+    setImmediate, setTimeout, clearTimeout, Buffer,
+  };
+  vm.runInNewContext(fakeImgMatch[0] + '; globalThis.FakeImage = FakeImage;', sbImg);
+  const fi = new sbImg.FakeImage();
+  fi._pix = { width: 100, height: 100, data: new Uint8Array(40000) };
+  fi._held.n = 40000;
+  acctM.imageLive = 40000;
+  fi.src = '';
+  assert.strictEqual(fi._pix, null, 'src="" must clear _pix');
+  assert.strictEqual(acctM.imageLive, 0, 'src="" must decrement acct.imageLive');
+  assert(dropCalls >= 1, 'src="" must call dropImageSurface');
+  fi._pix = { width: 100, height: 100, data: new Uint8Array(40000) };
+  fi._held.n = 40000;
+  acctM.imageLive = 40000;
+  fi.src = null;
+  assert.strictEqual(fi._pix, null, 'src=null must clear _pix');
+  assert.strictEqual(acctM.imageLive, 0, 'src=null must decrement acct.imageLive');
+
+  // 22b. B.blur() and B._createCanvas() on downscaled IMG(_pix) stay at 1024x640 and release _image._pix
+  const imgScaleSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '20-img-scale.js'), 'utf8');
+  const cvMade = [];
+  function FakeImg2() { this.tagName = 'IMG'; this._src = ''; this.width = 0; this.height = 0; }
+  Object.defineProperty(FakeImg2.prototype, 'src', { get() { return this._src; }, set(v) { this._src = String(v); if (!v) this._pix = null; } });
+  function BitmapB() {}
+  BitmapB.prototype.decode = function() {};
+  BitmapB.prototype._createCanvas = function() {};
+  BitmapB.prototype._createBaseTexture = function(s) { this.__baseTexture = { source: s, update: () => {} }; };
+  BitmapB.prototype._setDirty = function() {};
+  BitmapB.prototype._callLoadListeners = function() {};
+  BitmapB.prototype.blur = function() { throw new Error('must not fallback to full-size blur'); };
+  const sbBlur = {
+    window: null,
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
+    RS_ENV: 'on',
+    Bitmap: BitmapB,
+    Image: FakeImg2,
+    Graphics: { _realScale: 0.64 },
+    PIXI: { BaseTexture: function(src) { this.source = src; this.update = () => {}; }, SCALE_MODES: { LINEAR: 1, NEAREST: 0 } },
+    document: {
+      createElement: (tag) => {
+        if (tag !== 'canvas') return {};
+        const cv = {
+          tagName: 'CANVAS', width: 0, height: 0,
+          getContext: () => ({
+            drawImage: () => {},
+            clearRect: () => {},
+            setTransform: () => {},
+            getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(55) }),
+          }),
+        };
+        cvMade.push(cv);
+        return cv;
+      },
+    },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sbBlur.window = sbBlur;
+  vm.runInNewContext(imgScaleSrc, sbBlur);
+  const bTest = new BitmapB();
+  bTest._loadingState = 'requestCompleted';
+  bTest._url = 'img/pictures/cg.png';
+  bTest._image = { tagName: 'IMG', width: 1600, height: 1000, src: 'img/pictures/cg.png' };
+  bTest.decode();
+  assert.strictEqual(bTest._image.width, 1024);
+  assert.strictEqual(bTest._image.height, 640);
+  bTest.blur();
+  assert.strictEqual(cvMade[cvMade.length - 1].width, 0, 'blur temp canvas must be 1024x640 and zeroed');
+  const srcImgObj = bTest._image;
+  bTest._createCanvas();
+  assert.strictEqual(bTest.__canvas.width, 1024, '_createCanvas must keep 1024 physical width');
+  assert.strictEqual(bTest.__canvas.height, 640, '_createCanvas must keep 640 physical height');
+  assert.strictEqual(bTest._pmzW, 1600);
+  assert.strictEqual(bTest._pmzH, 1000);
+  assert.strictEqual(srcImgObj._pix, null, 'source _image._pix must be released after _createCanvas');
+
+  // 22c. PictureColorChange clears defaultBitmap on picture clear/change
+  const pccSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'fixes', '01-picture-color-change.js'), 'utf8');
+  function BitmapP2() {}
+  BitmapP2.prototype.setTint = () => {};
+  function SpriteP2() { this.tint = 0xFFFFFF; }
+  SpriteP2.prototype.loadBitmap = function() { this.bitmap = this._next; };
+  const sbP2 = {
+    window: null,
+    hasPlugin: () => true,
+    Utils: { RPGMAKER_NAME: 'MV' },
+    Graphics: {},
+    Bitmap: BitmapP2,
+    Sprite_Picture: SpriteP2,
+    Game_Picture: { prototype: { rotateHue: () => {} } },
+  };
+  sbP2.window = sbP2;
+  vm.runInNewContext(pccSrc, sbP2);
+  const sp2 = new SpriteP2();
+  let pic2 = { name: () => 'p1', hue: 0, tint: 0xFFFFFF };
+  sp2.picture = () => pic2;
+  sp2._next = { width: 100, height: 100, addLoadListener: fn => fn() };
+  sp2.updateBitmap();
+  assert(sp2.defaultBitmap !== null, 'defaultBitmap set on show');
+  pic2 = null;
+  sp2.updateBitmap();
+  assert.strictEqual(sp2.defaultBitmap, null, 'defaultBitmap must be cleared when picture is cleared');
+
+  // 22d. memguard swapless avail=45MB (<50MB) triggers onTerminate() in a single tick (hardStreak=1)
+  const memguardMod = require(path.join(__dirname, '..', 'beta', 'pmzrt', 'memguard.js'));
+  let termCalls = 0;
+  let shrinkCnt = 0;
+  const mg50 = memguardMod.createMemGuard({
+    now: () => 50000,
+    readMemInfo: () => ({ memAvailableKB: 45 * 1024, swapFreeKB: 0, swapTotalKB: 0 }),
+    readProcSwapMB: () => 0,
+    onShrink: () => { shrinkCnt++; },
+    onTerminate: () => { termCalls++; },
+  });
+  assert.strictEqual(mg50.tick(), 'terminated', 'swapless avail=45MB must terminate on single tick');
+  assert.strictEqual(termCalls, 1);
+  assert.strictEqual(shrinkCnt, 1);
 }
 
 console.log('test-bananaos-compat: ok');

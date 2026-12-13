@@ -1184,10 +1184,17 @@ class FakeImage extends FakeElement {
   // _pix = { width, height, data: RGBA8 non-premultiplied } is what webgl.js uploads (texImage2D with an Image source)
   constructor() { super('img'); this._src = ''; this.width = 0; this.height = 0; this.naturalWidth = 0; this.naturalHeight = 0; this.complete = false; this._pix = null; this._animTimer = null; this._held = { n: 0 }; imageReg.register(this, this._held); acct.imageCount++; }
   _stopAnim() { if (this._animTimer) { clearTimeout(this._animTimer); this._animTimer = null; } }
+  _releasePix() {
+    c2d.dropImageSurface(this);
+    this._pix = null;
+    if (this._held.n) { acct.imageLive -= this._held.n; this._held.n = 0; }
+  }
   get src() { return this._src; }
   set src(v) {
-    this._src = String(v); this.complete = false; this._stopAnim();
-    if (!this._src) { c2d.dropImageSurface(this); this._pix = null; acct.imageLive -= this._held.n; this._held.n = 0; return; }   // src = '' releases the pixels
+    const next = (v === null || v === undefined) ? '' : String(v);
+    this._src = next; this.complete = false; this._stopAnim();
+    this._releasePix();
+    if (!this._src) return;   // src = '' releases the pixels
     const done = (data, err) => {
       if (err) { this.complete = true; this.error = true; fire(this, 'error'); return; }
       let pix; const kind = imageKind(data);

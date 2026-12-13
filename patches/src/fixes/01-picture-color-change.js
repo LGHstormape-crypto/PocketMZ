@@ -34,12 +34,14 @@
                 const pictureName = picture.name();
                 if (this._pictureName !== pictureName) {
                     this._pictureName = pictureName;
+                    this.defaultBitmap = null;
                     this.loadBitmap();
                     dropCopy(this);
                 }
                 this.visible = true;
             } else {
                 this._pictureName = "";
+                this.defaultBitmap = null;
                 this.bitmap = null;
                 this.visible = false;
             }
@@ -47,6 +49,7 @@
                 this.__hue = 0;
                 this.__tint = 0xFFFFFF;
                 this.tint = 0xFFFFFF;
+                this.defaultBitmap = null;
                 dropCopy(this);
                 return;
             }
