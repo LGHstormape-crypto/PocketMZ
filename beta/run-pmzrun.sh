@@ -178,7 +178,13 @@ start_beta_watchdog() {
   _wd_swapfree="${POCKETMZ_BETA_WD_SWAPFREE:-180}"
   _wd_rss="${POCKETMZ_BETA_WD_RSS_MB:-460}"
   _wd_pswap="${POCKETMZ_BETA_WD_SWAP_MB:-140}"
-  _wd_crit="${POCKETMZ_BETA_WD_CRIT_MB:-90}"
+  if [ -n "${POCKETMZ_BETA_WD_CRIT_MB:-}" ]; then
+    _wd_crit="$POCKETMZ_BETA_WD_CRIT_MB"
+  elif [ -f /etc/banana/board ] || [ -d /run/banana ] || awk '/^SwapTotal:/{exit ($2==0?0:1)}' /proc/meminfo 2>/dev/null; then
+    _wd_crit=65
+  else
+    _wd_crit=90
+  fi
   _wd_streak="${POCKETMZ_BETA_WD_STREAK:-3}"
   _wd_marker="$BETA_WD_MARKER"
   (
@@ -223,6 +229,11 @@ start_beta_watchdog() {
           [ -e "$_f" ] && _fd_n=$((_fd_n + 1))
         done
         _diag="[beta-watchdog] OOM guard triggered (reason=${_reason}, streak=${_streak}): MemAvailable=${_avail}MB SwapFree=${_sfree}MB VmRSS=${_rss}MB VmSwap=${_pswap}MB fds=${_fd_n} pid=${_wd_pid}"
+        _smaps=""
+        if [ -r "/proc/$_wd_pid/smaps_rollup" ]; then
+          _smaps=$(awk '/^(Rss|Pss|Anonymous):/{gsub(/:/,"",$1); printf "%s%s=%s%s", (n++?" ":""), $1, $2, $3}' "/proc/$_wd_pid/smaps_rollup" 2>/dev/null || true)
+        fi
+        [ -n "$_smaps" ] && _diag="$_diag smaps=[$_smaps]"
         echo "$_diag"
         printf '%s\n' "$_diag" > "${_wd_marker}.tmp" && mv -f "${_wd_marker}.tmp" "$_wd_marker"
         kill -TERM "$_wd_pid" 2>/dev/null || true

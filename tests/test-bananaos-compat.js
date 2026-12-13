@@ -1399,6 +1399,90 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   // (f) beta/run-pmzrun.sh configures and forwards glibc MALLOC_* thresholds on swapless / BananaOS
   assert(betaRunSrc.includes('MALLOC_ARENA_MAX=') && betaRunSrc.includes('MALLOC_MMAP_THRESHOLD_=') && betaRunSrc.includes('MALLOC_TRIM_THRESHOLD_='),
     'beta/run-pmzrun.sh must configure MALLOC_ARENA_MAX / MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_ on BananaOS/swapless');
+
+  // (g) beta-watchdog defaults _wd_crit to 65MB on swapless / BananaOS (< MEMGUARD 80MB), 90MB with swap, and respects override
+  assert(betaRunSrc.includes('_wd_crit=65') && betaRunSrc.includes('_wd_crit=90') && betaRunSrc.includes('smaps_rollup'),
+    'beta/run-pmzrun.sh must set _wd_crit=65 on swapless/BananaOS, 90 with swap, and log smaps_rollup');
+  if (bashBin) {
+    const tmpWd = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-wd-crit-'));
+    try {
+      const wdMatch = betaRunSrc.match(/  if \[ -n "\$\{POCKETMZ_BETA_WD_CRIT_MB:-\}" \]; then[\s\S]*?\n  fi/);
+      assert(wdMatch, 'watchdog crit selection block must exist in beta/run-pmzrun.sh');
+      const resolveCrit = (hasSwap, envOverride) => {
+        const snippet = wdMatch[0].replace('/etc/banana/board', '/nonexistent_board').replace('/run/banana', '/nonexistent_banana')
+          .replace('/proc/meminfo', '<(printf "SwapTotal: %d kB\\n" ' + (hasSwap ? 524288 : 0) + ')');
+        return execFileSync(bashBin, ['-c', `
+          ${envOverride ? `export POCKETMZ_BETA_WD_CRIT_MB=${envOverride}` : 'unset POCKETMZ_BETA_WD_CRIT_MB'}
+          ${snippet}
+          echo "$_wd_crit"
+        `], { encoding: 'utf8' }).trim();
+      };
+      assert.strictEqual(resolveCrit(false, ''), '65', 'swapless must default _wd_crit to 65MB');
+      assert.strictEqual(resolveCrit(true, ''), '90', 'device with swap must keep _wd_crit=90MB');
+      assert.strictEqual(resolveCrit(false, '72'), '72', 'explicit POCKETMZ_BETA_WD_CRIT_MB must override');
+    } finally {
+      fs.rmSync(tmpWd, { recursive: true, force: true });
+    }
+  }
+
+  // (h) Swapless blindspot fixes & detailed telemetry line (rss/ab/pix/cv/au/pss)
+  let trimBudgets = [];
+  let gcCountH = 0;
+  const hLogs = [];
+  const hSandbox = {
+    process,
+    proc: {
+      env: {},
+      memoryUsage: () => ({ rss: 300 * 1048576, heapTotal: 60 * 1048576, heapUsed: 35 * 1048576, external: 20 * 1048576, arrayBuffers: 80 * 1048576 }),
+      kill: () => {}, exit: () => {}, on: () => {},
+    },
+    fs: {
+      readFileSync: (p) => {
+        if (String(p).includes('meminfo')) return 'MemTotal: 1004964 kB\nMemAvailable: 192512 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n';
+        return '';
+      },
+    },
+    path,
+    PMZRT_DIR: path.join(REPO, 'beta', 'pmzrt'),
+    KEEP_PATCHES: [], PLAY: false, GAME: '/tmp/game',
+    MV: true,
+    acct: { imageLive: 40 * 1048576, canvasLive: 12 * 1048576 },
+    pmz: { auStats: () => ({ bufferBytes: 16 * 1048576 }), shutdown: () => {} },
+    readProc: () => ({ Pss: 250.5 }),
+    Graphics: { _renderer: { textureManager: { _managedTextures: [] }, textureGC: { maxIdle: 450, run() {} } } },
+    ImageManager: { gkdTrimCache: (b) => { trimBudgets.push(b); return 2; } },
+    global: { gc: () => { gcCountH++; } },
+    c2d: { trimImageSurfaces: () => 0, getImageSurfaceStats: () => ({ maxBytes: 20 * 1048576 }) },
+    console: { log: () => {} },
+    setInterval: () => ({ unref: () => {} }),
+    setTimeout, clearTimeout, setImmediate,
+    Buffer,
+    memguard: memguardMod,
+    log: (...a) => hLogs.push(a.join(' ')),
+    globalThis: {},
+    pendingSaves: 0,
+    activeSaveWrites: 0,
+    otherErrors: [],
+    guardBooted: true,
+  };
+  const mgBlockMatch = cfgMemSrc.match(/let shrinkDeferred = false;[\s\S]*?const memGuard = memguard\.createMemGuard\([\s\S]*?\n\}\);/);
+  assert(mgBlockMatch, 'memGuard block must be present in 00-config-mem.js');
+  vm.runInNewContext(mgBlockMatch[0] + '; globalThis.__mgH = memGuard; globalThis.__scH = shrinkCaches;', hSandbox);
+
+  // Swapless avail=188MB + imageLive=40MB (>36MB) -> triggers gkdTrimCache AND global.gc()
+  let curAvailH = 188;
+  hSandbox.fs.readFileSync = () => `MemTotal: 1004964 kB\nMemAvailable: ${curAvailH * 1024} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n`;
+  assert.strictEqual(hSandbox.globalThis.__mgH.tick(), 'soft');
+  assert.strictEqual(gcCountH, 1, 'swapless avail=188MB (<195MB) must trigger global.gc()');
+  assert.strictEqual(trimBudgets.length, 1, 'swapless imageLive=40MB (>36MB) must trigger gkdTrimCache');
+  assert(hLogs.some(l => /rss=300\.0 ab=80\.0 pix=40\.0 cv=12\.0 au=16\.0 pss=250\.5/.test(l)),
+    'MEMGUARD shrink log must output rss/ab/pix/cv/au/pss telemetry: ' + hLogs.join(' | '));
+
+  // Swapless avail=115MB (<120MB) -> forces gkdTrimCache(6M px)
+  hSandbox.acct.imageLive = 10 * 1048576;
+  const r115 = hSandbox.globalThis.__scH({ reason: 'avail', availMB: 115, swapTotalMB: 0, runGc: true });
+  assert.strictEqual(r115.imgDropped, 2);
+  assert.strictEqual(trimBudgets[1], 6 * 1024 * 1024, 'swapless avail<120MB must force 6M px gkdTrimCache budget');
 }
 
 console.log('test-bananaos-compat: ok');
