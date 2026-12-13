@@ -2197,7 +2197,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.deepStrictEqual(destroyed, [['bt-old', false]], 'only non-live evicted entry must destroyTexture');
   assert.strictEqual(texCache['img/pictures/old.png'], undefined, 'non-live evicted TextureCache must be deleted');
   assert.strictEqual(baseTexCache['img/pictures/old.png'], undefined, 'non-live evicted BaseTextureCache must be deleted');
-  assert.strictEqual(bmpOld._image._pix, null, 'non-live evicted _pix must be cleared');
+  assert(bmpOld._image._pix !== null, 'non-destructive eviction must preserve _pix for any external JS ref');
   assert(texCache['img/pictures/live.png'] !== undefined, 'live bitmap TextureCache must remain');
   assert(bmpLive._image._pix !== null, 'live bitmap _pix must remain intact');
 
@@ -2270,7 +2270,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   const dropped26a = sb26a.ImageManager.gkdTrimCache(0);
   assert.strictEqual(dropped26a, 1);
   assert.deepStrictEqual(destroyed26a, ['bt-pic']);
-  assert.strictEqual(bmpPic._image._pix, null, 'gkdTrimCache must release _pix on evicted picture');
+  assert(bmpPic._image._pix !== null, 'gkdTrimCache must keep _pix non-destructive for any remaining ref');
   assert.strictEqual(texCache26a['img/pictures/cg_old.png'], undefined);
   assert(bmpSys._image._pix !== null, 'img/system/* must not have _pix cleared');
   assert(texCache26a['img/system/Window.png'] !== undefined);
@@ -2319,7 +2319,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   sb26b.ImageManager.gkdTrimCache(0);
   assert.strictEqual(sb26b.ImageManager._pmzOrphanDrop, 1, 'must sweep exactly 1 orphan texture');
   assert.deepStrictEqual(destroyed26b, ['bt-orphan']);
-  assert.strictEqual(btOrphan.source._pix, null, 'orphan texture _pix must be cleared');
+  assert(btOrphan.source._pix !== null, 'non-destructive orphan sweep must preserve source._pix');
   assert.strictEqual(texCache26b['img/pictures/orphan.png'], undefined);
   assert(btActive.source._pix !== null, 'active liveBitmap texture _pix must stay intact');
   assert(managed26b.includes(btActive), 'active liveBitmap texture must stay in _managedTextures');
@@ -2433,6 +2433,112 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   bUnready._image._pix = null;
   assert.strictEqual(bUnready.getAlphaPixel(100, 150), 0, 'unready Bitmap must return 0');
   assert.strictEqual(createCalls27b, 0, 'neither purged nor unready Bitmap may trigger _createCanvas');
+}
+
+// 28. PictureAnimation _bitmaps protection & non-destructive eviction (bt.source & _pix preserved)
+{
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+
+  // 28a. Sprite with _bitmaps (3 animation frames) protects all frames from gkdTrimCache & mvSweepOrphanTextures
+  const destroyed28a = [];
+  const makeFrame = (i) => {
+    const src = { tagName: 'IMG', complete: true, _src: `img/pictures/anim_${i}.png`, width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } };
+    const bt = { id: `bt-anim-${i}`, imageUrl: src._src, source: src };
+    return {
+      _url: src._src,
+      width: 1600,
+      height: 1000,
+      isReady: () => true,
+      isReserved: () => false,
+      __baseTexture: bt,
+      _image: src,
+    };
+  };
+  const frames = [makeFrame(0), makeFrame(1), makeFrame(2)];
+  const managed28a = frames.map(f => f.__baseTexture);
+  const sb28a = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: {
+      _imageCache: {
+        _items: {
+          'img/pictures/anim_0.png:0': { bitmap: frames[0], touch: 1 },
+          'img/pictures/anim_1.png:0': { bitmap: frames[1], touch: 2 },
+          'img/pictures/anim_2.png:0': { bitmap: frames[2], touch: 3 },
+        },
+      },
+    },
+    SceneManager: {
+      _scene: {
+        children: [{ bitmap: frames[0], _bitmaps: frames }],
+      },
+    },
+    Graphics: {
+      _renderer: {
+        textureManager: {
+          _managedTextures: managed28a,
+          destroyTexture: (bt) => destroyed28a.push(bt.id),
+        },
+      },
+    },
+    PIXI: { utils: { TextureCache: {}, BaseTextureCache: {} } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb28a.window = sb28a;
+  vm.runInNewContext(gcSrc, sb28a);
+  const dropped28a = sb28a.ImageManager.gkdTrimCache(0);
+  assert.strictEqual(dropped28a, 0, 'all _bitmaps animation frames must be protected from gkdTrimCache');
+  assert.strictEqual(sb28a.ImageManager._pmzOrphanDrop, 0, 'all _bitmaps animation frames must be protected from orphan sweep');
+  assert.deepStrictEqual(destroyed28a, []);
+
+  // 28b. Evicting a Bitmap still held by external JS ref removes GL texture from _managedTextures,
+  //      while keeping bt.source and _image._pix intact (no blank render on reuse)
+  const srcHeld = { tagName: 'IMG', complete: true, _src: 'img/pictures/held.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } };
+  const btHeld = { id: 'bt-held', imageUrl: 'img/pictures/held.png', source: srcHeld };
+  const bmpHeld = {
+    _url: 'img/pictures/held.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: btHeld,
+    _image: srcHeld,
+  };
+  const managed28b = [btHeld];
+  const destroyed28b = [];
+  function ImageCache28b() {
+    this._items = { 'img/pictures/held.png:0': { bitmap: bmpHeld } };
+  }
+  ImageCache28b.limit = 30 * 1000 * 1000;
+  ImageCache28b.prototype._truncateCache = function() { delete this._items['img/pictures/held.png:0']; };
+  const sb28b = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: { _imageCache: new ImageCache28b() },
+    ImageCache: ImageCache28b,
+    SceneManager: { _scene: { children: [] } },
+    Graphics: {
+      _renderer: {
+        textureManager: {
+          _managedTextures: managed28b,
+          destroyTexture: (bt, skipRemove) => {
+            destroyed28b.push([bt.id, skipRemove]);
+            const idx = managed28b.indexOf(bt);
+            if (idx >= 0) managed28b.splice(idx, 1);
+          },
+        },
+      },
+    },
+    PIXI: { utils: { TextureCache: { 'img/pictures/held.png': {} }, BaseTextureCache: { 'img/pictures/held.png': {} } } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb28b.window = sb28b;
+  vm.runInNewContext(gcSrc, sb28b);
+  sb28b.ImageManager._imageCache._truncateCache();
+  assert.deepStrictEqual(destroyed28b, [['bt-held', false]]);
+  assert.strictEqual(managed28b.length, 0, 'GL texture must be removed from _managedTextures');
+  assert.strictEqual(btHeld.source, srcHeld, 'bt.source must remain intact');
+  assert(bmpHeld._image._pix !== null, '_image._pix must remain intact for external JS ref');
 }
 
 console.log('test-bananaos-compat: ok');

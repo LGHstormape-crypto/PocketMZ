@@ -144,17 +144,6 @@
         } catch (e) {}
         return false;
     };
-    const mvReleaseImgPix = (b, key) => {
-        if (!b) return;
-        const url = (typeof b._url === "string" && b._url) ? b._url : (typeof key === "string" ? key : "");
-        if (url.indexOf("img/system/") === 0) return;
-        const im = b._image;
-        if (im) {
-            if (im._pix) b._pmzPixPurged = true;
-            if (typeof im._releasePix === "function") im._releasePix();
-            else if (im._pix) im._pix = null;
-        }
-    };
     let mvSharedIsBusy = null, mvSharedCollectLiveBitmaps = null, mvSharedEvictPixiCaches = null;
     if (window.ImageManager && typeof ImageManager.gkdTrimCache !== "function") {
         const mvLastUse = new Map();
@@ -180,6 +169,15 @@
                     visited.add(node);
                     addBmp(node.bitmap);
                     addBmp(node.defaultBitmap);
+                    addBmp(node._bitmap1);
+                    addBmp(node._bitmap2);
+                    if (Array.isArray(node._bitmaps)) {
+                        for (const bm of node._bitmaps) addBmp(bm);
+                    }
+                    if (Array.isArray(node._cellSprites)) {
+                        for (const cs of node._cellSprites) if (cs) walk(cs, depth + 1);
+                    }
+                    if (node._prevSprite) walk(node._prevSprite, depth + 1);
                     addBmp(node.windowskin);
                     addBmp(node._windowskin);
                     addBmp(node.contents);
@@ -326,8 +324,6 @@
                         if (btc && btc[id]) delete btc[id];
                     }
                     try { tm.destroyTexture(bt, false); } catch (e) {}
-                    if (typeof src._releasePix === "function") src._releasePix();
-                    else if (src._pix) src._pix = null;
                     orphanDropped++;
                 }
             } catch (e) {}
@@ -368,7 +364,6 @@
                         total -= mvBitmapPixels(b);
                         delete items[k];
                         mvEvictPixiCaches(k, b);
-                        mvReleaseImgPix(b, k);
                         dropped++;
                     }
                 }
@@ -390,7 +385,6 @@
                         delete cache[u];
                         mvLastUse.delete(u);
                         mvEvictPixiCaches(u, b);
-                        mvReleaseImgPix(b, u);
                         dropped++;
                     }
                 }
@@ -438,7 +432,6 @@
                                 const url = (typeof b._url === "string" && b._url) ? b._url : (typeof k === "string" ? k : "");
                                 if (url.indexOf("img/system/") === 0) continue;
                                 if (mvSharedEvictPixiCaches) mvSharedEvictPixiCaches(k, b);
-                                mvReleaseImgPix(b, k);
                             }
                         }
                     }
