@@ -1238,30 +1238,49 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(termC, 0);
   assert.strictEqual(gC.getState().streak, 0);
 
-  // (d) MV ImageManager.gkdTrimCache keeps reserved/protected bitmaps and trims old unreserved bitmaps
+  // (d) MV ImageManager.gkdTrimCache keeps live-scene, $gameScreen._pictures, img/system, loading & reserved bitmaps,
+  //     and evicts old unreserved bitmaps WITHOUT destroying _image / _baseTexture / __baseTexture
   const mvPatchSrc = fs.readFileSync(path.join(REPO, 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
   let destroyedCount = 0;
-  const mkBmp = (w, h, url) => ({
-    width: w, height: h, _url: url, isReady: () => true,
+  const mkBmp = (w, h, url, loadingState) => ({
+    width: w, height: h, _url: url,
+    _loadingState: loadingState || 'loaded',
+    isReady: () => (loadingState ? loadingState === 'loaded' : true),
     __baseTexture: { destroy: () => { destroyedCount++; } },
+    _baseTexture: { destroy: () => { destroyedCount++; }, update() { return this.source.naturalWidth; }, source: null },
     __canvas: { width: w, height: h },
-    _image: { tagName: 'IMG', src: 'x', width: w, height: h },
+    _image: { tagName: 'IMG', src: 'x', width: w, height: h, naturalWidth: w },
   });
+  const oldBmp = mkBmp(1000, 1000, 'img/pictures/old1.png');
+  oldBmp._baseTexture.source = oldBmp._image;
+  const liveSceneBmp = mkBmp(1000, 1000, 'img/pictures/live_sprite.png');
+  const picBmp = mkBmp(1000, 1000, 'img/pictures/active_cg.png');
+  const sysBmp = mkBmp(1000, 1000, 'img/system/Window.png');
+  const loadingBmp = mkBmp(1000, 1000, 'img/pictures/loading.png', 'loading');
+  const resBmp = mkBmp(1000, 1000, 'img/pictures/res.png');
+  const tileBmp = mkBmp(1000, 1000, 'img/tilesets/TileA.png');
+  const sceneNode = { bitmap: null, children: [{ bitmap: liveSceneBmp, children: [] }] };
+  sceneNode.children[0].parent = sceneNode; // verify cycle guard too
   const mvSandbox = {
     window: null,
     Utils: { RPGMAKER_NAME: 'MV', encodeURI: s => encodeURIComponent(s) },
     Bitmap: function() {},
     Window_Base: null,
-    SceneManager: {},
+    SceneManager: { _scene: sceneNode },
     $gameMap: { mapId: () => 1, tileset: () => ({ tilesetNames: ['TileA'] }), parallaxName: () => '', events: () => [] },
     $gamePlayer: { characterName: () => 'Actor1', followers: () => ({ _data: [] }) },
     $gameParty: { members: () => [] },
+    $gameScreen: { _pictures: [{ _name: 'active_cg' }] },
     ImageManager: {
       _imageCache: {
         _items: {
-          'old_unreserved': { bitmap: mkBmp(1000, 1000, 'img/pictures/old1.png'), touch: 1, reservationId: 0 },
-          'reserved_pic': { bitmap: mkBmp(1000, 1000, 'img/pictures/res.png'), touch: 2, reservationId: 42 },
-          'img/tilesets/TileA.png:0': { bitmap: mkBmp(1000, 1000, 'img/tilesets/TileA.png'), touch: 3, reservationId: 0 },
+          'old_unreserved': { bitmap: oldBmp, touch: 1, reservationId: 0 },
+          'live_scene_sprite': { bitmap: liveSceneBmp, touch: 2, reservationId: 0 },
+          'img/pictures/active_cg.png:0': { bitmap: picBmp, touch: 3, reservationId: 0 },
+          'img/system/Window.png:0': { bitmap: sysBmp, touch: 4, reservationId: 0 },
+          'loading_pic': { bitmap: loadingBmp, touch: 5, reservationId: 0 },
+          'reserved_pic': { bitmap: resBmp, touch: 6, reservationId: 42 },
+          'img/tilesets/TileA.png:0': { bitmap: tileBmp, touch: 7, reservationId: 0 },
         },
       },
     },
@@ -1269,12 +1288,20 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   mvSandbox.window = mvSandbox;
   vm.runInNewContext(mvPatchSrc, mvSandbox);
   assert.strictEqual(typeof mvSandbox.ImageManager.gkdTrimCache, 'function');
-  const dropped = mvSandbox.ImageManager.gkdTrimCache(2500000); // 3M px > 2.5M px budget
-  assert.strictEqual(dropped, 1, 'MV gkdTrimCache must drop only the 1 old unreserved bitmap');
-  assert.ok(!mvSandbox.ImageManager._imageCache._items['old_unreserved']);
-  assert.ok(mvSandbox.ImageManager._imageCache._items['reserved_pic'], 'reserved bitmap must be preserved');
-  assert.ok(mvSandbox.ImageManager._imageCache._items['img/tilesets/TileA.png:0'], 'map tileset bitmap must be preserved');
-  assert.strictEqual(destroyedCount, 1);
+  const dropped = mvSandbox.ImageManager.gkdTrimCache(5500000); // 6M ready px > 5.5M px budget
+  assert.strictEqual(dropped, 1, 'MV gkdTrimCache must drop only the 1 unreferenced old bitmap');
+  const items = mvSandbox.ImageManager._imageCache._items;
+  assert.ok(!items['old_unreserved'], 'old unreserved bitmap key must be evicted from cache');
+  assert.ok(items['live_scene_sprite'], 'live SceneManager._scene bitmap must be preserved');
+  assert.ok(items['img/pictures/active_cg.png:0'], '$gameScreen._pictures bitmap must be preserved');
+  assert.ok(items['img/system/Window.png:0'], 'img/system/ bitmap must be preserved');
+  assert.ok(items['loading_pic'], 'loading bitmap must be preserved');
+  assert.ok(items['reserved_pic'], 'reserved bitmap must be preserved');
+  assert.ok(items['img/tilesets/TileA.png:0'], 'map tileset bitmap must be preserved');
+  // Non-destructive eviction check: oldBmp's _image and textures must remain intact if still referenced
+  assert.strictEqual(destroyedCount, 0, 'eviction must NOT destructively destroy _baseTexture/__baseTexture');
+  assert.ok(oldBmp._image !== null && oldBmp._baseTexture !== null && oldBmp.__baseTexture !== null, 'evicted bitmap internals must remain intact');
+  assert.strictEqual(oldBmp._baseTexture.update(), 1000, 'evicted bitmap BaseTexture.update() must not throw');
 }
 
 console.log('test-bananaos-compat: ok');

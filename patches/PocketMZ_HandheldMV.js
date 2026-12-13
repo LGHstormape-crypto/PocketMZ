@@ -988,12 +988,49 @@
                 return _origLoadBitmap.apply(this, arguments);
             };
         }
-        const mvBitmapPixels = b => (b && (typeof b.isReady !== "function" || b.isReady()) ? ((b.width | 0) * (b.height | 0)) : 0);
+        const mvIsBusy = b => !b || b._loadingState === "loading" || b._loadingState === "requesting" || (typeof b.isReady === "function" && !b.isReady());
+        const mvBitmapPixels = b => (!mvIsBusy(b) ? ((b.width | 0) * (b.height | 0)) : 0);
+        const mvCollectLiveBitmaps = () => {
+            const live = new Set();
+            try {
+                const sm = window.SceneManager;
+                if (sm && sm._backgroundBitmap) live.add(sm._backgroundBitmap);
+                const root = sm && sm._scene;
+                if (!root) return live;
+                const visited = new Set();
+                const addBmp = b => { if (b && typeof b === "object") live.add(b); };
+                const walk = (node, depth) => {
+                    if (!node || typeof node !== "object" || depth > 12 || visited.has(node)) return;
+                    visited.add(node);
+                    addBmp(node.bitmap);
+                    addBmp(node.windowskin);
+                    addBmp(node._windowskin);
+                    addBmp(node.contents);
+                    if (node._windowBackSprite) addBmp(node._windowBackSprite.bitmap);
+                    if (node._windowFrameSprite) addBmp(node._windowFrameSprite.bitmap);
+                    if (node._windowContentsSprite) addBmp(node._windowContentsSprite.bitmap);
+                    if (node._windowCursorSprite) addBmp(node._windowCursorSprite.bitmap);
+                    if (node._downArrowSprite) addBmp(node._downArrowSprite.bitmap);
+                    if (node._upArrowSprite) addBmp(node._upArrowSprite.bitmap);
+                    if (node._pauseSignSprite) addBmp(node._pauseSignSprite.bitmap);
+                    if (Array.isArray(node.children)) {
+                        for (const ch of node.children) walk(ch, depth + 1);
+                    }
+                };
+                walk(root, 0);
+            } catch (e) {}
+            return live;
+        };
         const mvProtectedUrls = () => {
             const set = new Set();
             try {
                 const enc = s => (window.Utils && typeof Utils.encodeURI === "function") ? Utils.encodeURI(s) : encodeURIComponent(s);
                 const mk = (dir, name) => "img/" + dir + "/" + enc(name) + ".png";
+                const addPic = name => {
+                    if (!name) return;
+                    set.add("img/pictures/" + name + ".png");
+                    set.add(mk("pictures", name));
+                };
                 if (window.$gameMap && typeof $gameMap.mapId === "function" && $gameMap.mapId() > 0) {
                     const ts = typeof $gameMap.tileset === "function" ? $gameMap.tileset() : null;
                     if (ts && Array.isArray(ts.tilesetNames)) {
@@ -1020,29 +1057,27 @@
                         if (a && typeof a.characterName === "function" && a.characterName()) set.add(mk("characters", a.characterName()));
                     }
                 }
-            } catch (e) {}
-            return set;
-        };
-        const mvReleaseBitmap = b => {
-            try {
-                if (b.__baseTexture && typeof b.__baseTexture.destroy === "function") { b.__baseTexture.destroy(); b.__baseTexture = null; }
-                if (b._baseTexture && typeof b._baseTexture.destroy === "function") { b._baseTexture.destroy(); b._baseTexture = null; }
-                if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
-                if (b._image) {
-                    if (b._image.tagName === "IMG") b._image.src = "";
-                    if (b._image.tagName === "CANVAS" || b._image.tagName === "IMG") { b._image.width = 0; b._image.height = 0; }
-                    b._image = null;
+                if (window.$gameScreen && Array.isArray($gameScreen._pictures)) {
+                    for (const p of $gameScreen._pictures) {
+                        if (!p) continue;
+                        const name = typeof p.name === "function" ? p.name() : p._name;
+                        if (name) addPic(name);
+                    }
                 }
             } catch (e) {}
+            return set;
         };
         ImageManager.gkdTrimCache = function(budget) {
             const maxPx = (typeof budget === "number" && budget >= 0) ? budget : (6 * 1024 * 1024);
             const target = maxPx * 0.7;
+            const liveBitmaps = mvCollectLiveBitmaps();
             const keep = mvProtectedUrls();
             const isUrlProtected = (key, b) => {
+                if (typeof key === "string" && key.indexOf("img/system/") === 0) return true;
+                if (b && typeof b._url === "string" && b._url.indexOf("img/system/") === 0) return true;
                 if (keep.has(key)) return true;
                 if (b && b._url && keep.has(b._url)) return true;
-                for (const u of keep) if (key.indexOf(u) === 0) return true;
+                for (const u of keep) if (typeof key === "string" && key.indexOf(u) === 0) return true;
                 return false;
             };
             const ic = this._imageCache;
@@ -1058,13 +1093,13 @@
                     if (total <= target) break;
                     const item = items[k];
                     const b = item && item.bitmap;
-                    if (!b || (typeof b.isReady === "function" && !b.isReady())) continue;
+                    if (mvIsBusy(b)) continue;
+                    if (liveBitmaps.has(b)) continue;
                     if (item.reservationId) continue;
                     if (typeof b.isReserved === "function" && b.isReserved()) continue;
                     if (isUrlProtected(k, b)) continue;
                     total -= mvBitmapPixels(b);
                     delete items[k];
-                    mvReleaseBitmap(b);
                     dropped++;
                 }
                 return dropped;
@@ -1080,13 +1115,13 @@
                 for (const u of urls) {
                     if (total <= target) break;
                     const b = cache[u];
-                    if (!b || (typeof b.isReady === "function" && !b.isReady())) continue;
+                    if (mvIsBusy(b)) continue;
+                    if (liveBitmaps.has(b)) continue;
                     if (typeof b.isReserved === "function" && b.isReserved()) continue;
                     if (isUrlProtected(u, b)) continue;
                     total -= mvBitmapPixels(b);
                     delete cache[u];
                     mvLastUse.delete(u);
-                    mvReleaseBitmap(b);
                     dropped++;
                 }
                 return dropped;
