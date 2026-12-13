@@ -358,17 +358,18 @@ function shrinkCaches(opts) {
   } catch (e) {}
 
   let poolCleared = false;
+  let rendererRef = null;
   try {
     if (typeof Graphics !== 'undefined' && Graphics) {
-      const R = (typeof MV !== 'undefined' && MV)
+      rendererRef = (typeof MV !== 'undefined' && MV)
         ? Graphics._renderer
         : ((Graphics.app && Graphics.app.renderer) || Graphics._renderer);
-      if (R && R.filter && R.filter.texturePool && typeof R.filter.texturePool.clear === 'function') {
-        R.filter.texturePool.clear(true);
+      if (rendererRef && rendererRef.filter && rendererRef.filter.texturePool && typeof rendererRef.filter.texturePool.clear === 'function') {
+        rendererRef.filter.texturePool.clear(true);
         poolCleared = true;
       }
-      if (R && R.filterManager && typeof R.filterManager.emptyPool === 'function') {
-        R.filterManager.emptyPool();
+      if (rendererRef && rendererRef.filterManager && typeof rendererRef.filterManager.emptyPool === 'function') {
+        rendererRef.filterManager.emptyPool();
         poolCleared = true;
       }
     }
@@ -382,6 +383,33 @@ function shrinkCaches(opts) {
         const imgBudget = o.urgent ? (4 * 1024 * 1024) : (isCritical ? (12 * 1024 * 1024) : undefined);
         imgDropped = (imgBudget !== undefined ? ImageManager.gkdTrimCache(imgBudget) : ImageManager.gkdTrimCache()) || 0;
       }
+    }
+  } catch (e) {}
+
+  let texDropped = 0;
+  let texManagedAfter = null;
+  try {
+    const tgc = rendererRef && rendererRef.textureGC;
+    const tm = rendererRef && rendererRef.textureManager;
+    const managed = tm && Array.isArray(tm._managedTextures) ? tm._managedTextures : null;
+    if (tgc && typeof tgc.run === 'function' && (isCritical || o.urgent || imgDropped > 0)) {
+      const texBefore = managed ? managed.length : null;
+      const origMaxIdle = tgc.maxIdle;
+      try {
+        tgc.maxIdle = (isCritical || o.urgent) ? Math.min(origMaxIdle, 30) : Math.min(origMaxIdle, 120);
+        tgc.run();
+      } finally {
+        tgc.maxIdle = origMaxIdle;
+      }
+      if (managed) {
+        texManagedAfter = managed.length;
+        if (texBefore !== null) texDropped = Math.max(0, texBefore - texManagedAfter);
+      }
+      if (texDropped > 0 && typeof mainGL !== 'undefined' && mainGL && typeof mainGL.flush === 'function') {
+        try { mainGL.flush(); } catch (e) {}
+      }
+    } else if (managed) {
+      texManagedAfter = managed.length;
     }
   } catch (e) {}
 
@@ -410,9 +438,10 @@ function shrinkCaches(opts) {
     (csKeepBytes > 0 ? ' csKeep=' + (csKeepBytes / 1048576).toFixed(0) + 'MB' : '') +
     (poolCleared ? ' pool=1' : '') +
     (imgDropped > 0 ? ' imgDrop=' + imgDropped : '') +
+    (texManagedAfter !== null ? ' texDrop=' + texDropped + '/' + texManagedAfter : '') +
     (didGc ? ' gc=1' : '')
   );
-  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter };
+  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter };
 }
 globalThis.__pmzShrinkCaches = shrinkCaches;
 

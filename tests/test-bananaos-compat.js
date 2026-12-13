@@ -1261,9 +1261,31 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   const tileBmp = mkBmp(1000, 1000, 'img/tilesets/TileA.png');
   const sceneNode = { bitmap: null, children: [{ bitmap: liveSceneBmp, children: [] }] };
   sceneNode.children[0].parent = sceneNode; // verify cycle guard too
+  let tmDestroyCalls = [];
   const mvSandbox = {
     window: null,
     Utils: { RPGMAKER_NAME: 'MV', encodeURI: s => encodeURIComponent(s) },
+    PIXI: {
+      utils: {
+        TextureCache: {
+          'old_unreserved': { baseTexture: oldBmp._baseTexture },
+          'img/pictures/old1.png': { baseTexture: oldBmp._baseTexture },
+          'img/pictures/active_cg.png:0': { baseTexture: picBmp._baseTexture },
+        },
+        BaseTextureCache: {
+          'old_unreserved': oldBmp._baseTexture,
+          'img/pictures/old1.png': oldBmp._baseTexture,
+          'img/pictures/active_cg.png:0': picBmp._baseTexture,
+        },
+      },
+    },
+    Graphics: {
+      _renderer: {
+        textureManager: {
+          destroyTexture: (bt, skipRemove) => { tmDestroyCalls.push({ bt, skipRemove }); },
+        },
+      },
+    },
     Bitmap: function() {},
     Window_Base: null,
     SceneManager: { _scene: sceneNode },
@@ -1292,6 +1314,14 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(dropped, 1, 'MV gkdTrimCache must drop only the 1 unreferenced old bitmap');
   const items = mvSandbox.ImageManager._imageCache._items;
   assert.ok(!items['old_unreserved'], 'old unreserved bitmap key must be evicted from cache');
+  assert.ok(!mvSandbox.PIXI.utils.TextureCache['old_unreserved'] && !mvSandbox.PIXI.utils.TextureCache['img/pictures/old1.png'],
+    'PIXI.utils.TextureCache must delete evicted entries');
+  assert.ok(!mvSandbox.PIXI.utils.BaseTextureCache['old_unreserved'] && !mvSandbox.PIXI.utils.BaseTextureCache['img/pictures/old1.png'],
+    'PIXI.utils.BaseTextureCache must delete evicted entries');
+  assert.ok(mvSandbox.PIXI.utils.TextureCache['img/pictures/active_cg.png:0'], 'active picture TextureCache must remain');
+  assert.strictEqual(tmDestroyCalls.length, 1);
+  assert.strictEqual(tmDestroyCalls[0].bt, oldBmp._baseTexture);
+  assert.strictEqual(tmDestroyCalls[0].skipRemove, false, 'destroyTexture must pass skipRemove=false to unlink _managedTextures');
   assert.ok(items['live_scene_sprite'], 'live SceneManager._scene bitmap must be preserved');
   assert.ok(items['img/pictures/active_cg.png:0'], '$gameScreen._pictures bitmap must be preserved');
   assert.ok(items['img/system/Window.png:0'], 'img/system/ bitmap must be preserved');
@@ -1302,6 +1332,73 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(destroyedCount, 0, 'eviction must NOT destructively destroy _baseTexture/__baseTexture');
   assert.ok(oldBmp._image !== null && oldBmp._baseTexture !== null && oldBmp.__baseTexture !== null, 'evicted bitmap internals must remain intact');
   assert.strictEqual(oldBmp._baseTexture.update(), 1000, 'evicted bitmap BaseTexture.update() must not throw');
+
+  // (e) shrinkCaches() links to R.textureGC.run() with temporarily lowered maxIdle, restores maxIdle, and calls mainGL.flush()
+  const cfgMemSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '00-config-mem.js'), 'utf8');
+  assert(cfgMemSrc.includes('tgc.run()') && cfgMemSrc.includes('texDrop='), '00-config-mem.js must link shrinkCaches to textureGC.run()');
+  let tgcRunMaxIdleSeen = null;
+  let flushCalls = 0;
+  const managedArr = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  const cfgLogs = [];
+  const cfgSandbox = {
+    process,
+    proc: {
+      env: {},
+      memoryUsage: () => ({ rss: 200 * 1048576, heapTotal: 60 * 1048576, heapUsed: 36 * 1048576, external: 10 * 1048576, arrayBuffers: 10 * 1048576 }),
+      kill: () => {}, exit: () => {}, on: () => {},
+    },
+    fs: {
+      readFileSync: (p) => {
+        if (String(p).includes('meminfo')) return 'MemTotal: 1004964 kB\nMemAvailable: 140000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n';
+        return '';
+      },
+    },
+    path,
+    PMZRT_DIR: path.join(REPO, 'beta', 'pmzrt'),
+    KEEP_PATCHES: [], PLAY: false, GAME: '/tmp/game',
+    MV: true,
+    Graphics: {
+      _renderer: {
+        textureManager: { _managedTextures: managedArr },
+        textureGC: {
+          maxIdle: 450,
+          run() {
+            tgcRunMaxIdleSeen = this.maxIdle;
+            managedArr.length = 1; // simulate 2 textures collected
+          },
+        },
+      },
+    },
+    ImageManager: { gkdTrimCache: () => 5 },
+    mainGL: { flush: () => { flushCalls++; } },
+    global: { gc: () => {} },
+    c2d: { trimImageSurfaces: () => 0, getImageSurfaceStats: () => ({ maxBytes: 20 * 1048576 }) },
+    console: { log: () => {} },
+    setInterval: () => ({ unref: () => {} }),
+    setTimeout, clearTimeout, setImmediate,
+    Buffer,
+  };
+  // Verify shrinkCaches block directly via extracted function in VM
+  const shrinkMatch = cfgMemSrc.match(/let shrinkDeferred = false;[\s\S]*?globalThis\.__pmzShrinkCaches = shrinkCaches;/);
+  assert(shrinkMatch, 'shrinkCaches block must be present in 00-config-mem.js');
+  const shrinkSandbox = Object.assign({}, cfgSandbox, {
+    memguard: memguardMod,
+    log: (...a) => cfgLogs.push(a.join(' ')),
+    globalThis: {},
+  });
+  vm.runInNewContext(shrinkMatch[0], shrinkSandbox);
+  const resShrink = shrinkSandbox.globalThis.__pmzShrinkCaches({ reason: 'avail', availMB: 136, runGc: true });
+  assert.strictEqual(resShrink.imgDropped, 5);
+  assert.strictEqual(resShrink.texDropped, 2);
+  assert.strictEqual(resShrink.texManagedAfter, 1);
+  assert.strictEqual(tgcRunMaxIdleSeen, 30, 'critical shrink must temporarily lower textureGC.maxIdle to 30');
+  assert.strictEqual(cfgSandbox.Graphics._renderer.textureGC.maxIdle, 450, 'textureGC.maxIdle must be restored in finally');
+  assert.strictEqual(flushCalls, 1, 'texDropped > 0 must call mainGL.flush()');
+  assert(cfgLogs.some(l => l.includes('texDrop=2/1')), 'MEMGUARD shrink log must include texDrop=2/1');
+
+  // (f) beta/run-pmzrun.sh configures and forwards glibc MALLOC_* thresholds on swapless / BananaOS
+  assert(betaRunSrc.includes('MALLOC_ARENA_MAX=') && betaRunSrc.includes('MALLOC_MMAP_THRESHOLD_=') && betaRunSrc.includes('MALLOC_TRIM_THRESHOLD_='),
+    'beta/run-pmzrun.sh must configure MALLOC_ARENA_MAX / MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_ on BananaOS/swapless');
 }
 
 console.log('test-bananaos-compat: ok');

@@ -98,8 +98,9 @@
     //    triggers cyclic texImage2D re-upload spikes; keep it at TEX_GC_MAX_IDLE (~15 s) instead.
     {
         const _texGcRaw = window.process && process.env && process.env.POCKETMZ_TEX_GC_IDLE;
-        const _texGcParsed = (_texGcRaw !== undefined && _texGcRaw !== "") ? parseInt(_texGcRaw, 10) : 900;
-        const TEX_GC_MAX_IDLE = (Number.isFinite(_texGcParsed) && _texGcParsed >= 0) ? _texGcParsed : 900;
+        const _texGcDefault = (window.process && process.env && process.env.PMZ_DUAL_SCREEN === "1") ? 450 : 900;
+        const _texGcParsed = (_texGcRaw !== undefined && _texGcRaw !== "") ? parseInt(_texGcRaw, 10) : _texGcDefault;
+        const TEX_GC_MAX_IDLE = (Number.isFinite(_texGcParsed) && _texGcParsed >= 0) ? _texGcParsed : _texGcDefault;
         const TEX_GC_CHECK_COUNT = 300;
         if (window.PIXI && PIXI.settings && "GC_MAX_IDLE" in PIXI.settings) {
             PIXI.settings.GC_MAX_IDLE = TEX_GC_MAX_IDLE;           // frames (~15 s)
@@ -219,6 +220,32 @@
             } catch (e) {}
             return set;
         };
+        const mvEvictPixiCaches = (key, b) => {
+            try {
+                const u = window.PIXI && PIXI.utils;
+                if (!u) return;
+                const tc = u.TextureCache;
+                const btc = u.BaseTextureCache;
+                const cand = [];
+                if (typeof key === "string" && key) {
+                    cand.push(key);
+                    const colonIdx = key.indexOf(":");
+                    if (colonIdx > 0) cand.push(key.slice(0, colonIdx));
+                }
+                if (b && typeof b._url === "string" && b._url) cand.push(b._url);
+                for (const c of cand) {
+                    if (tc && tc[c]) delete tc[c];
+                    if (btc && btc[c]) delete btc[c];
+                }
+            } catch (e) {}
+            try {
+                const tm = window.Graphics && Graphics._renderer && Graphics._renderer.textureManager;
+                const bt = b && (b._baseTexture || b.__baseTexture);
+                if (tm && bt && typeof tm.destroyTexture === "function") {
+                    tm.destroyTexture(bt, false);
+                }
+            } catch (e) {}
+        };
         ImageManager.gkdTrimCache = function(budget) {
             const maxPx = (typeof budget === "number" && budget >= 0) ? budget : (6 * 1024 * 1024);
             const target = maxPx * 0.7;
@@ -252,6 +279,7 @@
                     if (isUrlProtected(k, b)) continue;
                     total -= mvBitmapPixels(b);
                     delete items[k];
+                    mvEvictPixiCaches(k, b);
                     dropped++;
                 }
                 return dropped;
@@ -274,6 +302,7 @@
                     total -= mvBitmapPixels(b);
                     delete cache[u];
                     mvLastUse.delete(u);
+                    mvEvictPixiCaches(u, b);
                     dropped++;
                 }
                 return dropped;
