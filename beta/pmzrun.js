@@ -281,7 +281,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(1) + 's', ...a);
 
 // ---------- memory measurement ----------
-const acct = { canvasLive: 0, canvasCount: 0, imageLive: 0, imageCount: 0, canvasEver: 0, imageEver: 0 };
+const acct = { canvasLive: 0, canvasCount: 0, imageLive: 0, imageCount: 0, canvasEver: 0, imageEver: 0, blobCount: 0, blobBytes: 0 };
 const failedPlugins = [], loadedPlugins = [], otherErrors = [];
 function readProc() {
   const r = {};
@@ -486,6 +486,8 @@ function shrinkCaches(opts) {
       }
     }
   } catch (e) {}
+  const blobCnt = (typeof acct !== 'undefined' && acct && Number.isFinite(acct.blobCount)) ? acct.blobCount : 0;
+  const blobMB = (typeof acct !== 'undefined' && acct && Number.isFinite(acct.blobBytes)) ? (acct.blobBytes / 1048576) : 0;
   const fmt0 = v => (v !== null && Number.isFinite(v) ? v.toFixed(0) : '?');
   const fmt1 = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '?');
   const fmtDash = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '-');
@@ -503,7 +505,8 @@ function shrinkCaches(opts) {
     ' rss=' + fmtDash(rssMB) + ' ab=' + fmtDash(abMB) + ' pix=' + fmtDash(pixMB) + ' cv=' + fmtDash(cvMB) + ' au=' + fmtDash(auMB) + ' pss=' + fmtDash(pssMB) +
     (icDiag !== null ? ' ic=' + icDiag : '') +
     (cvCnt !== null ? ' cvCnt=' + cvCnt : '') +
-    (cvTop !== null ? ' cvTop=' + cvTop : '')
+    (cvTop !== null ? ' cvTop=' + cvTop : '') +
+    ' blob=' + blobCnt + '/' + blobMB.toFixed(1)
   );
   return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB, icDiag, cvCnt, cvTop };
 }
@@ -1125,8 +1128,26 @@ class FakeBlob {
   slice() { return this; }
 }
 const blobs = new Map(); let blobSeq = 0;
-URL.createObjectURL = b => { const u = 'blob:null/' + (++blobSeq); blobs.set(u, b); return u; };
-URL.revokeObjectURL = u => { blobs.delete(u); };
+const blobSize = b => (b && b._data && Number.isFinite(b._data.length)) ? b._data.length : (b && Number.isFinite(b.size) ? b.size : 0);
+URL.createObjectURL = b => {
+  const u = 'blob:null/' + (++blobSeq);
+  blobs.set(u, b);
+  if (typeof acct !== 'undefined' && acct) {
+    acct.blobCount = (acct.blobCount || 0) + 1;
+    acct.blobBytes = (acct.blobBytes || 0) + blobSize(b);
+  }
+  return u;
+};
+URL.revokeObjectURL = u => {
+  const b = blobs.get(u);
+  if (b !== undefined) {
+    blobs.delete(u);
+    if (typeof acct !== 'undefined' && acct) {
+      acct.blobCount = Math.max(0, (acct.blobCount || 0) - 1);
+      acct.blobBytes = Math.max(0, (acct.blobBytes || 0) - blobSize(b));
+    }
+  }
+};
 
 const prof = {};
 if (proc.env.PMZ_PROF) for (const k of Object.keys(pmz)) if (proc.env.PMZ_PROF === 'all' ? typeof pmz[k] === 'function' && !/^(swap|poll|shutdown|writePng)/.test(k) : /^(cv|texImageCv|font)/.test(k)) {   // PMZ_PROF=1: per-function call count + time of the canvas natives
@@ -1197,11 +1218,17 @@ class FakeImage extends FakeElement {
     this._releasePix();
     if (!this._src) return;   // src = '' releases the pixels
     const done = (data, err) => {
-      if (err) { this.complete = true; this.error = true; fire(this, 'error'); return; }
+      if (err) {
+        if (this._src && this._src.startsWith('blob:')) URL.revokeObjectURL(this._src);
+        this.complete = true; this.error = true; fire(this, 'error'); return;
+      }
       let pix; const kind = imageKind(data);
       if (kind) {
         try { pix = kind === 'png' ? pmz.decodePng(data) : kind === 'jpg' ? pmz.decodeJpeg(data) : kind === 'gif' ? pmz.decodeGif(data) : pmz.decodeWebp(data); }
-        catch (e) { log(kind.toUpperCase() + ' decode failed:', String(this._src).slice(0, 80), e.message); this.complete = true; this.error = true; fire(this, 'error'); return; }
+        catch (e) {
+          if (this._src && this._src.startsWith('blob:')) URL.revokeObjectURL(this._src);
+          log(kind.toUpperCase() + ' decode failed:', String(this._src).slice(0, 80), e.message); this.complete = true; this.error = true; fire(this, 'error'); return;
+        }
       } else { warnOnce('unsupported image format (' + (data && data.length >= 4 ? 'magic ' + Buffer.from(data.buffer, data.byteOffset, 4).toString('hex') : 'empty') + ', only png/jpg/webp/gif): ' + String(this._src).slice(0, 60)); pix = { width: 1, height: 1, data: new Uint8Array(4) }; }
       this._pix = pix; this.width = this.naturalWidth = pix.width; this.height = this.naturalHeight = pix.height;
       if (pix.frames && pix.frames.length > 1) {

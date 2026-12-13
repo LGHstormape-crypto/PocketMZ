@@ -2144,4 +2144,82 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(bSys.__canvas.width, 768);
 }
 
+// 25. ImageCache._truncateCache evicts zombie PIXI textures & _pix, plus blob= telemetry
+{
+  // 25a. _truncateCache() evicts non-live entries (PIXI caches + _pix) while sparing liveBitmaps
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  const destroyed = [];
+  const texCache = { 'img/pictures/old.png': {}, 'img/pictures/live.png': {} };
+  const baseTexCache = { 'img/pictures/old.png': {}, 'img/pictures/live.png': {} };
+  const bmpOld = {
+    _url: 'img/pictures/old.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: { id: 'bt-old' },
+    _image: { _pix: { width: 1024, height: 640, data: new Uint8ClampedArray(1024 * 640 * 4) } },
+  };
+  const bmpLive = {
+    _url: 'img/pictures/live.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: { id: 'bt-live' },
+    _image: { _pix: { width: 1024, height: 640, data: new Uint8ClampedArray(1024 * 640 * 4) } },
+  };
+  function ImageCache25() {
+    this._items = {
+      'img/pictures/old.png:0': { bitmap: bmpOld },
+      'img/pictures/live.png:0': { bitmap: bmpLive },
+    };
+  }
+  ImageCache25.limit = 30 * 1000 * 1000;
+  ImageCache25.prototype._truncateCache = function() {
+    delete this._items['img/pictures/old.png:0'];
+    delete this._items['img/pictures/live.png:0'];
+  };
+  const sb25a = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: {},
+    ImageCache: ImageCache25,
+    SceneManager: { _scene: { children: [{ bitmap: bmpLive }] } },
+    Graphics: { _renderer: { textureManager: { destroyTexture: (bt, skip) => destroyed.push([bt.id, skip]) } } },
+    PIXI: { utils: { TextureCache: texCache, BaseTextureCache: baseTexCache } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb25a.window = sb25a;
+  vm.runInNewContext(gcSrc, sb25a);
+  const ic25 = new ImageCache25();
+  ic25._truncateCache();
+  assert.deepStrictEqual(destroyed, [['bt-old', false]], 'only non-live evicted entry must destroyTexture');
+  assert.strictEqual(texCache['img/pictures/old.png'], undefined, 'non-live evicted TextureCache must be deleted');
+  assert.strictEqual(baseTexCache['img/pictures/old.png'], undefined, 'non-live evicted BaseTextureCache must be deleted');
+  assert.strictEqual(bmpOld._image._pix, null, 'non-live evicted _pix must be cleared');
+  assert(texCache['img/pictures/live.png'] !== undefined, 'live bitmap TextureCache must remain');
+  assert(bmpLive._image._pix !== null, 'live bitmap _pix must remain intact');
+
+  // 25b. URL.createObjectURL / revokeObjectURL tracks acct.blobCount/blobBytes and shrinkCaches logs blob=
+  const domMediaSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '20-dom-media.js'), 'utf8');
+  const blobMatch = domMediaSrc.match(/const blobs = new Map\(\);[\s\S]*?URL\.revokeObjectURL = [\s\S]*?\n\};/);
+  assert(blobMatch, 'blobs block must exist in 20-dom-media.js');
+  const acct25 = { blobCount: 0, blobBytes: 0 };
+  const sb25b = { acct: acct25, URL: {} };
+  vm.runInNewContext(blobMatch[0], sb25b);
+  const u1 = sb25b.URL.createObjectURL({ _data: Buffer.alloc(1048576) });
+  const u2 = sb25b.URL.createObjectURL({ size: 524288 });
+  assert.strictEqual(acct25.blobCount, 2);
+  assert.strictEqual(acct25.blobBytes, 1572864);
+  sb25b.URL.revokeObjectURL(u1);
+  sb25b.URL.revokeObjectURL(u2);
+  sb25b.URL.revokeObjectURL(u2);
+  assert.strictEqual(acct25.blobCount, 0);
+  assert.strictEqual(acct25.blobBytes, 0);
+
+  const cfgMemSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '00-config-mem.js'), 'utf8');
+  assert(cfgMemSrc.includes("' blob=' + blobCnt + '/' + blobMB.toFixed(1)"), '00-config-mem.js must log blob=cnt/MB');
+}
+
 console.log('test-bananaos-compat: ok');

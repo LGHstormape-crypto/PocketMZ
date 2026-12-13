@@ -281,7 +281,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(1) + 's', ...a);
 
 // ---------- memory measurement ----------
-const acct = { canvasLive: 0, canvasCount: 0, imageLive: 0, imageCount: 0, canvasEver: 0, imageEver: 0 };
+const acct = { canvasLive: 0, canvasCount: 0, imageLive: 0, imageCount: 0, canvasEver: 0, imageEver: 0, blobCount: 0, blobBytes: 0 };
 const failedPlugins = [], loadedPlugins = [], otherErrors = [];
 function readProc() {
   const r = {};
@@ -486,6 +486,8 @@ function shrinkCaches(opts) {
       }
     }
   } catch (e) {}
+  const blobCnt = (typeof acct !== 'undefined' && acct && Number.isFinite(acct.blobCount)) ? acct.blobCount : 0;
+  const blobMB = (typeof acct !== 'undefined' && acct && Number.isFinite(acct.blobBytes)) ? (acct.blobBytes / 1048576) : 0;
   const fmt0 = v => (v !== null && Number.isFinite(v) ? v.toFixed(0) : '?');
   const fmt1 = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '?');
   const fmtDash = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '-');
@@ -503,7 +505,8 @@ function shrinkCaches(opts) {
     ' rss=' + fmtDash(rssMB) + ' ab=' + fmtDash(abMB) + ' pix=' + fmtDash(pixMB) + ' cv=' + fmtDash(cvMB) + ' au=' + fmtDash(auMB) + ' pss=' + fmtDash(pssMB) +
     (icDiag !== null ? ' ic=' + icDiag : '') +
     (cvCnt !== null ? ' cvCnt=' + cvCnt : '') +
-    (cvTop !== null ? ' cvTop=' + cvTop : '')
+    (cvTop !== null ? ' cvTop=' + cvTop : '') +
+    ' blob=' + blobCnt + '/' + blobMB.toFixed(1)
   );
   return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB, icDiag, cvCnt, cvTop };
 }

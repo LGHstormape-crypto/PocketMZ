@@ -1061,6 +1061,7 @@
     }
 
     // 8b. MV ImageManager.gkdTrimCache (for MEMGUARD image cache trimming on MV 1.4- & 1.5+).
+    let mvSharedIsBusy = null, mvSharedCollectLiveBitmaps = null, mvSharedEvictPixiCaches = null;
     if (window.ImageManager && typeof ImageManager.gkdTrimCache !== "function") {
         const mvLastUse = new Map();
         let mvUseTick = 0;
@@ -1180,6 +1181,9 @@
                 }
             } catch (e) {}
         };
+        mvSharedIsBusy = mvIsBusy;
+        mvSharedCollectLiveBitmaps = mvCollectLiveBitmaps;
+        mvSharedEvictPixiCaches = mvEvictPixiCaches;
         ImageManager.gkdTrimCache = function(budget) {
             const maxPx = (typeof budget === "number" && budget >= 0) ? budget : (6 * 1024 * 1024);
             const target = maxPx * 0.7;
@@ -1274,7 +1278,37 @@
                 const _origTruncate = ImageCache.prototype._truncateCache;
                 const wrappedTruncate = function() {
                     clampImageCacheLimit();
-                    return _origTruncate.apply(this, arguments);
+                    const items = this && this._items;
+                    let before = null;
+                    if (items && typeof items === "object") {
+                        before = [];
+                        for (const k of Object.keys(items)) before.push([k, items[k]]);
+                    }
+                    const r = _origTruncate.apply(this, arguments);
+                    if (before && before.length > 0) {
+                        const evicted = [];
+                        for (let i = 0; i < before.length; i++) {
+                            const k = before[i][0], it = before[i][1];
+                            if (items[k] !== it) evicted.push([k, it]);
+                        }
+                        if (evicted.length > 0) {
+                            const liveBitmaps = mvSharedCollectLiveBitmaps ? mvSharedCollectLiveBitmaps() : null;
+                            for (let i = 0; i < evicted.length; i++) {
+                                const k = evicted[i][0], it = evicted[i][1];
+                                const b = it && it.bitmap;
+                                if (!b || (mvSharedIsBusy && mvSharedIsBusy(b)) || (liveBitmaps && liveBitmaps.has(b))) continue;
+                                const url = (typeof b._url === "string" && b._url) ? b._url : (typeof k === "string" ? k : "");
+                                if (url.indexOf("img/system/") === 0) continue;
+                                if (mvSharedEvictPixiCaches) mvSharedEvictPixiCaches(k, b);
+                                const im = b._image;
+                                if (im) {
+                                    if (typeof im._releasePix === "function") im._releasePix();
+                                    else if (im._pix) im._pix = null;
+                                }
+                            }
+                        }
+                    }
+                    return r;
                 };
                 wrappedTruncate._pmzCapped = true;
                 ImageCache.prototype._truncateCache = wrappedTruncate;

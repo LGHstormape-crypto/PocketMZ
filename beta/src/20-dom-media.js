@@ -259,8 +259,26 @@ class FakeBlob {
   slice() { return this; }
 }
 const blobs = new Map(); let blobSeq = 0;
-URL.createObjectURL = b => { const u = 'blob:null/' + (++blobSeq); blobs.set(u, b); return u; };
-URL.revokeObjectURL = u => { blobs.delete(u); };
+const blobSize = b => (b && b._data && Number.isFinite(b._data.length)) ? b._data.length : (b && Number.isFinite(b.size) ? b.size : 0);
+URL.createObjectURL = b => {
+  const u = 'blob:null/' + (++blobSeq);
+  blobs.set(u, b);
+  if (typeof acct !== 'undefined' && acct) {
+    acct.blobCount = (acct.blobCount || 0) + 1;
+    acct.blobBytes = (acct.blobBytes || 0) + blobSize(b);
+  }
+  return u;
+};
+URL.revokeObjectURL = u => {
+  const b = blobs.get(u);
+  if (b !== undefined) {
+    blobs.delete(u);
+    if (typeof acct !== 'undefined' && acct) {
+      acct.blobCount = Math.max(0, (acct.blobCount || 0) - 1);
+      acct.blobBytes = Math.max(0, (acct.blobBytes || 0) - blobSize(b));
+    }
+  }
+};
 
 const prof = {};
 if (proc.env.PMZ_PROF) for (const k of Object.keys(pmz)) if (proc.env.PMZ_PROF === 'all' ? typeof pmz[k] === 'function' && !/^(swap|poll|shutdown|writePng)/.test(k) : /^(cv|texImageCv|font)/.test(k)) {   // PMZ_PROF=1: per-function call count + time of the canvas natives
@@ -331,11 +349,17 @@ class FakeImage extends FakeElement {
     this._releasePix();
     if (!this._src) return;   // src = '' releases the pixels
     const done = (data, err) => {
-      if (err) { this.complete = true; this.error = true; fire(this, 'error'); return; }
+      if (err) {
+        if (this._src && this._src.startsWith('blob:')) URL.revokeObjectURL(this._src);
+        this.complete = true; this.error = true; fire(this, 'error'); return;
+      }
       let pix; const kind = imageKind(data);
       if (kind) {
         try { pix = kind === 'png' ? pmz.decodePng(data) : kind === 'jpg' ? pmz.decodeJpeg(data) : kind === 'gif' ? pmz.decodeGif(data) : pmz.decodeWebp(data); }
-        catch (e) { log(kind.toUpperCase() + ' decode failed:', String(this._src).slice(0, 80), e.message); this.complete = true; this.error = true; fire(this, 'error'); return; }
+        catch (e) {
+          if (this._src && this._src.startsWith('blob:')) URL.revokeObjectURL(this._src);
+          log(kind.toUpperCase() + ' decode failed:', String(this._src).slice(0, 80), e.message); this.complete = true; this.error = true; fire(this, 'error'); return;
+        }
       } else { warnOnce('unsupported image format (' + (data && data.length >= 4 ? 'magic ' + Buffer.from(data.buffer, data.byteOffset, 4).toString('hex') : 'empty') + ', only png/jpg/webp/gif): ' + String(this._src).slice(0, 60)); pix = { width: 1, height: 1, data: new Uint8Array(4) }; }
       this._pix = pix; this.width = this.naturalWidth = pix.width; this.height = this.naturalHeight = pix.height;
       if (pix.frames && pix.frames.length > 1) {
