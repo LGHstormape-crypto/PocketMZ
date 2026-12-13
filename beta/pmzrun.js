@@ -613,6 +613,7 @@ function createMainGL(canvas, attrs, probe) {
     hasInvalidateFramebuffer: glInfo.hasInvalidateFramebuffer,
     fboInvalidate: proc.env.PMZ_FBO_INVALIDATE !== '0' && String(proc.env.PMZ_FBO_INVALIDATE || 'on').toLowerCase() !== 'off',
     gpuWorkarounds: proc.env.PMZ_GPU_WORKAROUNDS || '',
+    forceOrphan: proc.env.PMZ_ORPHAN === '1',
     glMemWeight: proc.env.PMZ_GL_MEM_WEIGHT !== undefined && proc.env.PMZ_GL_MEM_WEIGHT !== '' ? parseFloat(proc.env.PMZ_GL_MEM_WEIGHT) : 0.5,
     displayMode: typeof currentDisplayMode === 'function' ? currentDisplayMode() : 'fit',
     panelRegion: typeof dualGameRegion === 'function' ? dualGameRegion() : null,

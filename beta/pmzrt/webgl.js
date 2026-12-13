@@ -111,6 +111,7 @@ const i32 = a => (a instanceof Int32Array ? a : Int32Array.from(a));
 //   no_buffer_orphan, no_vao, no_instancing, no_highp_frag, no_packed_depth_stencil
 const GPU_WORKAROUND_RULES = [
   { match: /Mali-400|Mali-450/i, flags: ['no_highp_frag'] },
+  { match: /Panfrost/i, flags: ['no_buffer_orphan'] },
 ];
 
 function normalizeDisplayMode(mode) {
@@ -217,7 +218,7 @@ class WebGLRenderingContext {
       if (waEnv) for (const f of waEnv.split(',')) if (f.trim()) wa.add(f.trim());
     }
     this.workarounds = [...wa];
-    if (!opts.probe && wa.has('no_buffer_orphan') && p.setOrphan) p.setOrphan(false);
+    if (!opts.probe && !opts.forceOrphan && wa.has('no_buffer_orphan') && p.setOrphan) p.setOrphan(false);
     const hasVaoOpt = opts.hasVao !== undefined ? !!opts.hasVao : this._es3;
     const hasInstOpt = opts.hasInstancing !== undefined ? !!opts.hasInstancing : this._es3;
     this._hasVao = hasVaoOpt && !wa.has('no_vao');

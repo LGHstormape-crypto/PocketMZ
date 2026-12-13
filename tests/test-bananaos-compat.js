@@ -1617,4 +1617,39 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(shrinkEvents[1].urgent, true, 'rapid drop shrink must set urgent=true');
 }
 
+// 20. Panfrost no_buffer_orphan workaround in webgl.js and PAN_MESA_DEBUG passthrough in run-pmzrun.sh
+{
+  const webglMod = require(path.join(__dirname, '..', 'beta', 'pmzrt', 'webgl.js'));
+  function makeMockPmz(renderer) {
+    const orphanCalls = [];
+    const GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02;
+    const pmz = {
+      setOrphan: (v) => orphanCalls.push(v),
+      getString: (k) => k === GL_VENDOR ? 'Mesa' : k === GL_RENDERER ? renderer : k === GL_VERSION ? 'OpenGL ES 3.1 Mesa 25.0.7' : '',
+      getIntegerv: () => [4096],
+      getShaderPrecisionFormat: () => [23, 23, 23],
+      enable: () => {}, disable: () => {}, viewport: () => {}, scissor: () => {},
+      clearColor: () => {}, blendFuncSeparate: () => {},
+    };
+    return { pmz, orphanCalls };
+  }
+  const pan = makeMockPmz('Mali-G52 r1 (Panfrost)');
+  const glPan = new webglMod.WebGLRenderingContext({ width: 1024, height: 1536 }, {}, { pmz: pan.pmz, drawableWidth: 1024, drawableHeight: 1536 });
+  assert(glPan.caps.workarounds.includes('no_buffer_orphan'), 'Panfrost must enable no_buffer_orphan');
+  assert.deepStrictEqual(pan.orphanCalls, [false], 'Panfrost must call setOrphan(false)');
+
+  const panForced = makeMockPmz('Mali-G52 r1 (Panfrost)');
+  new webglMod.WebGLRenderingContext({ width: 1024, height: 1536 }, {}, { pmz: panForced.pmz, drawableWidth: 1024, drawableHeight: 1536, forceOrphan: true });
+  assert.deepStrictEqual(panForced.orphanCalls, [], 'PMZ_ORPHAN=1 (forceOrphan) must skip setOrphan(false)');
+
+  const mali = makeMockPmz('Mali-G52');
+  const glMali = new webglMod.WebGLRenderingContext({ width: 640, height: 480 }, {}, { pmz: mali.pmz, drawableWidth: 640, drawableHeight: 480 });
+  assert(!glMali.caps.workarounds.includes('no_buffer_orphan'), 'non-Panfrost GPU must not enable no_buffer_orphan');
+  assert.deepStrictEqual(mali.orphanCalls, [], 'non-Panfrost GPU must not call setOrphan(false)');
+
+  const runPmzSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'run-pmzrun.sh'), 'utf8');
+  assert(runPmzSrc.includes('${PAN_MESA_DEBUG:+PAN_MESA_DEBUG=$PAN_MESA_DEBUG}'), 'run-pmzrun.sh must forward PAN_MESA_DEBUG');
+  assert(runPmzSrc.includes('"$RZ/beta/pmzrt"/*.js'), 'run-pmzrun.sh must bind-mount external beta/pmzrt/*.js including webgl.js');
+}
+
 console.log('test-bananaos-compat: ok');
