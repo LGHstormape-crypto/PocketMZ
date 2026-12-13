@@ -76,6 +76,7 @@ function createMemGuard(opts) {
   const log = opts.log || (() => {});
 
   let lastShrinkAt = -Infinity;
+  let prevAvailMB = null;
   let swapWatermarkMB = swapSoftInitMB;
   let streak = 0;
   let graceStartAt = null;
@@ -109,24 +110,28 @@ function createMemGuard(opts) {
     }
 
     const t = now();
+    const dropMB = prevAvailMB !== null ? (prevAvailMB - ev.availMB) : 0;
+    const isUrgentSwapless = !ev.hasConfiguredSwap && (ev.availMB < 105 || (dropMB >= 35 && ev.availMB < 130));
     let lowAvail = ev.availMB < softMB;
     const highSwap = hasSwap && procSwapMB >= swapWatermarkMB && ev.availMB < swapSoftAvailMB;
     let isSoft = lowAvail || highSwap;
-    const effectiveCooldownMs = (!ev.hasConfiguredSwap && ev.availMB < hardMB)
-      ? Math.min(shrinkCooldownMs, 10000)
-      : shrinkCooldownMs;
+    const effectiveCooldownMs = isUrgentSwapless
+      ? Math.min(shrinkCooldownMs, 3000)
+      : ((!ev.hasConfiguredSwap && ev.availMB < hardMB) ? Math.min(shrinkCooldownMs, 10000) : shrinkCooldownMs);
     let shrunkThisTick = false;
 
-    if (isSoft && (t - lastShrinkAt) >= effectiveCooldownMs) {
+    if ((isSoft || isUrgentSwapless) && (t - lastShrinkAt) >= effectiveCooldownMs) {
       lastShrinkAt = t;
       shrunkThisTick = true;
       const prevWatermarkMB = swapWatermarkMB;
       if (highSwap) {
         swapWatermarkMB = procSwapMB + swapSoftStepMB;
       }
-      const reason = (lowAvail && highSwap) ? 'avail+swap' : (highSwap ? 'swap' : 'avail');
+      const reason = isUrgentSwapless
+        ? (ev.availMB < 105 ? 'urgent-avail' : 'urgent-drop')
+        : ((lowAvail && highSwap) ? 'avail+swap' : (highSwap ? 'swap' : 'avail'));
       try {
-        onShrink({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, urgent: false, info });
+        onShrink({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, urgent: isUrgentSwapless, info });
       } catch (e) {
         log('MEMGUARD shrink error:', e && e.message);
       }
@@ -143,11 +148,15 @@ function createMemGuard(opts) {
     if (!isHard) {
       streak = 0;
       graceStartAt = null;
+      prevAvailMB = ev.availMB;
       return isSoft ? 'soft' : 'ok';
     }
 
     streak += 1;
-    if (streak < hardStreak) return 'warn';
+    if (streak < hardStreak) {
+      prevAvailMB = ev.availMB;
+      return 'warn';
+    }
 
     if (!shrunkThisTick) {
       lastShrinkAt = t;
@@ -164,6 +173,7 @@ function createMemGuard(opts) {
         if (!isHardState(ev)) {
           streak = 0;
           graceStartAt = null;
+          prevAvailMB = ev.availMB;
           return ev.availMB < softMB ? 'soft' : 'ok';
         }
       }
@@ -175,10 +185,14 @@ function createMemGuard(opts) {
         graceStartAt = t;
         log('MEMGUARD: low memory with ' + pending + ' save(s) in flight, delaying exit');
       }
-      if ((t - graceStartAt) < saveGraceMs) return 'grace';
+      if ((t - graceStartAt) < saveGraceMs) {
+        prevAvailMB = ev.availMB;
+        return 'grace';
+      }
     }
 
     terminated = true;
+    prevAvailMB = ev.availMB;
     onTerminate({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, streak, pending, info });
     return 'terminated';
   }

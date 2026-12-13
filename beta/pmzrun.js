@@ -450,6 +450,42 @@ function shrinkCaches(opts) {
       if (pr && Number.isFinite(pr.Pss)) pssMB = pr.Pss;
     }
   } catch (e) {}
+  let icDiag = null;
+  try {
+    if (typeof ImageManager !== 'undefined' && ImageManager && ImageManager._imageCache && ImageManager._imageCache._items) {
+      const items = ImageManager._imageCache._items;
+      const keys = Object.keys(items);
+      let pxSum = 0, resCnt = 0;
+      for (let i = 0; i < keys.length; i++) {
+        const it = items[keys[i]];
+        const b = it && it.bitmap;
+        if (b) pxSum += (b.width | 0) * (b.height | 0);
+        if (it && (it.reservationId || (b && typeof b.isReserved === 'function' && b.isReserved()))) resCnt++;
+      }
+      icDiag = (pxSum / 1e6).toFixed(1) + '/' + resCnt + '/' + keys.length;
+    }
+  } catch (e) {}
+  let cvCnt = null;
+  let cvTop = null;
+  try {
+    if (typeof liveCanvasHeld !== 'undefined' && liveCanvasHeld) {
+      const byDim = new Map();
+      let activeCnt = 0;
+      for (const h of liveCanvasHeld) {
+        if (!h || !(h.n > 0)) continue;
+        activeCnt++;
+        const k = (h.w | 0) + 'x' + (h.h | 0);
+        const cur = byDim.get(k);
+        if (cur) { cur.cnt++; cur.bytes += h.n; }
+        else byDim.set(k, { k, cnt: 1, bytes: h.n });
+      }
+      cvCnt = activeCnt;
+      if (byDim.size > 0) {
+        const top = Array.from(byDim.values()).sort((a, b) => b.bytes - a.bytes).slice(0, 3);
+        cvTop = top.map(x => x.k + 'x' + x.cnt).join(',');
+      }
+    }
+  } catch (e) {}
   const fmt0 = v => (v !== null && Number.isFinite(v) ? v.toFixed(0) : '?');
   const fmt1 = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '?');
   const fmtDash = v => (v !== null && Number.isFinite(v) ? v.toFixed(1) : '-');
@@ -464,9 +500,12 @@ function shrinkCaches(opts) {
     (imgDropped > 0 ? ' imgDrop=' + imgDropped : '') +
     (texManagedAfter !== null ? ' texDrop=' + texDropped + '/' + texManagedAfter : '') +
     (didGc ? ' gc=1' : '') +
-    ' rss=' + fmtDash(rssMB) + ' ab=' + fmtDash(abMB) + ' pix=' + fmtDash(pixMB) + ' cv=' + fmtDash(cvMB) + ' au=' + fmtDash(auMB) + ' pss=' + fmtDash(pssMB)
+    ' rss=' + fmtDash(rssMB) + ' ab=' + fmtDash(abMB) + ' pix=' + fmtDash(pixMB) + ' cv=' + fmtDash(cvMB) + ' au=' + fmtDash(auMB) + ' pss=' + fmtDash(pssMB) +
+    (icDiag !== null ? ' ic=' + icDiag : '') +
+    (cvCnt !== null ? ' cvCnt=' + cvCnt : '') +
+    (cvTop !== null ? ' cvTop=' + cvTop : '')
   );
-  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB };
+  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB, icDiag, cvCnt, cvTop };
 }
 globalThis.__pmzShrinkCaches = shrinkCaches;
 
@@ -539,7 +578,8 @@ function touch(buf) {
   const u8 = new Uint8Array(buf);
   for (let i = 0; i < u8.length; i += 4096) u8[i] = 1;
 }
-const canvasReg = new FinalizationRegistry(h => { acct.canvasLive -= h.n; acct.canvasCount--; });
+const liveCanvasHeld = new Set();
+const canvasReg = new FinalizationRegistry(h => { liveCanvasHeld.delete(h); acct.canvasLive -= h.n; acct.canvasCount--; });
 const imageReg = new FinalizationRegistry(h => { acct.imageLive -= h.n; acct.imageCount--; });
 // --- module: beta/src/10-window-loop-probe.js ---
 // ---------- GL window + frame loop ----------
@@ -1122,8 +1162,8 @@ const c2d = require(path.join(PMZRT_DIR, 'canvas2d.js')).create({
   // only one GL context exists (the SDL window): it belongs to the game canvas. Other canvases (PIXI's isWebGLSupported() and
   // shader-introspection test contexts) get a 'probe' wrapper on the same GL context that never touches viewport state.
   createGL: (canvas, attrs) => createMainGL(canvas, attrs, String(canvas.id).toLowerCase() !== 'gamecanvas'),   // MZ 'gameCanvas', MV 'GameCanvas'
-  onCreate: canvas => { canvas._held = { n: 0 }; canvasReg.register(canvas, canvas._held); acct.canvasCount++; },
-  onSize: (canvas, n) => { acct.canvasLive += n - canvas._held.n; canvas._held.n = n; if (n > 0) acct.canvasEver += n; },
+  onCreate: canvas => { canvas._held = { n: 0, w: 0, h: 0 }; liveCanvasHeld.add(canvas._held); canvasReg.register(canvas, canvas._held); acct.canvasCount++; },
+  onSize: (canvas, n) => { acct.canvasLive += n - canvas._held.n; canvas._held.n = n; canvas._held.w = canvas._w | 0; canvas._held.h = canvas._h | 0; if (n > 0) acct.canvasEver += n; },
 });
 function pngSize(buf) {
   if (buf.length >= 24 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return [buf.readUInt32BE(16), buf.readUInt32BE(20)];

@@ -631,7 +631,7 @@
             next();
         });
 
-        // small canvas = img drawn at w x h
+        // small pixel-backed image = img drawn at w x h, then temp canvas is immediately released
         const drawSmall = (img, w, h) => {
             const c = document.createElement("canvas");
             c.width = w; c.height = h;
@@ -639,6 +639,25 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = "high";
             ctx.drawImage(img, 0, 0, w, h);
+            let out = null;
+            try {
+                if (typeof ctx.getImageData === "function" && typeof Image === "function") {
+                    const id = ctx.getImageData(0, 0, w, h);
+                    if (id && id.data) {
+                        const rgba = new Uint8Array(id.data.buffer, id.data.byteOffset || 0, id.data.byteLength);
+                        const im = new Image();
+                        im.width = im.naturalWidth = w;
+                        im.height = im.naturalHeight = h;
+                        im.complete = true;
+                        im._pix = { width: w, height: h, data: rgba };
+                        out = im;
+                    }
+                }
+            } catch (e) { out = null; }
+            if (out) {
+                c.width = 0; c.height = 0;
+                return out;
+            }
             return c;
         };
         // the bitmap now shows canvas c; its texture keeps the game size w x h
@@ -770,7 +789,7 @@
             // the full-size image goes back to MV's pool of reusable <img> elements
             img.src = ""; img.onload = img.onerror = null;
             if (Bitmap._reuseImages) Bitmap._reuseImages.push(img);
-            IMG_CACHE.save(this._url, w, h, c);
+            if (c && c.tagName === "CANVAS") IMG_CACHE.save(this._url, w, h, c);
             adopt(this, c, w, h);
         };
         for (const [prop, key] of [["width", "_pmzW"], ["height", "_pmzH"]]) {
@@ -1157,6 +1176,92 @@
             }
             return 0;
         };
+    }
+
+    // 8c. Cap ImageCache.limit on BananaOS / swapless devices (e.g. Community_Basic cacheLimit=30 -> 10MPx).
+    if (window.ImageCache) {
+        const isBananaOrSwapless = () => {
+            try {
+                const env = window.process && process.env;
+                if (env && env.PMZ_DUAL_SCREEN === "1") return true;
+                if (typeof require === "function") {
+                    const fs = require("fs");
+                    if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
+                    const mi = fs.readFileSync("/proc/meminfo", "utf8");
+                    if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
+                }
+            } catch (e) {}
+            return false;
+        };
+        if (isBananaOrSwapless()) {
+            const rawMpx = window.process && process.env && process.env.POCKETMZ_MV_CACHE_LIMIT_MPX;
+            const parsedMpx = (rawMpx !== undefined && rawMpx !== "") ? parseFloat(rawMpx) : 10;
+            const maxLimitPx = (Number.isFinite(parsedMpx) && parsedMpx > 0) ? Math.round(parsedMpx * 1000 * 1000) : (10 * 1000 * 1000);
+            const clampImageCacheLimit = () => {
+                if ((Number(ImageCache.limit) || 0) > maxLimitPx || !ImageCache.limit) {
+                    ImageCache.limit = maxLimitPx;
+                }
+            };
+            clampImageCacheLimit();
+            if (ImageCache.prototype && typeof ImageCache.prototype._truncateCache === "function" && !ImageCache.prototype._truncateCache._pmzCapped) {
+                const _origTruncate = ImageCache.prototype._truncateCache;
+                const wrappedTruncate = function() {
+                    clampImageCacheLimit();
+                    return _origTruncate.apply(this, arguments);
+                };
+                wrappedTruncate._pmzCapped = true;
+                ImageCache.prototype._truncateCache = wrappedTruncate;
+            }
+            if (window.PluginManager && typeof PluginManager.setup === "function" && !PluginManager.setup._pmzCapped) {
+                const _origPmSetup = PluginManager.setup;
+                const wrappedPmSetup = function() {
+                    const r = _origPmSetup.apply(this, arguments);
+                    clampImageCacheLimit();
+                    return r;
+                };
+                wrappedPmSetup._pmzCapped = true;
+                PluginManager.setup = wrappedPmSetup;
+            }
+        }
+    }
+
+    // 8d. Direct _pix pixel read for getAlphaPixel / getPixel to avoid PictureCallCommon forcing _createCanvas().
+    if (window.Bitmap && Bitmap.prototype) {
+        const B = Bitmap.prototype;
+        const readDirectPix = (bmp, x, y) => {
+            if (!bmp || bmp.__canvas || !bmp._image || !bmp._image._pix || !bmp._image._pix.data) return null;
+            const pix = bmp._image._pix;
+            const w = pix.width | 0, h = pix.height | 0;
+            if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+            const scale = (typeof bmp._pmzScale === "number" && bmp._pmzScale > 0) ? bmp._pmzScale
+                : ((typeof bmp._gkdScale === "number" && bmp._gkdScale > 0) ? bmp._gkdScale : 1);
+            const px = Math.floor(x * scale), py = Math.floor(y * scale);
+            if (px < 0 || py < 0 || px >= w || py >= h) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+            const idx = (py * w + px) * 4;
+            const d = pix.data;
+            return { oob: false, r: d[idx] | 0, g: d[idx + 1] | 0, b: d[idx + 2] | 0, a: d[idx + 3] | 0 };
+        };
+        if (typeof B.getAlphaPixel === "function" && !B.getAlphaPixel._pmzDirect) {
+            const _origGetAlpha = B.getAlphaPixel;
+            const wrappedGetAlpha = function(x, y) {
+                const p = readDirectPix(this, x, y);
+                if (p) return p.a;
+                return _origGetAlpha.apply(this, arguments);
+            };
+            wrappedGetAlpha._pmzDirect = true;
+            B.getAlphaPixel = wrappedGetAlpha;
+        }
+        if (typeof B.getPixel === "function" && !B.getPixel._pmzDirect) {
+            const _origGetPixel = B.getPixel;
+            const toHex = n => (n < 16 ? "0" : "") + (n & 255).toString(16);
+            const wrappedGetPixel = function(x, y) {
+                const p = readDirectPix(this, x, y);
+                if (p) return "#" + toHex(p.r) + toHex(p.g) + toHex(p.b);
+                return _origGetPixel.apply(this, arguments);
+            };
+            wrappedGetPixel._pmzDirect = true;
+            B.getPixel = wrappedGetPixel;
+        }
     }
 // --- module: patches/src/common/gc-scheduler.js ---
     // 18. Full GC after scene changes and when memory runs low. Dropped canvases, images and decoded

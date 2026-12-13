@@ -279,7 +279,7 @@
             next();
         });
 
-        // small canvas = img drawn at w x h
+        // small pixel-backed image = img drawn at w x h, then temp canvas is immediately released
         const drawSmall = (img, w, h) => {
             const c = document.createElement("canvas");
             c.width = w; c.height = h;
@@ -287,6 +287,25 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = "high";
             ctx.drawImage(img, 0, 0, w, h);
+            let out = null;
+            try {
+                if (typeof ctx.getImageData === "function" && typeof Image === "function") {
+                    const id = ctx.getImageData(0, 0, w, h);
+                    if (id && id.data) {
+                        const rgba = new Uint8Array(id.data.buffer, id.data.byteOffset || 0, id.data.byteLength);
+                        const im = new Image();
+                        im.width = im.naturalWidth = w;
+                        im.height = im.naturalHeight = h;
+                        im.complete = true;
+                        im._pix = { width: w, height: h, data: rgba };
+                        out = im;
+                    }
+                }
+            } catch (e) { out = null; }
+            if (out) {
+                c.width = 0; c.height = 0;
+                return out;
+            }
             return c;
         };
         // the bitmap now shows canvas c; its texture keeps the game size w x h
@@ -418,7 +437,7 @@
             // the full-size image goes back to MV's pool of reusable <img> elements
             img.src = ""; img.onload = img.onerror = null;
             if (Bitmap._reuseImages) Bitmap._reuseImages.push(img);
-            IMG_CACHE.save(this._url, w, h, c);
+            if (c && c.tagName === "CANVAS") IMG_CACHE.save(this._url, w, h, c);
             adopt(this, c, w, h);
         };
         for (const [prop, key] of [["width", "_pmzW"], ["height", "_pmzH"]]) {

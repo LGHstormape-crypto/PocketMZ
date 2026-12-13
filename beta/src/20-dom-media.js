@@ -297,8 +297,8 @@ const c2d = require(path.join(PMZRT_DIR, 'canvas2d.js')).create({
   // only one GL context exists (the SDL window): it belongs to the game canvas. Other canvases (PIXI's isWebGLSupported() and
   // shader-introspection test contexts) get a 'probe' wrapper on the same GL context that never touches viewport state.
   createGL: (canvas, attrs) => createMainGL(canvas, attrs, String(canvas.id).toLowerCase() !== 'gamecanvas'),   // MZ 'gameCanvas', MV 'GameCanvas'
-  onCreate: canvas => { canvas._held = { n: 0 }; canvasReg.register(canvas, canvas._held); acct.canvasCount++; },
-  onSize: (canvas, n) => { acct.canvasLive += n - canvas._held.n; canvas._held.n = n; if (n > 0) acct.canvasEver += n; },
+  onCreate: canvas => { canvas._held = { n: 0, w: 0, h: 0 }; liveCanvasHeld.add(canvas._held); canvasReg.register(canvas, canvas._held); acct.canvasCount++; },
+  onSize: (canvas, n) => { acct.canvasLive += n - canvas._held.n; canvas._held.n = n; canvas._held.w = canvas._w | 0; canvas._held.h = canvas._h | 0; if (n > 0) acct.canvasEver += n; },
 });
 function pngSize(buf) {
   if (buf.length >= 24 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return [buf.readUInt32BE(16), buf.readUInt32BE(20)];

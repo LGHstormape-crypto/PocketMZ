@@ -1485,4 +1485,133 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(trimBudgets[1], 6 * 1024 * 1024, 'swapless avail<120MB must force 6M px gkdTrimCache budget');
 }
 
+// 19. MV ImageCache.limit cap (BananaOS vs non-BananaOS), direct _pix getAlphaPixel/getPixel, drawSmall temp canvas release, and swapless rapid-drop 3s urgent shrink
+{
+  const mvPatchSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+
+  // 19a. ImageCache.limit capped to 10e6 on BananaOS (PMZ_DUAL_SCREEN=1), unaffected on non-BananaOS
+  function runMvCapTest(dualEnv) {
+    function ImageCache() { this._items = {}; }
+    ImageCache.limit = 10 * 1000 * 1000;
+    ImageCache.prototype._truncateCache = function() { return ImageCache.limit; };
+    function Bitmap() {}
+    Bitmap.prototype.getAlphaPixel = function() { this._createCanvas(); return 0; };
+    Bitmap.prototype.getPixel = function() { this._createCanvas(); return '#000000'; };
+    const PluginManager = { setup() { ImageCache.limit = 30 * 1000 * 1000; } };
+    const sb = {
+      window: null,
+      process: { env: { PMZ_DUAL_SCREEN: dualEnv, POCKETMZ_IMG_SCALE: 'off', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+      require: (m) => m === 'fs' ? { existsSync: () => false, readFileSync: () => 'SwapTotal: 524288 kB\n' } : {},
+      ImageCache, Bitmap, PluginManager,
+      ImageManager: {},
+      Graphics: { width: 1600, height: 1000 },
+      PIXI: { BaseTexture: function() {}, settings: {} },
+      Utils: { RPGMAKER_NAME: 'MV', RPGMAKER_VERSION: '1.6.1' },
+      document: { documentElement: null, body: null },
+      addEventListener: () => {},
+      console: { log: () => {}, warn: () => {} },
+    };
+    sb.window = sb;
+    vm.runInNewContext(mvPatchSrc, sb);
+    PluginManager.setup();
+    const ic = new ImageCache();
+    ic._truncateCache();
+    return { limit: ImageCache.limit, Bitmap };
+  }
+  const bananaCap = runMvCapTest('1');
+  assert.strictEqual(bananaCap.limit, 10 * 1000 * 1000, 'BananaOS must cap Community_Basic ImageCache.limit=30e6 to 10e6');
+  const otherCap = runMvCapTest('0');
+  assert.strictEqual(otherCap.limit, 30 * 1000 * 1000, 'non-BananaOS with swap must keep ImageCache.limit=30e6');
+
+  // 19b. Direct _pix getAlphaPixel / getPixel without calling _createCanvas()
+  let createCanvasCalls = 0;
+  const bmp = new bananaCap.Bitmap();
+  bmp.__canvas = null;
+  bmp._pmzScale = 0.5;
+  bmp._createCanvas = () => { createCanvasCalls++; };
+  bmp._image = {
+    _pix: {
+      width: 2,
+      height: 2,
+      data: new Uint8Array([
+        10, 20, 30, 40,   50, 60, 70, 80,
+        90, 100, 110, 120,  255, 0, 15, 200,
+      ]),
+    },
+  };
+  assert.strictEqual(bmp.getAlphaPixel(2, 2), 200, 'getAlphaPixel must read scaled _pix alpha directly');
+  assert.strictEqual(bmp.getPixel(2, 2), '#ff000f', 'getPixel must read scaled _pix RGB hex directly');
+  assert.strictEqual(createCanvasCalls, 0, 'getAlphaPixel/getPixel must not trigger _createCanvas()');
+  assert.strictEqual(bmp.__canvas, null, '__canvas must remain null');
+
+  // 19c. drawSmall() in 20-img-scale.js returns lightweight _pix Image and zeroes temp canvas
+  const imgScaleSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '20-img-scale.js'), 'utf8');
+  const createdCanvases = [];
+  function FakeImg() { this.tagName = 'IMG'; this.width = 0; this.height = 0; }
+  function BitmapS() {}
+  BitmapS.prototype.decode = function() {};
+  BitmapS.prototype._setDirty = function() {};
+  BitmapS.prototype._callLoadListeners = function() {};
+  const sbScale = {
+    window: null,
+    process: { env: { POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
+    RS_ENV: 'on',
+    Bitmap: BitmapS,
+    Image: FakeImg,
+    Graphics: { _realScale: 0.5 },
+    PIXI: { BaseTexture: function(src) { this.source = src; }, SCALE_MODES: { LINEAR: 1, NEAREST: 0 } },
+    document: {
+      createElement: (tag) => {
+        if (tag !== 'canvas') return {};
+        const cv = {
+          tagName: 'CANVAS',
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            drawImage: () => {},
+            getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(77) }),
+          }),
+        };
+        createdCanvases.push(cv);
+        return cv;
+      },
+    },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sbScale.window = sbScale;
+  vm.runInNewContext(imgScaleSrc, sbScale);
+  const bSmall = new BitmapS();
+  bSmall._loadingState = 'requestCompleted';
+  bSmall._url = 'img/pictures/hero.png';
+  bSmall._image = { tagName: 'IMG', width: 1000, height: 800, src: 'img/pictures/hero.png' };
+  bSmall.decode();
+  assert(bSmall._image && bSmall._image.tagName === 'IMG' && bSmall._image._pix, 'drawSmall must adopt lightweight _pix IMG');
+  assert.strictEqual(bSmall._image._pix.width, 500);
+  assert.strictEqual(bSmall._image._pix.height, 400);
+  assert.strictEqual(createdCanvases.length, 1, 'one temp canvas created for drawSmall');
+  assert.strictEqual(createdCanvases[0].width, 0, 'temp canvas width must be zeroed immediately');
+  assert.strictEqual(createdCanvases[0].height, 0, 'temp canvas height must be zeroed immediately');
+
+  // 19d. memguard swapless rapid-drop (136 -> 95MB in 4s) bypasses 10s cooldown with urgent: true
+  const memguardMod = require(path.join(__dirname, '..', 'beta', 'pmzrt', 'memguard.js'));
+  let nowMs = 10000;
+  let availCur = 136;
+  const shrinkEvents = [];
+  const mgUrg = memguardMod.createMemGuard({
+    now: () => nowMs,
+    readMemInfo: () => ({ memAvailableKB: availCur * 1024, swapFreeKB: 0, swapTotalKB: 0 }),
+    readProcSwapMB: () => 0,
+    onShrink: (ev) => shrinkEvents.push(ev),
+    onTerminate: () => { throw new Error('must not terminate at 95MB'); },
+  });
+  assert.strictEqual(mgUrg.tick(), 'soft');
+  assert.strictEqual(shrinkEvents.length, 1);
+  assert.strictEqual(shrinkEvents[0].urgent, false);
+  nowMs += 4000; // only 4s elapsed (< 10s normal swapless cooldown)
+  availCur = 95; // dropped 41MB and < 105MB
+  assert.strictEqual(mgUrg.tick(), 'soft');
+  assert.strictEqual(shrinkEvents.length, 2, 'swapless rapid drop 136->95MB in 4s must bypass 10s cooldown');
+  assert.strictEqual(shrinkEvents[1].urgent, true, 'rapid drop shrink must set urgent=true');
+}
+
 console.log('test-bananaos-compat: ok');
