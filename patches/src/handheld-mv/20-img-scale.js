@@ -460,7 +460,7 @@
                 configurable: true
             });
         }
-        // something draws into the bitmap: keep physical downscaled size (1024x640) with _pmzScale transform,
+        // something draws into the bitmap: a full-size canvas again (upscaled from the small one, no second downscale),
         // and release the source _image._pix so it is never held twice in both pix and cv.
         const releaseImgPix = im => {
             if (!im) return;
@@ -469,78 +469,36 @@
                 im._pix = null;
                 if (im.tagName === "IMG") { im.onload = im.onerror = null; im.src = ""; }
             }
-            if (im.tagName === "CANVAS" || im.tagName === "IMG") im.width = im.height = 0;
         };
-        const keepSmallCanvas = (() => {
-            try {
-                const env = window.process && process.env;
-                if (env && env.PMZ_DUAL_SCREEN === "1") return true;
-                if (typeof require === "function") {
-                    const fs = require("fs");
-                    if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
-                    const mi = fs.readFileSync("/proc/meminfo", "utf8");
-                    if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
-                }
-            } catch (e) {}
-            return false;
-        })();
         const _createCanvas = B._createCanvas;
         B._createCanvas = function(width, height) {
             if (!small(this)) {
                 const r = _createCanvas.apply(this, arguments);
-                if (this.__canvas && this._image && this._image._pix) releaseImgPix(this._image);
+                const url = this._url || "";
+                if (this.__canvas && this._image && this._image._pix && url.indexOf("img/system/") !== 0 &&
+                        this.__baseTexture && this.__baseTexture.source === this.__canvas) {
+                    releaseImgPix(this._image);
+                }
                 return r;
             }
             const c = this._image, w = this._pmzW, h = this._pmzH;
-            if (!keepSmallCanvas) {
-                this._image = null; this._pmzScale = 0;
-                this.__canvas = document.createElement("canvas");
-                this.__context = this.__canvas.getContext("2d");
-                this.__canvas.width = w; this.__canvas.height = h;
-                this.__context.imageSmoothingEnabled = true;
-                this.__context.drawImage(c, 0, 0, w, h);
-                releaseImgPix(c);
-                const bt = this.__baseTexture;
-                if (bt) {
-                    bt.source = this.__canvas;
-                    bt.resolution = 1;
-                    bt.realWidth = w; bt.realHeight = h;
-                    if (bt._updateDimensions) bt._updateDimensions();
-                    else { bt.width = w; bt.height = h; }
-                } else {
-                    this._createBaseTexture(this.__canvas);
-                }
-                PMZ_IMG.upscaled++;
-                this._setDirty();
-                return;
-            }
-            const sw = Math.max(1, c.width | 0), sh = Math.max(1, c.height | 0);
-            const k = sw / w;
-            this._image = null; this._pmzScale = k; this._pmzCS = k;
+            this._image = null; this._pmzScale = 0;
             this.__canvas = document.createElement("canvas");
             this.__context = this.__canvas.getContext("2d");
-            this.__canvas.width = sw; this.__canvas.height = sh;
+            this.__canvas.width = w; this.__canvas.height = h;
             this.__context.imageSmoothingEnabled = true;
-            this.__context.drawImage(c, 0, 0, sw, sh);
-            if (typeof this.__context.setTransform === "function") this.__context.setTransform(k, 0, 0, k, 0, 0);
+            this.__context.drawImage(c, 0, 0, w, h);
             releaseImgPix(c);
+            if (c.tagName === "CANVAS" || c.tagName === "IMG") c.width = c.height = 0;
             const bt = this.__baseTexture;
             if (bt) {
                 bt.source = this.__canvas;
-                bt.resolution = k;
-                bt.realWidth = sw;
-                bt.realHeight = sh;
-                bt.width = w; bt.height = h;
-                const _dims = bt._updateDimensions;
-                if (_dims) bt._updateDimensions = function() { _dims.apply(this, arguments); this.width = w; this.height = h; };
+                bt.resolution = 1;
+                bt.realWidth = w; bt.realHeight = h;
+                if (bt._updateDimensions) bt._updateDimensions();
+                else { bt.width = w; bt.height = h; }
             } else {
                 this._createBaseTexture(this.__canvas);
-                if (this.__baseTexture) {
-                    const bt2 = this.__baseTexture;
-                    bt2.resolution = k;
-                    bt2.realWidth = sw; bt2.realHeight = sh;
-                    bt2.width = w; bt2.height = h;
-                }
             }
             PMZ_IMG.upscaled++;
             this._setDirty();

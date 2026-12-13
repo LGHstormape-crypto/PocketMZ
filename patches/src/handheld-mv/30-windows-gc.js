@@ -378,21 +378,34 @@
         }
     }
 
-    // 8d. Direct _pix pixel read for getAlphaPixel / getPixel to avoid PictureCallCommon forcing _createCanvas().
+    // 8d. Direct _pix pixel read (when no __canvas) and scaled-canvas coordinate mapping (when __canvas is scaled).
     if (window.Bitmap && Bitmap.prototype) {
         const B = Bitmap.prototype;
         const readDirectPix = (bmp, x, y) => {
-            if (!bmp || bmp.__canvas || !bmp._image || !bmp._image._pix || !bmp._image._pix.data) return null;
-            const pix = bmp._image._pix;
-            const w = pix.width | 0, h = pix.height | 0;
-            if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
-            const scale = (typeof bmp._pmzScale === "number" && bmp._pmzScale > 0) ? bmp._pmzScale
-                : ((typeof bmp._gkdScale === "number" && bmp._gkdScale > 0) ? bmp._gkdScale : 1);
-            const px = Math.floor(x * scale), py = Math.floor(y * scale);
-            if (px < 0 || py < 0 || px >= w || py >= h) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
-            const idx = (py * w + px) * 4;
-            const d = pix.data;
-            return { oob: false, r: d[idx] | 0, g: d[idx + 1] | 0, b: d[idx + 2] | 0, a: d[idx + 3] | 0 };
+            if (!bmp) return null;
+            if (!bmp.__canvas && bmp._image && bmp._image._pix && bmp._image._pix.data) {
+                const pix = bmp._image._pix;
+                const w = pix.width | 0, h = pix.height | 0;
+                if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+                const scale = (typeof bmp._pmzScale === "number" && bmp._pmzScale > 0) ? bmp._pmzScale
+                    : ((typeof bmp._gkdScale === "number" && bmp._gkdScale > 0) ? bmp._gkdScale : 1);
+                const px = Math.floor(x * scale), py = Math.floor(y * scale);
+                if (px < 0 || py < 0 || px >= w || py >= h) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+                const idx = (py * w + px) * 4;
+                const d = pix.data;
+                return { oob: false, r: d[idx] | 0, g: d[idx + 1] | 0, b: d[idx + 2] | 0, a: d[idx + 3] | 0 };
+            }
+            if (bmp.__canvas && bmp.__context && typeof bmp.__context.getImageData === "function") {
+                const cw = bmp.__canvas.width | 0, ch = bmp.__canvas.height | 0;
+                const lw = bmp.width | 0, lh = bmp.height | 0;
+                if (cw > 0 && ch > 0 && lw > 0 && lh > 0 && (cw !== lw || ch !== lh)) {
+                    const px = Math.max(0, Math.min(cw - 1, Math.floor(x * (cw / lw))));
+                    const py = Math.max(0, Math.min(ch - 1, Math.floor(y * (ch / lh))));
+                    const d = bmp.__context.getImageData(px, py, 1, 1).data;
+                    return { oob: false, r: d[0] | 0, g: d[1] | 0, b: d[2] | 0, a: d[3] | 0 };
+                }
+            }
+            return null;
         };
         if (typeof B.getAlphaPixel === "function" && !B.getAlphaPixel._pmzDirect) {
             const _origGetAlpha = B.getAlphaPixel;

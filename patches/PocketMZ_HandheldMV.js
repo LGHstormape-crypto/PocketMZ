@@ -812,7 +812,7 @@
                 configurable: true
             });
         }
-        // something draws into the bitmap: keep physical downscaled size (1024x640) with _pmzScale transform,
+        // something draws into the bitmap: a full-size canvas again (upscaled from the small one, no second downscale),
         // and release the source _image._pix so it is never held twice in both pix and cv.
         const releaseImgPix = im => {
             if (!im) return;
@@ -821,78 +821,36 @@
                 im._pix = null;
                 if (im.tagName === "IMG") { im.onload = im.onerror = null; im.src = ""; }
             }
-            if (im.tagName === "CANVAS" || im.tagName === "IMG") im.width = im.height = 0;
         };
-        const keepSmallCanvas = (() => {
-            try {
-                const env = window.process && process.env;
-                if (env && env.PMZ_DUAL_SCREEN === "1") return true;
-                if (typeof require === "function") {
-                    const fs = require("fs");
-                    if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
-                    const mi = fs.readFileSync("/proc/meminfo", "utf8");
-                    if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
-                }
-            } catch (e) {}
-            return false;
-        })();
         const _createCanvas = B._createCanvas;
         B._createCanvas = function(width, height) {
             if (!small(this)) {
                 const r = _createCanvas.apply(this, arguments);
-                if (this.__canvas && this._image && this._image._pix) releaseImgPix(this._image);
+                const url = this._url || "";
+                if (this.__canvas && this._image && this._image._pix && url.indexOf("img/system/") !== 0 &&
+                        this.__baseTexture && this.__baseTexture.source === this.__canvas) {
+                    releaseImgPix(this._image);
+                }
                 return r;
             }
             const c = this._image, w = this._pmzW, h = this._pmzH;
-            if (!keepSmallCanvas) {
-                this._image = null; this._pmzScale = 0;
-                this.__canvas = document.createElement("canvas");
-                this.__context = this.__canvas.getContext("2d");
-                this.__canvas.width = w; this.__canvas.height = h;
-                this.__context.imageSmoothingEnabled = true;
-                this.__context.drawImage(c, 0, 0, w, h);
-                releaseImgPix(c);
-                const bt = this.__baseTexture;
-                if (bt) {
-                    bt.source = this.__canvas;
-                    bt.resolution = 1;
-                    bt.realWidth = w; bt.realHeight = h;
-                    if (bt._updateDimensions) bt._updateDimensions();
-                    else { bt.width = w; bt.height = h; }
-                } else {
-                    this._createBaseTexture(this.__canvas);
-                }
-                PMZ_IMG.upscaled++;
-                this._setDirty();
-                return;
-            }
-            const sw = Math.max(1, c.width | 0), sh = Math.max(1, c.height | 0);
-            const k = sw / w;
-            this._image = null; this._pmzScale = k; this._pmzCS = k;
+            this._image = null; this._pmzScale = 0;
             this.__canvas = document.createElement("canvas");
             this.__context = this.__canvas.getContext("2d");
-            this.__canvas.width = sw; this.__canvas.height = sh;
+            this.__canvas.width = w; this.__canvas.height = h;
             this.__context.imageSmoothingEnabled = true;
-            this.__context.drawImage(c, 0, 0, sw, sh);
-            if (typeof this.__context.setTransform === "function") this.__context.setTransform(k, 0, 0, k, 0, 0);
+            this.__context.drawImage(c, 0, 0, w, h);
             releaseImgPix(c);
+            if (c.tagName === "CANVAS" || c.tagName === "IMG") c.width = c.height = 0;
             const bt = this.__baseTexture;
             if (bt) {
                 bt.source = this.__canvas;
-                bt.resolution = k;
-                bt.realWidth = sw;
-                bt.realHeight = sh;
-                bt.width = w; bt.height = h;
-                const _dims = bt._updateDimensions;
-                if (_dims) bt._updateDimensions = function() { _dims.apply(this, arguments); this.width = w; this.height = h; };
+                bt.resolution = 1;
+                bt.realWidth = w; bt.realHeight = h;
+                if (bt._updateDimensions) bt._updateDimensions();
+                else { bt.width = w; bt.height = h; }
             } else {
                 this._createBaseTexture(this.__canvas);
-                if (this.__baseTexture) {
-                    const bt2 = this.__baseTexture;
-                    bt2.resolution = k;
-                    bt2.realWidth = sw; bt2.realHeight = sh;
-                    bt2.width = w; bt2.height = h;
-                }
             }
             PMZ_IMG.upscaled++;
             this._setDirty();
@@ -1316,21 +1274,34 @@
         }
     }
 
-    // 8d. Direct _pix pixel read for getAlphaPixel / getPixel to avoid PictureCallCommon forcing _createCanvas().
+    // 8d. Direct _pix pixel read (when no __canvas) and scaled-canvas coordinate mapping (when __canvas is scaled).
     if (window.Bitmap && Bitmap.prototype) {
         const B = Bitmap.prototype;
         const readDirectPix = (bmp, x, y) => {
-            if (!bmp || bmp.__canvas || !bmp._image || !bmp._image._pix || !bmp._image._pix.data) return null;
-            const pix = bmp._image._pix;
-            const w = pix.width | 0, h = pix.height | 0;
-            if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
-            const scale = (typeof bmp._pmzScale === "number" && bmp._pmzScale > 0) ? bmp._pmzScale
-                : ((typeof bmp._gkdScale === "number" && bmp._gkdScale > 0) ? bmp._gkdScale : 1);
-            const px = Math.floor(x * scale), py = Math.floor(y * scale);
-            if (px < 0 || py < 0 || px >= w || py >= h) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
-            const idx = (py * w + px) * 4;
-            const d = pix.data;
-            return { oob: false, r: d[idx] | 0, g: d[idx + 1] | 0, b: d[idx + 2] | 0, a: d[idx + 3] | 0 };
+            if (!bmp) return null;
+            if (!bmp.__canvas && bmp._image && bmp._image._pix && bmp._image._pix.data) {
+                const pix = bmp._image._pix;
+                const w = pix.width | 0, h = pix.height | 0;
+                if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+                const scale = (typeof bmp._pmzScale === "number" && bmp._pmzScale > 0) ? bmp._pmzScale
+                    : ((typeof bmp._gkdScale === "number" && bmp._gkdScale > 0) ? bmp._gkdScale : 1);
+                const px = Math.floor(x * scale), py = Math.floor(y * scale);
+                if (px < 0 || py < 0 || px >= w || py >= h) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+                const idx = (py * w + px) * 4;
+                const d = pix.data;
+                return { oob: false, r: d[idx] | 0, g: d[idx + 1] | 0, b: d[idx + 2] | 0, a: d[idx + 3] | 0 };
+            }
+            if (bmp.__canvas && bmp.__context && typeof bmp.__context.getImageData === "function") {
+                const cw = bmp.__canvas.width | 0, ch = bmp.__canvas.height | 0;
+                const lw = bmp.width | 0, lh = bmp.height | 0;
+                if (cw > 0 && ch > 0 && lw > 0 && lh > 0 && (cw !== lw || ch !== lh)) {
+                    const px = Math.max(0, Math.min(cw - 1, Math.floor(x * (cw / lw))));
+                    const py = Math.max(0, Math.min(ch - 1, Math.floor(y * (ch / lh))));
+                    const d = bmp.__context.getImageData(px, py, 1, 1).data;
+                    return { oob: false, r: d[0] | 0, g: d[1] | 0, b: d[2] | 0, a: d[3] | 0 };
+                }
+            }
+            return null;
         };
         if (typeof B.getAlphaPixel === "function" && !B.getAlphaPixel._pmzDirect) {
             const _origGetAlpha = B.getAlphaPixel;

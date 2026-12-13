@@ -1862,10 +1862,8 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(cvMade[cvMade.length - 1].width, 0, 'blur temp canvas must be 1024x640 and zeroed');
   const srcImgObj = bTest._image;
   bTest._createCanvas();
-  assert.strictEqual(bTest.__canvas.width, 1024, '_createCanvas must keep 1024 physical width');
-  assert.strictEqual(bTest.__canvas.height, 640, '_createCanvas must keep 640 physical height');
-  assert.strictEqual(bTest._pmzW, 1600);
-  assert.strictEqual(bTest._pmzH, 1000);
+  assert.strictEqual(bTest.__canvas.width, 1600, '_createCanvas restores safe logical 1600x1000');
+  assert.strictEqual(bTest.__canvas.height, 1000);
   assert.strictEqual(srcImgObj._pix, null, 'source _image._pix must be released after _createCanvas');
 
   // 22c. PictureColorChange clears defaultBitmap on picture clear/change
@@ -1909,6 +1907,104 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(mg50.tick(), 'terminated', 'swapless avail=45MB must terminate on single tick');
   assert.strictEqual(termCalls, 1);
   assert.strictEqual(shrinkCnt, 1);
+}
+
+// 23. Window.png non-release guard, scaled __canvas getAlphaPixel coordinate mapping, and FakeImage same-src guard
+{
+  // 23a. img/system/Window.png keeps _image._pix after _createCanvas; normal non-system image releases only after BaseTexture switches to __canvas
+  const imgScaleSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '20-img-scale.js'), 'utf8');
+  function FakeImg3() { this.tagName = 'IMG'; this._src = ''; }
+  function BitmapW() { this._url = ''; this._image = null; this.__canvas = null; this.__baseTexture = null; }
+  BitmapW.prototype.decode = function() {};
+  BitmapW.prototype._createCanvas = function() {
+    this.__canvas = { width: 192, height: 192 };
+    this.__context = { drawImage: () => {} };
+    this.__baseTexture = { source: this.__canvas };
+  };
+  BitmapW.prototype._createBaseTexture = function(s) { this.__baseTexture = { source: s }; };
+  BitmapW.prototype._setDirty = function() {};
+  BitmapW.prototype._callLoadListeners = function() {};
+  const sbW = {
+    window: null,
+    process: { env: { POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
+    RS_ENV: 'on',
+    Bitmap: BitmapW,
+    Image: FakeImg3,
+    Graphics: { _realScale: 0.64 },
+    PIXI: { BaseTexture: function(s) { this.source = s; }, SCALE_MODES: { LINEAR: 1, NEAREST: 0 } },
+    document: { createElement: () => ({ tagName: 'CANVAS', width: 0, height: 0, getContext: () => ({ drawImage: () => {} }) }) },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sbW.window = sbW;
+  vm.runInNewContext(imgScaleSrc, sbW);
+
+  const bWin = new BitmapW();
+  bWin._url = 'img/system/Window.png';
+  bWin._image = { tagName: 'IMG', _pix: { width: 192, height: 192, data: new Uint8Array([1, 2, 3, 255]) } };
+  bWin._createCanvas();
+  assert(bWin._image._pix !== null, 'img/system/Window.png must keep _image._pix');
+
+  const bNorm = new BitmapW();
+  bNorm._url = 'img/characters/hero.png';
+  bNorm._image = { tagName: 'IMG', _pix: { width: 192, height: 192, data: new Uint8Array([1, 2, 3, 255]) } };
+  bNorm._createCanvas();
+  assert.strictEqual(bNorm._image._pix, null, 'non-system bitmap with switched BaseTexture releases _image._pix');
+
+  // 23b. Scaled __canvas (logical 1600x1000, physical 1024x640) maps getAlphaPixel(logicalX, logicalY) to physical coords
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  function BitmapGA() {}
+  BitmapGA.prototype.getAlphaPixel = function(x, y) { return this.__context.getImageData(x, y, 1, 1).data[3]; };
+  BitmapGA.prototype.getPixel = function() { return '#000000'; };
+  const sbGA = {
+    window: null,
+    process: { env: { POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    Bitmap: BitmapGA,
+    PIXI: {},
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sbGA.window = sbGA;
+  vm.runInNewContext(gcSrc, sbGA);
+  const queried = [];
+  const bScaled = new BitmapGA();
+  bScaled.width = 1600;
+  bScaled.height = 1000;
+  bScaled.__canvas = { width: 1024, height: 640 };
+  bScaled.__context = {
+    getImageData: (px, py) => {
+      queried.push([px, py]);
+      return { data: (px === 640 && py === 320) ? [10, 20, 30, 222] : [0, 0, 0, 0] };
+    },
+  };
+  assert.strictEqual(bScaled.getAlphaPixel(1000, 500), 222, 'scaled __canvas must map logical (1000,500) to physical (640,320)');
+  assert.deepStrictEqual(queried[0], [640, 320]);
+
+  // 23c. FakeImage re-assigning same URL does not clear active _pix
+  const domMediaSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '20-dom-media.js'), 'utf8');
+  const fakeImgMatch = domMediaSrc.match(/class FakeImage extends FakeElement \{[\s\S]*?\n\}/);
+  const acctSame = { imageLive: 40000, imageCount: 1, imageEver: 40000 };
+  const sbSame = {
+    FakeElement: class { constructor(t) { this.tagName = t.toUpperCase(); } },
+    c2d: { dropImageSurface: () => {} },
+    acct: acctSame,
+    imageReg: { register: () => {} },
+    imageKind: () => 'png',
+    pmz: {},
+    vfsReadQueued: () => { throw new Error('must not reload same url'); },
+    resolvePath: p => p,
+    fire: () => {},
+    blobs: new Map(),
+    setImmediate, setTimeout, clearTimeout, Buffer,
+  };
+  vm.runInNewContext(fakeImgMatch[0] + '; globalThis.FakeImage = FakeImage;', sbSame);
+  const fiSame = new sbSame.FakeImage();
+  fiSame._src = 'img/pictures/a.png';
+  fiSame.complete = true;
+  fiSame._pix = { width: 100, height: 100, data: new Uint8Array(40000) };
+  fiSame._held.n = 40000;
+  fiSame.src = 'img/pictures/a.png';
+  assert(fiSame._pix !== null, 're-assigning same src must preserve active _pix');
+  assert.strictEqual(acctSame.imageLive, 40000);
 }
 
 console.log('test-bananaos-compat: ok');

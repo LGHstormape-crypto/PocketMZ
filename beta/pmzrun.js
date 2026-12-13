@@ -1192,6 +1192,7 @@ class FakeImage extends FakeElement {
   get src() { return this._src; }
   set src(v) {
     const next = (v === null || v === undefined) ? '' : String(v);
+    if (next && next === this._src && (this.complete || this._pix)) return;
     this._src = next; this.complete = false; this._stopAnim();
     this._releasePix();
     if (!this._src) return;   // src = '' releases the pixels
