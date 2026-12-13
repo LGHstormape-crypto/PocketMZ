@@ -405,6 +405,9 @@
                     return { oob: false, r: d[0] | 0, g: d[1] | 0, b: d[2] | 0, a: d[3] | 0 };
                 }
             }
+            if (!bmp.__canvas && (!bmp._image || !bmp._image._pix || (typeof bmp.isReady === "function" && !bmp.isReady()))) {
+                return { oob: true, r: 0, g: 0, b: 0, a: 0 };
+            }
             return null;
         };
         if (typeof B.getAlphaPixel === "function" && !B.getAlphaPixel._pmzDirect) {

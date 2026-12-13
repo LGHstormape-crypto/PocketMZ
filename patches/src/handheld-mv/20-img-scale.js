@@ -416,6 +416,40 @@
             } catch (e) { /* diagnostics only */ }
             return _onError.apply(this, arguments);
         };
+        const canScaleOnLoad = (b, img) => {
+            if (!b || !img || img.tagName !== "IMG" || window.PMZ_IMG_OFF) return false;
+            const url = b._url || "";
+            if (!url || url.indexOf("img/system/") === 0 || !IMG_DIRS.test(url)) return false;
+            if (b._pmzHit) return true;
+            if (small(b)) return false;
+            const w = img.width | 0, h = img.height | 0, s = imgScale();
+            return s <= 0.9 && w * h >= IMG_MIN_PIXELS;
+        };
+        const _onLoad = B._onLoad;
+        if (_onLoad) {
+            B._onLoad = function() {
+                this._pmzInOnLoad = true;
+                try {
+                    return _onLoad.apply(this, arguments);
+                } finally {
+                    this._pmzInOnLoad = false;
+                }
+            };
+        }
+        const _renewCanvas = B._renewCanvas;
+        if (_renewCanvas) {
+            B._renewCanvas = function() {
+                const c = this.__canvas;
+                if (c && (c.width | 0) <= 1 && (c.height | 0) <= 1 && canScaleOnLoad(this, this._image)) {
+                    c.width = 0; c.height = 0;
+                    if (this.__baseTexture && this.__baseTexture.source === c) this.__baseTexture = null;
+                    this.__canvas = null;
+                    this.__context = null;
+                    return;
+                }
+                return _renewCanvas.apply(this, arguments);
+            };
+        }
         const _decode = B.decode;
         B.decode = function() {
             const st = this._loadingState, img = this._image, hit = this._pmzHit;

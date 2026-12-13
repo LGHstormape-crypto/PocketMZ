@@ -2007,4 +2007,141 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(acctSame.imageLive, 40000);
 }
 
+// 24. Prevent pre-_onLoad 1x1 placeholder __canvas and _renewCanvas from bypassing drawSmall()
+{
+  // 24a. getAlphaPixel / getPixel on unloaded Bitmap (no __canvas, no _pix) must not trigger _createCanvas()
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  let createCalls = 0;
+  class BitmapUnloaded {
+    constructor() {
+      this.__canvas = null;
+      this.__context = null;
+      this._image = { tagName: 'IMG', width: 0, height: 0 };
+    }
+    isReady() { return false; }
+    _createCanvas() { createCalls++; this.__canvas = { width: 1, height: 1 }; }
+    getAlphaPixel() { this._createCanvas(); return 99; }
+    getPixel() { this._createCanvas(); return '#123456'; }
+  }
+  const sb24a = {
+    process: { env: { POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    Bitmap: BitmapUnloaded,
+    PIXI: {},
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb24a.window = sb24a;
+  vm.runInNewContext(gcSrc, sb24a);
+  const bUnloaded = new BitmapUnloaded();
+  assert.strictEqual(bUnloaded.getAlphaPixel(10, 10), 0, 'unloaded Bitmap.getAlphaPixel must return 0 without _createCanvas');
+  assert.strictEqual(bUnloaded.getPixel(10, 10), '#000000', 'unloaded Bitmap.getPixel must return #000000 without _createCanvas');
+  assert.strictEqual(createCalls, 0, 'unloaded Bitmap pixel read must not call _createCanvas');
+
+  // 24b & 24c. _renewCanvas blocks 1x1 placeholder on eligible img/pictures/* (so _onLoad->decode downscales),
+  // while preserving normal _renewCanvas behavior on img/system/*
+  const imgScaleSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '20-img-scale.js'), 'utf8');
+  let origCreateCanvasCalls = 0;
+  let origRenewCalls = 0;
+  let downscaledArgs = null;
+  class BitmapScaleTest {
+    constructor(url, w, h, hasPlaceholder) {
+      this._url = url;
+      this._loadingState = 'requesting';
+      this._decodeAfterRequest = true;
+      this._loadListener = () => {};
+      this._errorListener = () => {};
+      this._image = {
+        tagName: 'IMG',
+        width: w,
+        height: h,
+        _src: url,
+        complete: true,
+        removeEventListener: () => {},
+      };
+      this.__canvas = hasPlaceholder ? { width: 1, height: 1 } : null;
+      this.__context = hasPlaceholder ? {} : null;
+      this.__baseTexture = hasPlaceholder ? { source: this.__canvas } : null;
+    }
+    _createCanvas() {
+      origCreateCanvasCalls++;
+      this.__canvas = { width: this._image.width, height: this._image.height };
+      this.__context = {};
+    }
+    _renewCanvas() {
+      origRenewCalls++;
+      if (this._image && this.__canvas && (this.__canvas.width < this._image.width || this.__canvas.height < this._image.height)) {
+        this._createCanvas();
+      }
+    }
+    _onLoad() {
+      this._renewCanvas();
+      if (this._loadingState === 'requesting') {
+        this._loadingState = 'requestCompleted';
+        if (this._decodeAfterRequest) this.decode();
+      }
+    }
+    decode() {
+      this._loadingState = 'loaded';
+    }
+    _createBaseTexture(src) {
+      this.__baseTexture = { source: src, width: src.width, height: src.height };
+    }
+    _setDirty() {}
+    _callLoadListeners() {}
+  }
+  Object.defineProperty(BitmapScaleTest.prototype, 'width', {
+    get() { return this.__canvas ? this.__canvas.width : (this._image ? this._image.width : 0); },
+    configurable: true,
+  });
+  Object.defineProperty(BitmapScaleTest.prototype, 'height', {
+    get() { return this.__canvas ? this.__canvas.height : (this._image ? this._image.height : 0); },
+    configurable: true,
+  });
+  const sb24b = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_IMG_SCALE: 'auto', POCKETMZ_IMG_CACHE: 'off' } },
+    RS_ENV: 'on',
+    Bitmap: BitmapScaleTest,
+    Image: function() { this.tagName = 'IMG'; this._src = ''; },
+    Graphics: { _realScale: 0.64 },
+    PIXI: { BaseTexture: function(src) { this.source = src; }, SCALE_MODES: { LINEAR: 1, NEAREST: 0 } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    ST: {},
+    document: {
+      createElement: (tag) => {
+        if (tag === 'canvas') {
+          return {
+            tagName: 'CANVAS',
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              imageSmoothingEnabled: true,
+              drawImage: (_img, _x, _y, dw, dh) => { downscaledArgs = [dw, dh]; },
+              getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(77) }),
+            }),
+          };
+        }
+        return {};
+      },
+    },
+    window: null,
+    performance: { now: () => 100 },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb24b.window = sb24b;
+  vm.runInNewContext(imgScaleSrc, sb24b);
+
+  const bPic = new BitmapScaleTest('img/pictures/cg1.png', 1600, 1000, true);
+  bPic._onLoad();
+  assert.strictEqual(origCreateCanvasCalls, 0, 'eligible picture with 1x1 placeholder must not call _createCanvas in _renewCanvas');
+  assert.strictEqual(bPic.__canvas, null, 'placeholder __canvas must be cleared so decode() downscales');
+  assert.strictEqual(bPic._pmzScale, 0.64, 'eligible 1600x1000 picture must be downscaled to 0.64');
+  assert.deepStrictEqual(downscaledArgs, [1024, 640], 'drawSmall must downscale 1600x1000 to 1024x640');
+
+  const bSys = new BitmapScaleTest('img/system/Window.png', 768, 768, true);
+  bSys._onLoad();
+  assert.strictEqual(origRenewCalls, 1, 'img/system/* must keep original _renewCanvas behavior');
+  assert.strictEqual(origCreateCanvasCalls, 1, 'img/system/* must still call _createCanvas');
+  assert.strictEqual(bSys.__canvas.width, 768);
+}
+
 console.log('test-bananaos-compat: ok');
