@@ -128,3 +128,121 @@
             }
         }
     }
+
+    // 8b. MV ImageManager.gkdTrimCache (for MEMGUARD image cache trimming on MV 1.4- & 1.5+).
+    if (window.ImageManager && typeof ImageManager.gkdTrimCache !== "function") {
+        const mvLastUse = new Map();
+        let mvUseTick = 0;
+        if (typeof ImageManager.loadBitmap === "function") {
+            const _origLoadBitmap = ImageManager.loadBitmap;
+            ImageManager.loadBitmap = function(folder, filename) {
+                if (filename) mvLastUse.set("img/" + folder + "/" + encodeURIComponent(filename) + ".png", ++mvUseTick);
+                return _origLoadBitmap.apply(this, arguments);
+            };
+        }
+        const mvBitmapPixels = b => (b && (typeof b.isReady !== "function" || b.isReady()) ? ((b.width | 0) * (b.height | 0)) : 0);
+        const mvProtectedUrls = () => {
+            const set = new Set();
+            try {
+                const enc = s => (window.Utils && typeof Utils.encodeURI === "function") ? Utils.encodeURI(s) : encodeURIComponent(s);
+                const mk = (dir, name) => "img/" + dir + "/" + enc(name) + ".png";
+                if (window.$gameMap && typeof $gameMap.mapId === "function" && $gameMap.mapId() > 0) {
+                    const ts = typeof $gameMap.tileset === "function" ? $gameMap.tileset() : null;
+                    if (ts && Array.isArray(ts.tilesetNames)) {
+                        for (const n of ts.tilesetNames) if (n) set.add(mk("tilesets", n));
+                    }
+                    if (typeof $gameMap.parallaxName === "function" && $gameMap.parallaxName()) {
+                        set.add(mk("parallaxes", $gameMap.parallaxName()));
+                    }
+                    const chars = [];
+                    if (window.$gamePlayer) {
+                        chars.push($gamePlayer);
+                        if (typeof $gamePlayer.followers === "function" && $gamePlayer.followers() && Array.isArray($gamePlayer.followers()._data)) {
+                            chars.push(...$gamePlayer.followers()._data);
+                        }
+                    }
+                    if (typeof $gameMap.events === "function") chars.push(...$gameMap.events());
+                    for (const c of chars) {
+                        if (c && typeof c.characterName === "function" && c.characterName()) set.add(mk("characters", c.characterName()));
+                    }
+                }
+                if (window.$gameParty && typeof $gameParty.members === "function") {
+                    for (const a of $gameParty.members()) {
+                        if (a && typeof a.faceName === "function" && a.faceName()) set.add(mk("faces", a.faceName()));
+                        if (a && typeof a.characterName === "function" && a.characterName()) set.add(mk("characters", a.characterName()));
+                    }
+                }
+            } catch (e) {}
+            return set;
+        };
+        const mvReleaseBitmap = b => {
+            try {
+                if (b.__baseTexture && typeof b.__baseTexture.destroy === "function") { b.__baseTexture.destroy(); b.__baseTexture = null; }
+                if (b._baseTexture && typeof b._baseTexture.destroy === "function") { b._baseTexture.destroy(); b._baseTexture = null; }
+                if (b.__canvas) { b.__canvas.width = 0; b.__canvas.height = 0; b.__canvas = null; b.__context = null; }
+                if (b._image) {
+                    if (b._image.tagName === "IMG") b._image.src = "";
+                    if (b._image.tagName === "CANVAS" || b._image.tagName === "IMG") { b._image.width = 0; b._image.height = 0; }
+                    b._image = null;
+                }
+            } catch (e) {}
+        };
+        ImageManager.gkdTrimCache = function(budget) {
+            const maxPx = (typeof budget === "number" && budget >= 0) ? budget : (6 * 1024 * 1024);
+            const target = maxPx * 0.7;
+            const keep = mvProtectedUrls();
+            const isUrlProtected = (key, b) => {
+                if (keep.has(key)) return true;
+                if (b && b._url && keep.has(b._url)) return true;
+                for (const u of keep) if (key.indexOf(u) === 0) return true;
+                return false;
+            };
+            const ic = this._imageCache;
+            if (ic && ic._items && typeof ic._items === "object") {
+                const items = ic._items;
+                const keys = Object.keys(items);
+                let total = 0;
+                for (const k of keys) total += mvBitmapPixels(items[k] && items[k].bitmap);
+                if (total <= maxPx) return 0;
+                keys.sort((a, b) => ((items[a] && items[a].touch) || 0) - ((items[b] && items[b].touch) || 0));
+                let dropped = 0;
+                for (const k of keys) {
+                    if (total <= target) break;
+                    const item = items[k];
+                    const b = item && item.bitmap;
+                    if (!b || (typeof b.isReady === "function" && !b.isReady())) continue;
+                    if (item.reservationId) continue;
+                    if (typeof b.isReserved === "function" && b.isReserved()) continue;
+                    if (isUrlProtected(k, b)) continue;
+                    total -= mvBitmapPixels(b);
+                    delete items[k];
+                    mvReleaseBitmap(b);
+                    dropped++;
+                }
+                return dropped;
+            }
+            const cache = this._cache;
+            if (cache && typeof cache === "object") {
+                const urls = Object.keys(cache);
+                let total = 0;
+                for (const u of urls) total += mvBitmapPixels(cache[u]);
+                if (total <= maxPx) return 0;
+                urls.sort((a, b) => (mvLastUse.get(a) || 0) - (mvLastUse.get(b) || 0));
+                let dropped = 0;
+                for (const u of urls) {
+                    if (total <= target) break;
+                    const b = cache[u];
+                    if (!b || (typeof b.isReady === "function" && !b.isReady())) continue;
+                    if (typeof b.isReserved === "function" && b.isReserved()) continue;
+                    if (isUrlProtected(u, b)) continue;
+                    total -= mvBitmapPixels(b);
+                    delete cache[u];
+                    mvLastUse.delete(u);
+                    mvReleaseBitmap(b);
+                    dropped++;
+                }
+                return dropped;
+            }
+            return 0;
+        };
+    }

@@ -458,8 +458,15 @@ if [ "$RT" = auto ]; then
       if [ "$HAS_NW" = 1 ]; then echo "runtime auto: β not OK for this game ($(bs_get reason)), using NW.js"; RT=nw; fi
     fi
   else
-    BS_T0=$(date +%s%N); BS_WHY=$("$PMZ/pocketmz-betascan.sh" "$SRC"); BS_RC=$?
-    echo "β scan: rc=$BS_RC $(( ($(date +%s%N) - BS_T0) / 1000000 )) ms ${BS_WHY}"
+    _pmz_ms() {
+      _d=$(date +%s%N 2>/dev/null)
+      case "$_d" in
+        ''|*[!0-9]*) awk '{printf "%d\n", $1 * 1000}' /proc/uptime 2>/dev/null || echo $(( $(date +%s) * 1000 )) ;;
+        *) echo $((_d / 1000000)) ;;
+      esac
+    }
+    BS_T0=$(_pmz_ms); BS_WHY=$("$PMZ/pocketmz-betascan.sh" "$SRC"); BS_RC=$?
+    echo "β scan: rc=$BS_RC $(( $(_pmz_ms) - BS_T0 )) ms ${BS_WHY}"
     if [ $BS_RC -ne 0 ]; then
       bs_write false "scan: $BS_WHY"
       if [ "$HAS_NW" = 1 ]; then RT=nw

@@ -3,9 +3,11 @@
 function parseMemInfo(text) {
   const mAvail = /MemAvailable:\s+(\d+)/.exec(text);
   const mSwap = /SwapFree:\s+(\d+)/.exec(text);
+  const mSwapTotal = /SwapTotal:\s+(\d+)/.exec(text);
   return {
     memAvailableKB: mAvail ? Number(mAvail[1]) : null,
     swapFreeKB: mSwap ? Number(mSwap[1]) : null,
+    swapTotalKB: mSwapTotal ? Number(mSwapTotal[1]) : null,
   };
 }
 
@@ -79,12 +81,27 @@ function createMemGuard(opts) {
   let graceStartAt = null;
   let terminated = false;
 
+  function evalInfo(rawInfo) {
+    const availMB = rawInfo.memAvailableKB / 1024;
+    const hasSwapFree = rawInfo.swapFreeKB !== null && rawInfo.swapFreeKB !== undefined;
+    const swapMB = hasSwapFree ? rawInfo.swapFreeKB / 1024 : Infinity;
+    const hasSwapTotal = rawInfo.swapTotalKB !== null && rawInfo.swapTotalKB !== undefined;
+    const swapTotalMB = hasSwapTotal ? rawInfo.swapTotalKB / 1024 : null;
+    // Only apply the (avail < hardMB && swap < swapHardMB) rule when the system actually has swap configured.
+    // On swapless devices (SwapTotal: 0, e.g. BananaOS), SwapFree is always 0 and must not raise the kill line from critMB to hardMB.
+    const hasConfiguredSwap = hasSwapTotal ? swapTotalMB > 0 : hasSwapFree;
+    return { availMB, swapMB, swapTotalMB, hasConfiguredSwap };
+  }
+
+  function isHardState(ev) {
+    return ev.availMB < critMB || (ev.hasConfiguredSwap && ev.availMB < hardMB && ev.swapMB < swapHardMB);
+  }
+
   function tick() {
     if (terminated) return 'terminated';
-    const info = readMemInfo();
-    if (!info || info.memAvailableKB === null) return 'unknown';
-    const availMB = info.memAvailableKB / 1024;
-    const swapMB = info.swapFreeKB === null ? Infinity : info.swapFreeKB / 1024;
+    let info = readMemInfo();
+    if (!info || info.memAvailableKB === null || info.memAvailableKB === undefined) return 'unknown';
+    let ev = evalInfo(info);
     const procSwapMB = typeof readProcSwapMB === 'function' ? readProcSwapMB() : null;
     const hasSwap = procSwapMB !== null && Number.isFinite(procSwapMB);
     if (hasSwap && procSwapMB < swapSoftResetMB) {
@@ -92,25 +109,37 @@ function createMemGuard(opts) {
     }
 
     const t = now();
-    const lowAvail = availMB < softMB;
-    const highSwap = hasSwap && procSwapMB >= swapWatermarkMB && availMB < swapSoftAvailMB;
-    const isSoft = lowAvail || highSwap;
+    let lowAvail = ev.availMB < softMB;
+    const highSwap = hasSwap && procSwapMB >= swapWatermarkMB && ev.availMB < swapSoftAvailMB;
+    let isSoft = lowAvail || highSwap;
+    const effectiveCooldownMs = (!ev.hasConfiguredSwap && ev.availMB < hardMB)
+      ? Math.min(shrinkCooldownMs, 10000)
+      : shrinkCooldownMs;
+    let shrunkThisTick = false;
 
-    if (isSoft && (t - lastShrinkAt) >= shrinkCooldownMs) {
+    if (isSoft && (t - lastShrinkAt) >= effectiveCooldownMs) {
       lastShrinkAt = t;
+      shrunkThisTick = true;
       const prevWatermarkMB = swapWatermarkMB;
       if (highSwap) {
         swapWatermarkMB = procSwapMB + swapSoftStepMB;
       }
       const reason = (lowAvail && highSwap) ? 'avail+swap' : (highSwap ? 'swap' : 'avail');
       try {
-        onShrink({ availMB, swapMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, info });
+        onShrink({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, urgent: false, info });
       } catch (e) {
         log('MEMGUARD shrink error:', e && e.message);
       }
+      const reInfo = readMemInfo();
+      if (reInfo && reInfo.memAvailableKB !== null && reInfo.memAvailableKB !== undefined) {
+        info = reInfo;
+        ev = evalInfo(info);
+        lowAvail = ev.availMB < softMB;
+        isSoft = lowAvail || highSwap;
+      }
     }
 
-    const isHard = availMB < critMB || (availMB < hardMB && swapMB < swapHardMB);
+    let isHard = isHardState(ev);
     if (!isHard) {
       streak = 0;
       graceStartAt = null;
@@ -119,6 +148,26 @@ function createMemGuard(opts) {
 
     streak += 1;
     if (streak < hardStreak) return 'warn';
+
+    if (!shrunkThisTick) {
+      lastShrinkAt = t;
+      shrunkThisTick = true;
+      try {
+        onShrink({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: swapWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason: 'emergency', urgent: true, info });
+      } catch (e) {
+        log('MEMGUARD shrink error:', e && e.message);
+      }
+      const reInfo = readMemInfo();
+      if (reInfo && reInfo.memAvailableKB !== null && reInfo.memAvailableKB !== undefined) {
+        info = reInfo;
+        ev = evalInfo(info);
+        if (!isHardState(ev)) {
+          streak = 0;
+          graceStartAt = null;
+          return ev.availMB < softMB ? 'soft' : 'ok';
+        }
+      }
+    }
 
     const pending = Number(getPendingSaves()) || 0;
     if (pending > 0) {
@@ -130,7 +179,7 @@ function createMemGuard(opts) {
     }
 
     terminated = true;
-    onTerminate({ availMB, swapMB, streak, pending, info });
+    onTerminate({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, streak, pending, info });
     return 'terminated';
   }
 

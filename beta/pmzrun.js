@@ -379,7 +379,8 @@ function shrinkCaches(opts) {
     if (typeof ImageManager !== 'undefined' && ImageManager && typeof ImageManager.gkdTrimCache === 'function') {
       const overImgBudget = typeof acct !== 'undefined' && acct && acct.imageLive > 64 * 1024 * 1024;
       if (isCritical || o.forceImgTrim || overImgBudget) {
-        imgDropped = (isCritical ? ImageManager.gkdTrimCache(12 * 1024 * 1024) : ImageManager.gkdTrimCache()) || 0;
+        const imgBudget = o.urgent ? (4 * 1024 * 1024) : (isCritical ? (12 * 1024 * 1024) : undefined);
+        imgDropped = (imgBudget !== undefined ? ImageManager.gkdTrimCache(imgBudget) : ImageManager.gkdTrimCache()) || 0;
       }
     }
   } catch (e) {}
@@ -426,10 +427,10 @@ const memGuard = memguard.createMemGuard({
   swapSoftAvailMB: 300,
   readMemInfo: () => memguard.parseMemInfo(fs.readFileSync('/proc/meminfo', 'utf8')),
   readProcSwapMB: () => memguard.readProcessSwapMB(fs),
-  onShrink: ({ availMB, swapMB, procSwapMB, watermarkMB, reason }) => {
+  onShrink: ({ availMB, swapMB, procSwapMB, watermarkMB, reason, urgent }) => {
     const heapMB = proc.memoryUsage().heapUsed / 1048576;
-    const runGc = heapMB > 120 || availMB < 180;
-    shrinkCaches({ reason, availMB, swapMB, procSwapMB, watermarkMB, runGc });
+    const runGc = !!urgent || heapMB > 120 || availMB < 180;
+    shrinkCaches({ reason, availMB, swapMB, procSwapMB, watermarkMB, runGc, forceImgTrim: !!urgent, trimTargetBytes: urgent ? 0 : undefined });
   },
   getPendingSaves: () => pendingSaves + activeSaveWrites,
   onTerminate: ({ availMB, swapMB }) => {

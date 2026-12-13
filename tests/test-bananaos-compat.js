@@ -1175,4 +1175,106 @@ if (bashBin) {
   }
 }
 
+// 16. MemGuard swapless (BananaOS) vs swap (ROCKNIX/GKD), post-shrink re-read, and MV gkdTrimCache regressions
+const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
+{
+  const miParsed = memguardMod.parseMemInfo('MemTotal: 1004964 kB\nMemFree: 88372 kB\nMemAvailable: 122352 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n');
+  assert.strictEqual(miParsed.swapTotalKB, 0);
+  assert.strictEqual(miParsed.swapFreeKB, 0);
+
+  // (a) SwapTotal=0, SwapFree=0, MemAvailable=119MB must NOT trigger onTerminate; <80MB after emergency shrink DOES trigger
+  let nowA = 0, availA = 119, termA = 0, shrinkA = 0;
+  const gA = memguardMod.createMemGuard({
+    softMB: 200, hardMB: 120, swapHardMB: 120, critMB: 80, hardStreak: 3, shrinkCooldownMs: 25000,
+    now: () => nowA,
+    readMemInfo: () => ({ memAvailableKB: availA * 1024, swapFreeKB: 0, swapTotalKB: 0 }),
+    onShrink: () => { shrinkA++; },
+    onTerminate: () => { termA++; },
+  });
+  for (let i = 0; i < 6; i++) {
+    const st = gA.tick();
+    assert.strictEqual(st, 'soft', 'swapless 119MB must only be soft, never warn/terminated');
+    nowA += 1000;
+  }
+  assert.strictEqual(termA, 0);
+  assert.ok(shrinkA >= 1);
+
+  availA = 75;
+  assert.strictEqual(gA.tick(), 'warn');
+  nowA += 1000;
+  assert.strictEqual(gA.tick(), 'warn');
+  nowA += 1000;
+  assert.strictEqual(gA.tick(), 'terminated', 'swapless <80MB after emergency shrink must still terminate');
+  assert.strictEqual(termA, 1);
+
+  // (b) SwapTotal=512MB, SwapFree=0, MemAvailable=119MB (ROCKNIX/GKD exhausted swap) preserves original hard protection
+  let nowB = 0, termB = 0;
+  const gB = memguardMod.createMemGuard({
+    softMB: 200, hardMB: 120, swapHardMB: 120, critMB: 80, hardStreak: 3, shrinkCooldownMs: 25000,
+    now: () => nowB,
+    readMemInfo: () => ({ memAvailableKB: 119 * 1024, swapFreeKB: 0, swapTotalKB: 512 * 1024 }),
+    onShrink: () => {},
+    onTerminate: () => { termB++; },
+  });
+  assert.strictEqual(gB.tick(), 'warn'); nowB += 1000;
+  assert.strictEqual(gB.tick(), 'warn'); nowB += 1000;
+  assert.strictEqual(gB.tick(), 'terminated');
+  assert.strictEqual(termB, 1);
+
+  // (c) availMB=75MB rebounds to 95MB after onShrink -> cancels termination and resets streak
+  let nowC = 0, availC = 75, termC = 0, shrinkC = 0;
+  const gC = memguardMod.createMemGuard({
+    softMB: 200, hardMB: 120, swapHardMB: 120, critMB: 80, hardStreak: 3, shrinkCooldownMs: 25000,
+    now: () => nowC,
+    readMemInfo: () => ({ memAvailableKB: availC * 1024, swapFreeKB: 0, swapTotalKB: 0 }),
+    onShrink: () => { shrinkC++; if (shrinkC >= 2) availC = 95; },
+    onTerminate: () => { termC++; },
+  });
+  assert.strictEqual(gC.tick(), 'warn'); // shrink 1 -> still 75 (streak 1)
+  nowC += 1000;
+  assert.strictEqual(gC.tick(), 'warn'); // cooldown (streak 2)
+  nowC += 1000;
+  assert.strictEqual(gC.tick(), 'soft', 'emergency shrink rebound to 95MB must cancel hard termination');
+  assert.strictEqual(termC, 0);
+  assert.strictEqual(gC.getState().streak, 0);
+
+  // (d) MV ImageManager.gkdTrimCache keeps reserved/protected bitmaps and trims old unreserved bitmaps
+  const mvPatchSrc = fs.readFileSync(path.join(REPO, 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  let destroyedCount = 0;
+  const mkBmp = (w, h, url) => ({
+    width: w, height: h, _url: url, isReady: () => true,
+    __baseTexture: { destroy: () => { destroyedCount++; } },
+    __canvas: { width: w, height: h },
+    _image: { tagName: 'IMG', src: 'x', width: w, height: h },
+  });
+  const mvSandbox = {
+    window: null,
+    Utils: { RPGMAKER_NAME: 'MV', encodeURI: s => encodeURIComponent(s) },
+    Bitmap: function() {},
+    Window_Base: null,
+    SceneManager: {},
+    $gameMap: { mapId: () => 1, tileset: () => ({ tilesetNames: ['TileA'] }), parallaxName: () => '', events: () => [] },
+    $gamePlayer: { characterName: () => 'Actor1', followers: () => ({ _data: [] }) },
+    $gameParty: { members: () => [] },
+    ImageManager: {
+      _imageCache: {
+        _items: {
+          'old_unreserved': { bitmap: mkBmp(1000, 1000, 'img/pictures/old1.png'), touch: 1, reservationId: 0 },
+          'reserved_pic': { bitmap: mkBmp(1000, 1000, 'img/pictures/res.png'), touch: 2, reservationId: 42 },
+          'img/tilesets/TileA.png:0': { bitmap: mkBmp(1000, 1000, 'img/tilesets/TileA.png'), touch: 3, reservationId: 0 },
+        },
+      },
+    },
+  };
+  mvSandbox.window = mvSandbox;
+  vm.runInNewContext(mvPatchSrc, mvSandbox);
+  assert.strictEqual(typeof mvSandbox.ImageManager.gkdTrimCache, 'function');
+  const dropped = mvSandbox.ImageManager.gkdTrimCache(2500000); // 3M px > 2.5M px budget
+  assert.strictEqual(dropped, 1, 'MV gkdTrimCache must drop only the 1 old unreserved bitmap');
+  assert.ok(!mvSandbox.ImageManager._imageCache._items['old_unreserved']);
+  assert.ok(mvSandbox.ImageManager._imageCache._items['reserved_pic'], 'reserved bitmap must be preserved');
+  assert.ok(mvSandbox.ImageManager._imageCache._items['img/tilesets/TileA.png:0'], 'map tileset bitmap must be preserved');
+  assert.strictEqual(destroyedCount, 1);
+}
+
 console.log('test-bananaos-compat: ok');
