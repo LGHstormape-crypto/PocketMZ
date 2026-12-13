@@ -101,6 +101,14 @@ pmz_detect_data() {
       fi
     fi
   fi
+  # Pre-extracted loose portable beta-only layout under $POCKETMZ_PKG/data (no pocketmz.tar / no rootfs.sqfs)
+  if [ "$need_symlinks" != 1 ] && [ -n "$POCKETMZ_PKG" ] && [ ! -f "$POCKETMZ_PKG/pocketmz.tar" ] \
+     && [ -f "$POCKETMZ_PKG/data/pocketmz-menu.sh" ] && [ -f "$POCKETMZ_PKG/data/beta-runtime.sqfs" ] \
+     && pmz_can_write "$POCKETMZ_PKG/data"; then
+    POCKETMZ_DATA=$(pmz_norm_path "$POCKETMZ_PKG/data")
+    export POCKETMZ_DATA
+    return 0
+  fi
   local c free home_data
   home_data=""
   if [ -n "${HOME:-}" ] && [ "${HOME:-}" != "/" ]; then

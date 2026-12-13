@@ -182,6 +182,10 @@ notify() {
 # Detect POCKETMZ_DATA, POCKETMZ_ROMS, POCKETMZ_SAVE_BASE
 if [ -f "$PKG/pocketmz-env.sh" ]; then
   . "$PKG/pocketmz-env.sh"
+elif [ ! -f "$PKG/pocketmz.tar" ] && [ -f "$PKG/data/pocketmz-env.sh" ] && [ -f "$PKG/data/pocketmz-menu.sh" ]; then
+  # Pre-extracted loose portable layout (e.g. BananaOS zero-SSH release in ports/PocketMZ/data/)
+  export POCKETMZ_DATA="${POCKETMZ_DATA:-$PKG/data}"
+  . "$PKG/data/pocketmz-env.sh"
 elif [ -z "${POCKETMZ_DATA:-}" ]; then
   # Fallback before first install if pocketmz-env.sh is only inside pocketmz.tar
   _pmz_home="${HOME:-}"

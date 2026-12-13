@@ -1141,4 +1141,38 @@ if (bashBin) {
   }
 }
 
+// 15. Loose portable exFAT zero-SSH layout detection (PocketMZ.sh + pocketmz-env.sh)
+const pocketmzShSrc = fs.readFileSync(path.join(REPO, 'scripts', 'ports', 'PocketMZ.sh'), 'utf8');
+const envShSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-env.sh'), 'utf8');
+assert(pocketmzShSrc.includes('[ ! -f "$PKG/pocketmz.tar" ] && [ -f "$PKG/data/pocketmz-env.sh" ]'),
+  'PocketMZ.sh must detect pre-extracted loose portable $PKG/data layout');
+assert(envShSrc.includes('[ ! -f "$POCKETMZ_PKG/pocketmz.tar" ]') && envShSrc.includes('$POCKETMZ_PKG/data/beta-runtime.sqfs'),
+  'pocketmz-env.sh pmz_detect_data must lock $POCKETMZ_PKG/data for pre-extracted beta-only releases');
+if (bashBin) {
+  const tmpLoose = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-loose-env-'));
+  try {
+    const pkgDir = path.join(tmpLoose, 'PocketMZ');
+    const dataDir = path.join(pkgDir, 'data');
+    const fakeHome = path.join(tmpLoose, 'home');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'pocketmz-menu.sh'), '#!/bin/sh\n');
+    fs.writeFileSync(path.join(dataDir, 'beta-runtime.sqfs'), 'hsqs');
+    const toPosix = p => p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+    const envPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-env.sh'));
+    const pkgPosix = toPosix(pkgDir);
+    const homePosix = toPosix(fakeHome);
+    const outLoose = execFileSync(bashBin, ['-c', `
+      unset POCKETMZ_DATA POCKETMZ_ROMS POCKETMZ_SAVE_BASE
+      export HOME="${homePosix}"
+      export POCKETMZ_PKG="${pkgPosix}"
+      . "${envPosix}"
+      echo "$POCKETMZ_DATA"
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(outLoose, `${pkgPosix}/data`, 'loose pre-extracted beta-only layout must resolve POCKETMZ_DATA to $PKG/data even when HOME is writable');
+  } finally {
+    fs.rmSync(tmpLoose, { recursive: true, force: true });
+  }
+}
+
 console.log('test-bananaos-compat: ok');
