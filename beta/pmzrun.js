@@ -378,6 +378,7 @@ function shrinkCaches(opts) {
   } catch (e) {}
 
   let imgDropped = 0;
+  let orphanDropped = 0;
   try {
     if (typeof ImageManager !== 'undefined' && ImageManager && typeof ImageManager.gkdTrimCache === 'function') {
       const imgBudgetLimit = isSwapless ? (36 * 1024 * 1024) : (64 * 1024 * 1024);
@@ -386,6 +387,7 @@ function shrinkCaches(opts) {
       if (isCritical || o.forceImgTrim || overImgBudget || forceSwaplessLow) {
         const imgBudget = o.urgent ? (4 * 1024 * 1024) : (forceSwaplessLow ? (6 * 1024 * 1024) : (isCritical ? (12 * 1024 * 1024) : undefined));
         imgDropped = (imgBudget !== undefined ? ImageManager.gkdTrimCache(imgBudget) : ImageManager.gkdTrimCache()) || 0;
+        orphanDropped = (ImageManager._pmzOrphanDrop | 0) || 0;
       }
     }
   } catch (e) {}
@@ -396,7 +398,7 @@ function shrinkCaches(opts) {
     const tgc = rendererRef && rendererRef.textureGC;
     const tm = rendererRef && rendererRef.textureManager;
     const managed = tm && Array.isArray(tm._managedTextures) ? tm._managedTextures : null;
-    if (tgc && typeof tgc.run === 'function' && (isCritical || o.urgent || imgDropped > 0)) {
+    if (tgc && typeof tgc.run === 'function' && (isCritical || o.urgent || imgDropped > 0 || orphanDropped > 0)) {
       const texBefore = managed ? managed.length : null;
       const origMaxIdle = tgc.maxIdle;
       try {
@@ -500,6 +502,7 @@ function shrinkCaches(opts) {
     (csKeepBytes > 0 ? ' csKeep=' + (csKeepBytes / 1048576).toFixed(0) + 'MB' : '') +
     (poolCleared ? ' pool=1' : '') +
     (imgDropped > 0 ? ' imgDrop=' + imgDropped : '') +
+    (orphanDropped > 0 ? ' orphanDrop=' + orphanDropped : '') +
     (texManagedAfter !== null ? ' texDrop=' + texDropped + '/' + texManagedAfter : '') +
     (didGc ? ' gc=1' : '') +
     ' rss=' + fmtDash(rssMB) + ' ab=' + fmtDash(abMB) + ' pix=' + fmtDash(pixMB) + ' cv=' + fmtDash(cvMB) + ' au=' + fmtDash(auMB) + ' pss=' + fmtDash(pssMB) +
@@ -508,7 +511,7 @@ function shrinkCaches(opts) {
     (cvTop !== null ? ' cvTop=' + cvTop : '') +
     ' blob=' + blobCnt + '/' + blobMB.toFixed(1)
   );
-  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB, icDiag, cvCnt, cvTop };
+  return { skipped: null, deferred: false, csFreed, csKeepBytes, poolCleared, imgDropped, orphanDropped, texDropped, texManagedAfter, didGc, availBefore, availAfter, swapBefore, swapAfter, heapBefore, heapAfter, rssMB, abMB, pixMB, cvMB, auMB, pssMB, icDiag, cvCnt, cvTop };
 }
 globalThis.__pmzShrinkCaches = shrinkCaches;
 

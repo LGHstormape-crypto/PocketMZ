@@ -2220,6 +2220,110 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
 
   const cfgMemSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '00-config-mem.js'), 'utf8');
   assert(cfgMemSrc.includes("' blob=' + blobCnt + '/' + blobMB.toFixed(1)"), '00-config-mem.js must log blob=cnt/MB');
+  assert(cfgMemSrc.includes("' orphanDrop=' + orphanDropped"), '00-config-mem.js must log orphanDrop=');
+}
+
+// 26. gkdTrimCache releases _pix on evicted entries and sweeps orphan _managedTextures
+{
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+
+  // 26a. gkdTrimCache evicts large picture and releases _pix, while sparing img/system/
+  const destroyed26a = [];
+  const texCache26a = { 'img/pictures/cg_old.png': {}, 'img/system/Window.png': {} };
+  const baseTexCache26a = { 'img/pictures/cg_old.png': {}, 'img/system/Window.png': {} };
+  const bmpPic = {
+    _url: 'img/pictures/cg_old.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: { id: 'bt-pic' },
+    _image: { tagName: 'IMG', _pix: { width: 1024, height: 640, data: new Uint8ClampedArray(1024 * 640 * 4) } },
+  };
+  const bmpSys = {
+    _url: 'img/system/Window.png',
+    width: 768,
+    height: 768,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: { id: 'bt-sys' },
+    _image: { tagName: 'IMG', _pix: { width: 768, height: 768, data: new Uint8ClampedArray(768 * 768 * 4) } },
+  };
+  const sb26a = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: {
+      _imageCache: {
+        _items: {
+          'img/pictures/cg_old.png:0': { bitmap: bmpPic, touch: 1 },
+          'img/system/Window.png:0': { bitmap: bmpSys, touch: 2 },
+        },
+      },
+    },
+    SceneManager: { _scene: { children: [] } },
+    Graphics: { _renderer: { textureManager: { _managedTextures: [], destroyTexture: (bt) => destroyed26a.push(bt.id) } } },
+    PIXI: { utils: { TextureCache: texCache26a, BaseTextureCache: baseTexCache26a } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb26a.window = sb26a;
+  vm.runInNewContext(gcSrc, sb26a);
+  const dropped26a = sb26a.ImageManager.gkdTrimCache(0);
+  assert.strictEqual(dropped26a, 1);
+  assert.deepStrictEqual(destroyed26a, ['bt-pic']);
+  assert.strictEqual(bmpPic._image._pix, null, 'gkdTrimCache must release _pix on evicted picture');
+  assert.strictEqual(texCache26a['img/pictures/cg_old.png'], undefined);
+  assert(bmpSys._image._pix !== null, 'img/system/* must not have _pix cleared');
+  assert(texCache26a['img/system/Window.png'] !== undefined);
+
+  // 26b. Orphan _managedTextures sweep: destroys detached non-live IMG texture, spares liveBitmap & Canvas
+  const destroyed26b = [];
+  const texCache26b = { 'img/pictures/orphan.png': {}, 'img/pictures/active.png': {} };
+  const baseTexCache26b = { 'img/pictures/orphan.png': {}, 'img/pictures/active.png': {} };
+  const btOrphan = {
+    id: 'bt-orphan',
+    imageUrl: 'img/pictures/orphan.png',
+    source: { tagName: 'IMG', complete: true, _src: 'img/pictures/orphan.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+  };
+  const btActive = {
+    id: 'bt-active',
+    imageUrl: 'img/pictures/active.png',
+    source: { tagName: 'IMG', complete: true, _src: 'img/pictures/active.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+  };
+  const btCanvas = {
+    id: 'bt-canvas',
+    source: { tagName: 'CANVAS', width: 1024, height: 640 },
+  };
+  const managed26b = [btOrphan, btActive, btCanvas];
+  const sb26b = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: { _imageCache: { _items: {} } },
+    SceneManager: { _scene: { children: [{ defaultBitmap: { __baseTexture: btActive } }] } },
+    Graphics: {
+      _renderer: {
+        textureManager: {
+          _managedTextures: managed26b,
+          destroyTexture: (bt) => {
+            destroyed26b.push(bt.id);
+            const idx = managed26b.indexOf(bt);
+            if (idx >= 0) managed26b.splice(idx, 1);
+          },
+        },
+      },
+    },
+    PIXI: { utils: { TextureCache: texCache26b, BaseTextureCache: baseTexCache26b } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb26b.window = sb26b;
+  vm.runInNewContext(gcSrc, sb26b);
+  sb26b.ImageManager.gkdTrimCache(0);
+  assert.strictEqual(sb26b.ImageManager._pmzOrphanDrop, 1, 'must sweep exactly 1 orphan texture');
+  assert.deepStrictEqual(destroyed26b, ['bt-orphan']);
+  assert.strictEqual(btOrphan.source._pix, null, 'orphan texture _pix must be cleared');
+  assert.strictEqual(texCache26b['img/pictures/orphan.png'], undefined);
+  assert(btActive.source._pix !== null, 'active liveBitmap texture _pix must stay intact');
+  assert(managed26b.includes(btActive), 'active liveBitmap texture must stay in _managedTextures');
+  assert(managed26b.includes(btCanvas), 'Canvas texture must stay in _managedTextures');
 }
 
 console.log('test-bananaos-compat: ok');

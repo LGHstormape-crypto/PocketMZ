@@ -1061,6 +1061,29 @@
     }
 
     // 8b. MV ImageManager.gkdTrimCache (for MEMGUARD image cache trimming on MV 1.4- & 1.5+).
+    const isBananaOrSwapless = () => {
+        try {
+            const env = window.process && process.env;
+            if (env && env.PMZ_DUAL_SCREEN === "1") return true;
+            if (typeof require === "function") {
+                const fs = require("fs");
+                if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
+                const mi = fs.readFileSync("/proc/meminfo", "utf8");
+                if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
+            }
+        } catch (e) {}
+        return false;
+    };
+    const mvReleaseImgPix = (b, key) => {
+        if (!b) return;
+        const url = (typeof b._url === "string" && b._url) ? b._url : (typeof key === "string" ? key : "");
+        if (url.indexOf("img/system/") === 0) return;
+        const im = b._image;
+        if (im) {
+            if (typeof im._releasePix === "function") im._releasePix();
+            else if (im._pix) im._pix = null;
+        }
+    };
     let mvSharedIsBusy = null, mvSharedCollectLiveBitmaps = null, mvSharedEvictPixiCaches = null;
     if (window.ImageManager && typeof ImageManager.gkdTrimCache !== "function") {
         const mvLastUse = new Map();
@@ -1087,6 +1110,7 @@
                     if (!node || typeof node !== "object" || depth > 12 || visited.has(node)) return;
                     visited.add(node);
                     addBmp(node.bitmap);
+                    addBmp(node.defaultBitmap);
                     addBmp(node.windowskin);
                     addBmp(node._windowskin);
                     addBmp(node.contents);
@@ -1184,7 +1208,58 @@
         mvSharedIsBusy = mvIsBusy;
         mvSharedCollectLiveBitmaps = mvCollectLiveBitmaps;
         mvSharedEvictPixiCaches = mvEvictPixiCaches;
+        const mvSweepOrphanTextures = (liveBitmaps, isUrlProtected) => {
+            let orphanDropped = 0;
+            try {
+                if (!isBananaOrSwapless()) return 0;
+                const tm = window.Graphics && Graphics._renderer && Graphics._renderer.textureManager;
+                const managed = tm && Array.isArray(tm._managedTextures) ? tm._managedTextures : null;
+                if (!managed || typeof tm.destroyTexture !== "function") return 0;
+                const keepBts = new Set();
+                const addBmpBt = b => {
+                    if (!b || typeof b !== "object") return;
+                    if (b._baseTexture) keepBts.add(b._baseTexture);
+                    if (b.__baseTexture) keepBts.add(b.__baseTexture);
+                };
+                if (liveBitmaps) for (const b of liveBitmaps) addBmpBt(b);
+                const ic = ImageManager._imageCache;
+                if (ic && ic._items && typeof ic._items === "object") {
+                    for (const k of Object.keys(ic._items)) addBmpBt(ic._items[k] && ic._items[k].bitmap);
+                }
+                if (ImageManager._cache && typeof ImageManager._cache === "object") {
+                    for (const u of Object.keys(ImageManager._cache)) addBmpBt(ImageManager._cache[u]);
+                }
+                const u = window.PIXI && PIXI.utils;
+                const tc = u && u.TextureCache;
+                const btc = u && u.BaseTextureCache;
+                for (const bt of managed.slice()) {
+                    if (!bt || keepBts.has(bt)) continue;
+                    const src = bt.source;
+                    if (!src || src.tagName !== "IMG" || src.complete === false) continue;
+                    if (!src._pix && ((src.width | 0) * (src.height | 0) < 400 * 300)) continue;
+                    const srcUrl = String(src._src || bt.imageUrl || "");
+                    if (srcUrl.indexOf("img/system/") === 0 || srcUrl.indexOf("img/tilesets/") === 0) continue;
+                    if (srcUrl && isUrlProtected(srcUrl, null)) continue;
+                    const ids = [];
+                    if (srcUrl) ids.push(srcUrl);
+                    if (bt.imageUrl && bt.imageUrl !== srcUrl) ids.push(bt.imageUrl);
+                    if (Array.isArray(bt.textureCacheIds)) {
+                        for (const id of bt.textureCacheIds) if (id) ids.push(id);
+                    }
+                    for (const id of ids) {
+                        if (tc && tc[id]) delete tc[id];
+                        if (btc && btc[id]) delete btc[id];
+                    }
+                    try { tm.destroyTexture(bt, false); } catch (e) {}
+                    if (typeof src._releasePix === "function") src._releasePix();
+                    else if (src._pix) src._pix = null;
+                    orphanDropped++;
+                }
+            } catch (e) {}
+            return orphanDropped;
+        };
         ImageManager.gkdTrimCache = function(budget) {
+            ImageManager._pmzOrphanDrop = 0;
             const maxPx = (typeof budget === "number" && budget >= 0) ? budget : (6 * 1024 * 1024);
             const target = maxPx * 0.7;
             const liveBitmaps = mvCollectLiveBitmaps();
@@ -1197,73 +1272,61 @@
                 for (const u of keep) if (typeof key === "string" && key.indexOf(u) === 0) return true;
                 return false;
             };
+            let dropped = 0;
             const ic = this._imageCache;
             if (ic && ic._items && typeof ic._items === "object") {
                 const items = ic._items;
                 const keys = Object.keys(items);
                 let total = 0;
                 for (const k of keys) total += mvBitmapPixels(items[k] && items[k].bitmap);
-                if (total <= maxPx) return 0;
-                keys.sort((a, b) => ((items[a] && items[a].touch) || 0) - ((items[b] && items[b].touch) || 0));
-                let dropped = 0;
-                for (const k of keys) {
-                    if (total <= target) break;
-                    const item = items[k];
-                    const b = item && item.bitmap;
-                    if (mvIsBusy(b)) continue;
-                    if (liveBitmaps.has(b)) continue;
-                    if (item.reservationId) continue;
-                    if (typeof b.isReserved === "function" && b.isReserved()) continue;
-                    if (isUrlProtected(k, b)) continue;
-                    total -= mvBitmapPixels(b);
-                    delete items[k];
-                    mvEvictPixiCaches(k, b);
-                    dropped++;
+                if (total > maxPx) {
+                    keys.sort((a, b) => ((items[a] && items[a].touch) || 0) - ((items[b] && items[b].touch) || 0));
+                    for (const k of keys) {
+                        if (total <= target) break;
+                        const item = items[k];
+                        const b = item && item.bitmap;
+                        if (mvIsBusy(b)) continue;
+                        if (liveBitmaps.has(b)) continue;
+                        if (item.reservationId) continue;
+                        if (typeof b.isReserved === "function" && b.isReserved()) continue;
+                        if (isUrlProtected(k, b)) continue;
+                        total -= mvBitmapPixels(b);
+                        delete items[k];
+                        mvEvictPixiCaches(k, b);
+                        mvReleaseImgPix(b, k);
+                        dropped++;
+                    }
                 }
-                return dropped;
-            }
-            const cache = this._cache;
-            if (cache && typeof cache === "object") {
+            } else if (this._cache && typeof this._cache === "object") {
+                const cache = this._cache;
                 const urls = Object.keys(cache);
                 let total = 0;
                 for (const u of urls) total += mvBitmapPixels(cache[u]);
-                if (total <= maxPx) return 0;
-                urls.sort((a, b) => (mvLastUse.get(a) || 0) - (mvLastUse.get(b) || 0));
-                let dropped = 0;
-                for (const u of urls) {
-                    if (total <= target) break;
-                    const b = cache[u];
-                    if (mvIsBusy(b)) continue;
-                    if (liveBitmaps.has(b)) continue;
-                    if (typeof b.isReserved === "function" && b.isReserved()) continue;
-                    if (isUrlProtected(u, b)) continue;
-                    total -= mvBitmapPixels(b);
-                    delete cache[u];
-                    mvLastUse.delete(u);
-                    mvEvictPixiCaches(u, b);
-                    dropped++;
+                if (total > maxPx) {
+                    urls.sort((a, b) => (mvLastUse.get(a) || 0) - (mvLastUse.get(b) || 0));
+                    for (const u of urls) {
+                        if (total <= target) break;
+                        const b = cache[u];
+                        if (mvIsBusy(b)) continue;
+                        if (liveBitmaps.has(b)) continue;
+                        if (typeof b.isReserved === "function" && b.isReserved()) continue;
+                        if (isUrlProtected(u, b)) continue;
+                        total -= mvBitmapPixels(b);
+                        delete cache[u];
+                        mvLastUse.delete(u);
+                        mvEvictPixiCaches(u, b);
+                        mvReleaseImgPix(b, u);
+                        dropped++;
+                    }
                 }
-                return dropped;
             }
-            return 0;
+            ImageManager._pmzOrphanDrop = mvSweepOrphanTextures(liveBitmaps, isUrlProtected);
+            return dropped;
         };
     }
 
     // 8c. Cap ImageCache.limit on BananaOS / swapless devices (e.g. Community_Basic cacheLimit=30 -> 10MPx).
     if (window.ImageCache) {
-        const isBananaOrSwapless = () => {
-            try {
-                const env = window.process && process.env;
-                if (env && env.PMZ_DUAL_SCREEN === "1") return true;
-                if (typeof require === "function") {
-                    const fs = require("fs");
-                    if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
-                    const mi = fs.readFileSync("/proc/meminfo", "utf8");
-                    if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
-                }
-            } catch (e) {}
-            return false;
-        };
         if (isBananaOrSwapless()) {
             const rawMpx = window.process && process.env && process.env.POCKETMZ_MV_CACHE_LIMIT_MPX;
             const parsedMpx = (rawMpx !== undefined && rawMpx !== "") ? parseFloat(rawMpx) : 10;
@@ -1300,11 +1363,7 @@
                                 const url = (typeof b._url === "string" && b._url) ? b._url : (typeof k === "string" ? k : "");
                                 if (url.indexOf("img/system/") === 0) continue;
                                 if (mvSharedEvictPixiCaches) mvSharedEvictPixiCaches(k, b);
-                                const im = b._image;
-                                if (im) {
-                                    if (typeof im._releasePix === "function") im._releasePix();
-                                    else if (im._pix) im._pix = null;
-                                }
+                                mvReleaseImgPix(b, k);
                             }
                         }
                     }
