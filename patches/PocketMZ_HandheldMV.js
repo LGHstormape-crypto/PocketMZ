@@ -646,6 +646,7 @@
                     if (id && id.data) {
                         const rgba = new Uint8Array(id.data.buffer, id.data.byteOffset || 0, id.data.byteLength);
                         const im = new Image();
+                        im._src = (img && img._src) ? img._src : "pmz://scaled";
                         im.width = im.naturalWidth = w;
                         im.height = im.naturalHeight = h;
                         im.complete = true;

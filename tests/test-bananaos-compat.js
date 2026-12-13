@@ -1547,7 +1547,8 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   // 19c. drawSmall() in 20-img-scale.js returns lightweight _pix Image and zeroes temp canvas
   const imgScaleSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '20-img-scale.js'), 'utf8');
   const createdCanvases = [];
-  function FakeImg() { this.tagName = 'IMG'; this.width = 0; this.height = 0; }
+  function FakeImg() { this.tagName = 'IMG'; this._src = ''; this.width = 0; this.height = 0; }
+  Object.defineProperty(FakeImg.prototype, 'src', { get() { return this._src; }, set(v) { this._src = String(v); } });
   function BitmapS() {}
   BitmapS.prototype.decode = function() {};
   BitmapS.prototype._setDirty = function() {};
@@ -1586,6 +1587,8 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   bSmall._image = { tagName: 'IMG', width: 1000, height: 800, src: 'img/pictures/hero.png' };
   bSmall.decode();
   assert(bSmall._image && bSmall._image.tagName === 'IMG' && bSmall._image._pix, 'drawSmall must adopt lightweight _pix IMG');
+  assert.strictEqual(Boolean(((bSmall._image.src && bSmall._image.complete) || bSmall._image.getContext) && bSmall._image.width && bSmall._image.height), true,
+    'PIXI BaseTexture.loadSource condition must evaluate to true');
   assert.strictEqual(bSmall._image._pix.width, 500);
   assert.strictEqual(bSmall._image._pix.height, 400);
   assert.strictEqual(createdCanvases.length, 1, 'one temp canvas created for drawSmall');
