@@ -150,6 +150,7 @@
         if (url.indexOf("img/system/") === 0) return;
         const im = b._image;
         if (im) {
+            if (im._pix) b._pmzPixPurged = true;
             if (typeof im._releasePix === "function") im._releasePix();
             else if (im._pix) im._pix = null;
         }
@@ -172,12 +173,10 @@
             try {
                 const sm = window.SceneManager;
                 if (sm && sm._backgroundBitmap) live.add(sm._backgroundBitmap);
-                const root = sm && sm._scene;
-                if (!root) return live;
                 const visited = new Set();
                 const addBmp = b => { if (b && typeof b === "object") live.add(b); };
                 const walk = (node, depth) => {
-                    if (!node || typeof node !== "object" || depth > 12 || visited.has(node)) return;
+                    if (!node || typeof node !== "object" || depth > 24 || visited.has(node)) return;
                     visited.add(node);
                     addBmp(node.bitmap);
                     addBmp(node.defaultBitmap);
@@ -195,7 +194,13 @@
                         for (const ch of node.children) walk(ch, depth + 1);
                     }
                 };
-                walk(root, 0);
+                if (sm) {
+                    if (sm._scene) walk(sm._scene, 0);
+                    if (sm._nextScene) walk(sm._nextScene, 0);
+                    if (Array.isArray(sm._stack)) {
+                        for (const sc of sm._stack) if (sc) walk(sc, 0);
+                    }
+                }
             } catch (e) {}
             return live;
         };
@@ -456,6 +461,7 @@
                 const _origOnLoad = Bitmap.prototype._onLoad;
                 let truncBusy = false;
                 const wrappedOnLoad = function() {
+                    if (this._pmzPixPurged) this._pmzPixPurged = false;
                     const r = _origOnLoad.apply(this, arguments);
                     if (!truncBusy && (this.width | 0) > 0 && (this.height | 0) > 0 &&
                             window.ImageManager && ImageManager._imageCache &&
@@ -477,6 +483,7 @@
         const readDirectPix = (bmp, x, y) => {
             if (!bmp) return null;
             if (!bmp.__canvas && bmp._image && bmp._image._pix && bmp._image._pix.data) {
+                if (bmp._pmzPixPurged) bmp._pmzPixPurged = false;
                 const pix = bmp._image._pix;
                 const w = pix.width | 0, h = pix.height | 0;
                 if (w <= 0 || h <= 0) return { oob: true, r: 0, g: 0, b: 0, a: 0 };
@@ -499,6 +506,13 @@
                 }
             }
             if (!bmp.__canvas && (!bmp._image || !bmp._image._pix || (typeof bmp.isReady === "function" && !bmp.isReady()))) {
+                if (bmp._pmzPixPurged === true && (typeof bmp.isReady !== "function" || bmp.isReady())) {
+                    const lw = bmp.width | 0, lh = bmp.height | 0;
+                    const ix = Math.floor(x), iy = Math.floor(y);
+                    if (lw > 0 && lh > 0 && ix >= 0 && iy >= 0 && ix < lw && iy < lh) {
+                        return { oob: false, r: 0, g: 0, b: 0, a: 255 };
+                    }
+                }
                 return { oob: true, r: 0, g: 0, b: 0, a: 0 };
             }
             return null;

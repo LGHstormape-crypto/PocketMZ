@@ -2326,4 +2326,113 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert(managed26b.includes(btCanvas), 'Canvas texture must stay in _managedTextures');
 }
 
+// 27. mvCollectLiveBitmaps protects SceneManager._stack/_nextScene and _pmzPixPurged prevents alpha=0 deadlock
+{
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+
+  // 27a. Scene_Map pushed onto SceneManager._stack (with _scene = Scene_Menu) keeps Sprite_Picture bitmap & defaultBitmap
+  const destroyed27a = [];
+  const btStackedPic = {
+    id: 'bt-stacked-pic',
+    imageUrl: 'img/pictures/btn_stacked.png',
+    source: { tagName: 'IMG', complete: true, _src: 'img/pictures/btn_stacked.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+  };
+  const btStackedDef = {
+    id: 'bt-stacked-def',
+    imageUrl: 'img/pictures/btn_stacked_def.png',
+    source: { tagName: 'IMG', complete: true, _src: 'img/pictures/btn_stacked_def.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+  };
+  const bmpStackedPic = {
+    _url: 'img/pictures/btn_stacked.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: btStackedPic,
+    _image: btStackedPic.source,
+  };
+  const bmpStackedDef = {
+    _url: 'img/pictures/btn_stacked_def.png',
+    width: 1600,
+    height: 1000,
+    isReady: () => true,
+    isReserved: () => false,
+    __baseTexture: btStackedDef,
+    _image: btStackedDef.source,
+  };
+  const managed27a = [btStackedPic, btStackedDef];
+  const sb27a = {
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    ImageManager: {
+      _imageCache: {
+        _items: {
+          'img/pictures/btn_stacked.png:0': { bitmap: bmpStackedPic, touch: 1 },
+        },
+      },
+    },
+    SceneManager: {
+      _scene: { children: [] },
+      _stack: [{ children: [{ bitmap: bmpStackedPic, defaultBitmap: bmpStackedDef }] }],
+    },
+    Graphics: {
+      _renderer: {
+        textureManager: {
+          _managedTextures: managed27a,
+          destroyTexture: (bt) => destroyed27a.push(bt.id),
+        },
+      },
+    },
+    PIXI: { utils: { TextureCache: {}, BaseTextureCache: {} } },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb27a.window = sb27a;
+  vm.runInNewContext(gcSrc, sb27a);
+  const dropped27a = sb27a.ImageManager.gkdTrimCache(0);
+  assert.strictEqual(dropped27a, 0, 'stacked scene Sprite_Picture bitmap must not be evicted by gkdTrimCache');
+  assert.strictEqual(sb27a.ImageManager._pmzOrphanDrop, 0, 'stacked scene defaultBitmap must not be swept as orphan');
+  assert.deepStrictEqual(destroyed27a, [], 'stacked scene textures must not be destroyed');
+  assert(bmpStackedPic._image._pix !== null, 'stacked scene bitmap _pix must remain intact');
+  assert(bmpStackedDef._image._pix !== null, 'stacked scene defaultBitmap _pix must remain intact');
+
+  // 27b. Purged ready Bitmap returns alpha=255 inside bounds (0 outside), while unready Bitmap returns 0 without _createCanvas
+  let createCalls27b = 0;
+  class Bitmap27b {
+    constructor(ready, purged) {
+      this._url = 'img/pictures/btn.png';
+      this.width = 400;
+      this.height = 300;
+      this.__canvas = null;
+      this.__context = null;
+      this._image = { tagName: 'IMG', _pix: { data: new Uint8ClampedArray(16) } };
+      this._ready = ready;
+      this._pmzPixPurged = false;
+      if (purged) {
+        this._image._pix = null;
+        this._pmzPixPurged = true;
+      }
+    }
+    isReady() { return this._ready; }
+    _createCanvas() { createCalls27b++; this.__canvas = { width: 1, height: 1 }; }
+    getAlphaPixel() { this._createCanvas(); return 123; }
+  }
+  const sb27b = {
+    process: { env: { POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    Bitmap: Bitmap27b,
+    PIXI: {},
+    Utils: { RPGMAKER_NAME: 'MV' },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sb27b.window = sb27b;
+  vm.runInNewContext(gcSrc, sb27b);
+  const bPurged = new Bitmap27b(true, true);
+  assert.strictEqual(bPurged.getAlphaPixel(100, 150), 255, 'purged ready Bitmap must return 255 inside bounds');
+  assert.strictEqual(bPurged.getAlphaPixel(-1, 150), 0, 'purged ready Bitmap must return 0 outside bounds');
+  assert.strictEqual(bPurged.getAlphaPixel(400, 150), 0, 'purged ready Bitmap must return 0 at width boundary');
+  const bUnready = new Bitmap27b(false, false);
+  bUnready._image._pix = null;
+  assert.strictEqual(bUnready.getAlphaPixel(100, 150), 0, 'unready Bitmap must return 0');
+  assert.strictEqual(createCalls27b, 0, 'neither purged nor unready Bitmap may trigger _createCanvas');
+}
+
 console.log('test-bananaos-compat: ok');
