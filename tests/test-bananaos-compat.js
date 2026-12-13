@@ -1292,7 +1292,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
     $gameMap: { mapId: () => 1, tileset: () => ({ tilesetNames: ['TileA'] }), parallaxName: () => '', events: () => [] },
     $gamePlayer: { characterName: () => 'Actor1', followers: () => ({ _data: [] }) },
     $gameParty: { members: () => [] },
-    $gameScreen: { _pictures: [{ _name: 'active_cg' }] },
+    $gameScreen: { _pictures: [{ _name: 'active_cg', _opacity: 255 }] },
     ImageManager: {
       _imageCache: {
         _items: {
@@ -1650,6 +1650,128 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   const runPmzSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'run-pmzrun.sh'), 'utf8');
   assert(runPmzSrc.includes('${PAN_MESA_DEBUG:+PAN_MESA_DEBUG=$PAN_MESA_DEBUG}'), 'run-pmzrun.sh must forward PAN_MESA_DEBUG');
   assert(runPmzSrc.includes('"$RZ/beta/pmzrt"/*.js'), 'run-pmzrun.sh must bind-mount external beta/pmzrt/*.js including webgl.js');
+}
+
+// 21. PictureColorChange low-memory adapter (01-picture-color-change.js), _onLoad _truncateCache, and _pictures opacity filter
+{
+  const pccSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'fixes', '01-picture-color-change.js'), 'utf8');
+  const createdBitmaps = [];
+  const destroyedTex = [];
+  function BitmapP(w, h) {
+    this.width = w; this.height = h;
+    this.__canvas = { width: w, height: h };
+    this.__context = { drawImage: () => {} };
+    this.__baseTexture = { resolution: 1, realWidth: w, realHeight: h, width: w, height: h, destroy: () => {} };
+    createdBitmaps.push(this);
+  }
+  BitmapP.prototype.addLoadListener = function(fn) { fn(); };
+  BitmapP.prototype.blt = function() {};
+  BitmapP.prototype.setTint = function() {};
+  BitmapP.prototype.rotateHue = function() {};
+  function Sprite_PictureP() { this.tint = 0xFFFFFF; this.visible = true; }
+  Sprite_PictureP.prototype.loadBitmap = function() { this.bitmap = this._nextBmp; };
+  const Game_PictureP = { prototype: { rotateHue: () => {} } };
+  const sbPcc = {
+    window: null,
+    hasPlugin: (n) => n === 'PictureColorChange',
+    Utils: { RPGMAKER_NAME: 'MV' },
+    Graphics: { _renderer: { resolution: 0.64, textureManager: { destroyTexture: (bt) => destroyedTex.push(bt) } } },
+    Bitmap: BitmapP,
+    Sprite_Picture: Sprite_PictureP,
+    Game_Picture: Game_PictureP,
+  };
+  sbPcc.window = sbPcc;
+  vm.runInNewContext(pccSrc, sbPcc);
+
+  const sp = new Sprite_PictureP();
+  const srcBmp = {
+    width: 1600, height: 1000, _pmzScale: 0.64, _image: { tagName: 'IMG' },
+    addLoadListener: (fn) => fn(),
+  };
+  let curPic = { name: () => 'cg1', hue: 0, tint: 0x808080 };
+  sp.picture = () => curPic;
+  sp._nextBmp = srcBmp;
+  sp.updateBitmap();
+  assert.strictEqual(createdBitmaps.length, 0, 'tint-only PictureColorChange must reuse defaultBitmap with Sprite.tint (0 cloned Bitmaps)');
+  assert.strictEqual(sp.bitmap, srcBmp);
+  assert.strictEqual(sp.tint, 0x808080);
+
+  // Now trigger hue !== 0 -> clones at 1024x640, not 1600x1000
+  curPic = { name: () => 'cg1', hue: 90, tint: 0xFFFFFF };
+  sp.updateBitmap();
+  assert.strictEqual(createdBitmaps.length, 1, 'hue!=0 must clone once');
+  const clone1 = createdBitmaps[0];
+  assert.strictEqual(clone1._pmzW, 1600);
+  assert.strictEqual(clone1._pmzH, 1000);
+  assert.strictEqual(clone1.__canvas.width, 1024, 'clone canvas must be downscaled to 1024x640');
+  assert.strictEqual(clone1.__canvas.height, 640);
+
+  // Clear picture -> old clone canvas immediately zeroed & texture destroyed
+  curPic = null;
+  sp.updateBitmap();
+  assert.strictEqual(sp.tint, 0xFFFFFF, 'clearing picture must reset Sprite.tint');
+  assert.strictEqual(clone1.__canvas, null, 'old clone __canvas must be released immediately');
+  assert.strictEqual(destroyedTex.length, 1, 'old clone baseTexture must be destroyed');
+
+  // 21b. _onLoad triggers _truncateCache() when concurrent bitmaps finish decoding
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  function ImageCacheT() { this._items = {}; }
+  ImageCacheT.limit = 30 * 1000 * 1000;
+  let truncCalls = 0;
+  ImageCacheT.prototype._truncateCache = function() {
+    truncCalls++;
+    let tot = 0;
+    const keys = Object.keys(this._items);
+    for (const k of keys) tot += (this._items[k].bitmap.width | 0) * (this._items[k].bitmap.height | 0);
+    for (const k of keys) {
+      if (tot <= ImageCacheT.limit) break;
+      tot -= (this._items[k].bitmap.width | 0) * (this._items[k].bitmap.height | 0);
+      delete this._items[k];
+    }
+  };
+  function BitmapT() { this.width = 0; this.height = 0; }
+  BitmapT.prototype._onLoad = function() { this.width = 2000; this.height = 3000; };
+  const icInst = new ImageCacheT();
+  const b1 = new BitmapT(), b2 = new BitmapT();
+  icInst._items['a'] = { bitmap: b1, touch: 1 };
+  icInst._items['b'] = { bitmap: b2, touch: 2 };
+  const sbTrunc = {
+    window: null,
+    process: { env: { PMZ_DUAL_SCREEN: '1', POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+    require: (m) => m === 'fs' ? { existsSync: () => false, readFileSync: () => 'SwapTotal: 0 kB\n' } : {},
+    ImageCache: ImageCacheT,
+    ImageManager: { _imageCache: icInst },
+    Bitmap: BitmapT,
+    Graphics: { width: 1600, height: 1000 },
+    PIXI: { BaseTexture: function() {}, settings: {} },
+    Utils: { RPGMAKER_NAME: 'MV' },
+    $gameScreen: {
+      _pictures: [
+        { name: () => 'vis_pic', opacity: () => 255, _duration: 0, _targetOpacity: 0 },
+        { name: () => 'fade_pic', opacity: () => 0, _duration: 10, _targetOpacity: 200 },
+        { name: () => 'hist_pic', opacity: () => 0, _duration: 0, _targetOpacity: 0 },
+      ],
+    },
+    console: { log: () => {}, warn: () => {} },
+  };
+  sbTrunc.window = sbTrunc;
+  vm.runInNewContext(gcSrc, sbTrunc);
+  b1._onLoad();
+  b2._onLoad();
+  assert(truncCalls >= 2, '_onLoad must trigger ImageCache._truncateCache()');
+  assert.strictEqual(Object.keys(icInst._items).length, 1, '2x 12MPx images must be truncated to <=10MPx cap');
+
+  // 21c. $gameScreen._pictures: visible & fading-in protected, invisible historical evicted
+  icInst._items = {
+    'img/pictures/vis_pic.png:0': { bitmap: { width: 2000, height: 2000, _loadingState: 'loaded', isReady: () => true }, touch: 1 },
+    'img/pictures/fade_pic.png:0': { bitmap: { width: 2000, height: 2000, _loadingState: 'loaded', isReady: () => true }, touch: 2 },
+    'img/pictures/hist_pic.png:0': { bitmap: { width: 2000, height: 2000, _loadingState: 'loaded', isReady: () => true }, touch: 3 },
+  };
+  const droppedP = sbTrunc.ImageManager.gkdTrimCache(1000);
+  assert.strictEqual(droppedP, 1, 'invisible historical picture must be evicted');
+  assert.ok(icInst._items['img/pictures/vis_pic.png:0'], 'visible picture must be preserved');
+  assert.ok(icInst._items['img/pictures/fade_pic.png:0'], 'fading-in picture must be preserved');
+  assert.ok(!icInst._items['img/pictures/hist_pic.png:0'], 'invisible historical picture must be evicted');
 }
 
 console.log('test-bananaos-compat: ok');

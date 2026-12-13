@@ -213,6 +213,10 @@
                 if (window.$gameScreen && Array.isArray($gameScreen._pictures)) {
                     for (const p of $gameScreen._pictures) {
                         if (!p) continue;
+                        const op = typeof p.opacity === "function" ? p.opacity() : (p._opacity | 0);
+                        const dur = p._duration | 0;
+                        const tgt = p._targetOpacity | 0;
+                        if (!(op > 0 || (dur > 0 && tgt > 0))) continue;
                         const name = typeof p.name === "function" ? p.name() : p._name;
                         if (name) addPic(name);
                     }
@@ -354,6 +358,22 @@
                 };
                 wrappedPmSetup._pmzCapped = true;
                 PluginManager.setup = wrappedPmSetup;
+            }
+            if (window.Bitmap && Bitmap.prototype && typeof Bitmap.prototype._onLoad === "function" && !Bitmap.prototype._onLoad._pmzTruncOnLoad) {
+                const _origOnLoad = Bitmap.prototype._onLoad;
+                let truncBusy = false;
+                const wrappedOnLoad = function() {
+                    const r = _origOnLoad.apply(this, arguments);
+                    if (!truncBusy && (this.width | 0) > 0 && (this.height | 0) > 0 &&
+                            window.ImageManager && ImageManager._imageCache &&
+                            typeof ImageManager._imageCache._truncateCache === "function") {
+                        truncBusy = true;
+                        try { ImageManager._imageCache._truncateCache(); } catch (e) {} finally { truncBusy = false; }
+                    }
+                    return r;
+                };
+                wrappedOnLoad._pmzTruncOnLoad = true;
+                Bitmap.prototype._onLoad = wrappedOnLoad;
             }
         }
     }
