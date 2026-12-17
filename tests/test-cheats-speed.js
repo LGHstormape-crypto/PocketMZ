@@ -965,6 +965,174 @@ function testShowCheatsAndDsLiveSplit() {
     }
 }
 
+function testViewportLayoutZeroClipping() {
+    const ctx = createSandbox({ isMZ: false, isDS: true, preSettings: { showCheats: true, dsLiveSplit: true } });
+    try {
+        const { sandbox, listeners } = ctx;
+        const { PMZ_MENU, $dataItems, $dataSystem, $gameParty } = sandbox;
+        // Ensure >= 10 items, variables, switches so paged lists render full PAGE_SIZE=7 data rows + 2 header rows = 9 rows
+        for (let i = 2; i <= 10; i++) {
+            if (!$dataItems[i]) $dataItems[i] = { id: i, name: 'TestItem' + i, iconIndex: 0 };
+            if (!$dataSystem.variables[i]) $dataSystem.variables[i] = 'Var' + i;
+            if (!$dataSystem.switches[i]) $dataSystem.switches[i] = 'Sw' + i;
+        }
+
+        const doc = sandbox.document;
+        const origCreate = doc.createElement;
+        doc.createElement = tag => {
+            if (tag === 'canvas') {
+                const drawnTexts = [];
+                const cctx = {
+                    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
+                    globalAlpha: 1, shadowColor: '', shadowBlur: 0,
+                    save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, closePath() {},
+                    moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arc() {}, fill() {}, stroke() {},
+                    clearRect() {}, fillRect() {}, strokeRect() {},
+                    measureText: t => ({ width: String(t || '').length * 8 }),
+                    fillText(t) { drawnTexts.push(String(t)); },
+                    _drawnTexts: drawnTexts,
+                };
+                return { width: 640, height: 480, getContext: () => cctx, _ctx: cctx };
+            }
+            return origCreate(tag);
+        };
+
+        const overlayMod = require(path.join(REPO, 'beta', 'overlay.js'));
+        const ov = overlayMod.create({ doc, W: 640, H: 480 });
+
+        const sendKey = k => {
+            for (const fn of (listeners.keydown || [])) {
+                fn({ key: k, type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} });
+            }
+        };
+
+        const dsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '45-dualscreen.js'), 'utf8');
+        const fnExtract = name => {
+            const re = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`);
+            const m = re.exec(dsSrc);
+            assert.ok(m, 'missing function ' + name + ' in 45-dualscreen.js');
+            return m[0];
+        };
+        const dsCards = [];
+        const dsSandbox = {
+            DUAL_W: 1024, DUAL_PANEL_H: 768, DUAL_TOUCH_DEADZONE_PX: 12,
+            doc, window: sandbox,
+            isMenuOpen: () => PMZ_MENU.state().open,
+            nowMs: () => 2000,
+            fireKey: (t, code) => {
+                if (t !== 'keydown') return;
+                const map = { 13: 'Enter', 27: 'Escape', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' };
+                if (map[code]) sendKey(map[code]);
+            },
+            dualState: {
+                active: true, mode: 'D1', menuWasOpen: true, menuRows: [], menuScroll: 0,
+                dirty: false, forceFrames: 0,
+                ctx: {
+                    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
+                    clearRect() {},
+                    fillRect(x, y, w, h) {
+                        if (x === 24 && w === 1024 - 48 && h === 52) dsCards.push({ x, y, w, h });
+                    },
+                    strokeRect() {},
+                    fillText() {},
+                },
+            },
+            dualSetMode() {},
+        };
+        vm.createContext(dsSandbox);
+        vm.runInContext(
+            [
+                fnExtract('dualReadDomText'),
+                fnExtract('dualParseMenuDom'),
+                fnExtract('dualGetMenuLayout'),
+                fnExtract('dualMenuTapKey'),
+                fnExtract('dualHandleMenuTouch'),
+                fnExtract('dualRedrawCanvas'),
+            ].join('\n'),
+            dsSandbox
+        );
+
+        const verifyBothViewports = (label, expectedRows) => {
+            // A. DS Bottom Screen (1024x768, dsLiveSplit=true)
+            const parsed = dsSandbox.dualParseMenuDom();
+            assert.strictEqual(parsed.rows.length, expectedRows, `${label}: expected ${expectedRows} rows`);
+            const lay = dsSandbox.dualGetMenuLayout(parsed);
+            assert.ok(lay.maxVis >= expectedRows, `${label}: DS maxVis (${lay.maxVis}) must fit all ${expectedRows} rows`);
+            dsCards.length = 0;
+            dsSandbox.dualState.menuScroll = 0;
+            dsSandbox.dualRedrawCanvas();
+            assert.strictEqual(dsCards.length, expectedRows, `${label}: DS must draw all ${expectedRows} cards without clipping`);
+            for (const c of dsCards) {
+                assert.ok(c.y >= lay.listY0 && c.y + c.h <= lay.listBottom && c.y + lay.rowH <= lay.barY,
+                    `${label}: DS card (${c.y}..${c.y + c.h}) must stay above listBottom=${lay.listBottom} & barY=${lay.barY}`);
+            }
+
+            // B. Single-screen 640x480 (beta/overlay.js)
+            const ovRes = ov.update();
+            assert.strictEqual(ovRes, 'draw', `${label}: overlay must draw`);
+            const rowHits = ov.hitTargets.filter(h => h.el && String(h.el.className || '').includes('row'));
+            assert.strictEqual(rowHits.length, expectedRows, `${label}: 640x480 overlay must expose all ${expectedRows} clickable rows`);
+            for (const h of rowHits) {
+                assert.ok(h.y + h.h <= 460.8, `${label}: 640x480 row hit (${h.y}+${h.h}) must not clip past 460.8`);
+            }
+        };
+
+        // 1. Open cheats Tab 0 (10 rows) in DS live-split mode
+        PMZ_MENU.show();
+        const mainParsed = dsSandbox.dualParseMenuDom();
+        const mainLay = dsSandbox.dualGetMenuLayout(mainParsed);
+        assert.strictEqual(mainLay.maxVis, 9, 'main menu with notes must have maxVis=9');
+        sendKey('ArrowDown'); // 辅助 / 金手指
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().liveSplitActive, true);
+        assert.strictEqual(PMZ_MENU.state().page, 'cheats');
+        verifyBothViewports('cheats Tab 0', 10);
+
+        // Touch the 10th row (index 9: items10) on DS bottom screen & verify hit executes
+        const layTab0 = dsSandbox.dualGetMenuLayout(dsSandbox.dualParseMenuDom());
+        const lastRowCy = layTab0.listY0 + 9 * layTab0.rowH + 26;
+        assert.ok(lastRowCy < layTab0.listBottom);
+        const beforePotion = $gameParty.numItems($dataItems[1]);
+        dsSandbox.dualHandleMenuTouch({ type: 'touchstart', x: 200, y: lastRowCy });
+        dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: 200, y: lastRowCy });
+        assert.strictEqual($gameParty.numItems($dataItems[1]), beforePotion + 10, 'tapping 10th row on DS bottom must trigger items10');
+
+        // 2. Variable editor (vars: 2 header + 7 data = 9 rows)
+        PMZ_MENU.show();
+        sendKey('ArrowDown'); sendKey('Enter'); // cheats
+        sendKey('ArrowDown'); sendKey('ArrowDown'); sendKey('Enter'); // varEdit (2)
+        assert.strictEqual(PMZ_MENU.state().page, 'vars');
+        verifyBothViewports('vars page', 9);
+        sendKey('Escape');
+
+        // 3. Switch editor (switches: 2 header + 7 data = 9 rows)
+        sendKey('ArrowDown'); sendKey('Enter'); // swEdit (3)
+        assert.strictEqual(PMZ_MENU.state().page, 'switches');
+        verifyBothViewports('switches page', 9);
+        sendKey('Escape');
+
+        // 4. Item editor (items: 2 header + 7 data = 9 rows) & tap 9th row (index 8)
+        sendKey('ArrowDown'); sendKey('Enter'); // itemEdit (4)
+        assert.strictEqual(PMZ_MENU.state().page, 'items');
+        verifyBothViewports('items page', 9);
+        const layItems = dsSandbox.dualGetMenuLayout(dsSandbox.dualParseMenuDom());
+        const item9Cy = layItems.listY0 + 8 * layItems.rowH + 26;
+        dsSandbox.dualHandleMenuTouch({ type: 'touchstart', x: 200, y: item9Cy });
+        dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: 200, y: item9Cy });
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad', 'tapping 9th row (7th data item) must open numpad');
+        PMZ_MENU.numpad.press('cancel');
+        sendKey('Escape');
+
+        // 5. Actor params editor (actorParams: 9 rows)
+        sendKey('ArrowDown'); sendKey('Enter'); // actorEdit (5) -> actors
+        sendKey('Enter'); // Hero -> actorParams
+        assert.strictEqual(PMZ_MENU.state().page, 'actorParams');
+        verifyBothViewports('actorParams page', 9);
+    } finally {
+        ctx.cleanup();
+    }
+}
+
 (async function main() {
     testBattleExploreAndItems(false);
     testBattleExploreAndItems(true);
@@ -978,5 +1146,6 @@ function testShowCheatsAndDsLiveSplit() {
     testOverlayAndDualscreenNumpad();
     testPhase2EditorsAndDualQuickBar();
     testShowCheatsAndDsLiveSplit();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors, showCheats & DS live split)');
+    testViewportLayoutZeroClipping();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors, showCheats, DS live split & viewport layout)');
 })();

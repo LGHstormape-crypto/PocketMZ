@@ -861,6 +861,16 @@ function dualMenuTapKey(code) {
   fireKey('keyup', code);
 }
 
+function dualGetMenuLayout(parsed) {
+  const listY0 = 68;
+  const barY = DUAL_PANEL_H - 76;
+  const hasNotes = !!(parsed && parsed.notes && parsed.notes.length > 0);
+  const listBottom = hasNotes ? (barY - 30) : (barY - 8);
+  const rowH = 60;
+  const maxVis = Math.max(1, Math.floor((listBottom - listY0) / rowH));
+  return { listY0, barY, listBottom, rowH, maxVis };
+}
+
 function dualHandleMenuTouch(e) {
   const tx = Number(e.x) || 0, ty = Number(e.y) || 0;
   const now = nowMs();
@@ -882,9 +892,11 @@ function dualHandleMenuTouch(e) {
     const dy = ty - dualState.menuDragLastY;
     dualState.menuDragMoved += Math.abs(dy);
     dualState.menuDragLastY = ty;
-    const maxScr = Math.max(0, dualState.menuRows.length - 8);
-    if (ty >= 72 && ty < DUAL_PANEL_H - 76 && maxScr > 0) {
-      dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll - dy / 70));
+    const parsed = dualParseMenuDom();
+    const lay = dualGetMenuLayout(parsed);
+    const maxScr = Math.max(0, dualState.menuRows.length - lay.maxVis);
+    if (ty >= lay.listY0 && ty < lay.barY && maxScr > 0) {
+      dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll - dy / lay.rowH));
       dualState.dirty = true;
     }
     return;
@@ -941,12 +953,13 @@ function dualHandleMenuTouch(e) {
       }
       return;
     }
-    const listY0 = 72;
-    const rowH = 70;
-    if (hitY >= listY0 && hitY < barY) {
+    const lay = dualGetMenuLayout(parsed);
+    const listY0 = lay.listY0;
+    const rowH = lay.rowH;
+    if (hitY >= listY0 && hitY < lay.listBottom) {
       const first = Math.floor(dualState.menuScroll);
       const hitIdx = first + Math.floor((hitY - listY0) / rowH);
-      if (hitIdx >= 0 && hitIdx < parsed.rows.length) {
+      if (hitIdx >= 0 && hitIdx < parsed.rows.length && (hitIdx - first) < lay.maxVis) {
         if (parsed.liveSplit && parsed.liveFocus === 'game') {
           const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
           if (m && typeof m.touchRowInGameFocus === 'function') {
@@ -1210,16 +1223,17 @@ function dualNeedsDraw() {
   if (!dualState.active) return false;
   if (dualState.pendingMode || dualState.captureTopPending || dualState.captureBotPending) return true;
   const menuNow = (typeof isMenuOpen === 'function') && isMenuOpen();
-  if (menuNow) {
+    if (menuNow) {
     if (dualState.mode === 'C') { dualSetMode('A'); return true; }
     const parsed = dualParseMenuDom();
+    const lay = dualGetMenuLayout(parsed);
     if (!dualState.menuWasOpen || parsed.sig !== dualState.menuSig) {
       dualState.menuWasOpen = true;
       dualState.menuSig = parsed.sig;
       dualState.menuRows = parsed.rows;
       if (parsed.selIdx >= 0) {
         if (parsed.selIdx < Math.floor(dualState.menuScroll)) dualState.menuScroll = parsed.selIdx;
-        else if (parsed.selIdx >= Math.floor(dualState.menuScroll) + 8) dualState.menuScroll = parsed.selIdx - 7;
+        else if (parsed.selIdx >= Math.floor(dualState.menuScroll) + lay.maxVis) dualState.menuScroll = parsed.selIdx - (lay.maxVis - 1);
       }
       dualState.dirty = true;
       dualState.forceFrames = 3;
@@ -1431,8 +1445,8 @@ function dualRedrawCanvas() {
       }
       ctx.textAlign = 'left';
     } else {
-      const listY0 = 72, rowH = 70;
-      const maxVis = 8;
+      const lay = dualGetMenuLayout(parsed);
+      const listY0 = lay.listY0, rowH = lay.rowH, maxVis = lay.maxVis;
       const maxScr = Math.max(0, parsed.rows.length - maxVis);
       dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll));
       const first = Math.floor(dualState.menuScroll);
@@ -1441,24 +1455,39 @@ function dualRedrawCanvas() {
         const r = parsed.rows[idx];
         const ry = listY0 + vi * rowH;
         ctx.fillStyle = r.sel ? '#f2bd38' : '#1f2531';
-        ctx.fillRect(20, ry + 4, W - 40, rowH - 8);
+        ctx.fillRect(20, ry + 4, W - 44, rowH - 8);
         if (!r.sel) {
           ctx.strokeStyle = '#343e50';
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(20, ry + 4, W - 40, rowH - 8);
+          ctx.strokeRect(20, ry + 4, W - 44, rowH - 8);
         }
         ctx.fillStyle = r.sel ? '#121418' : (r.dim ? '#6c778b' : '#e8eef7');
-        ctx.font = 'bold 22px sans-serif';
-        ctx.fillText(r.lab, 42, ry + 43);
+        ctx.font = 'bold 21px sans-serif';
+        ctx.fillText(r.lab, 42, ry + Math.round(rowH * 0.62));
         if (r.val) {
           ctx.fillStyle = r.sel ? '#1e2430' : '#283142';
-          ctx.fillRect(W - 300, ry + 12, 260, 46);
+          ctx.fillRect(W - 304, ry + 8, 260, rowH - 16);
           ctx.fillStyle = r.sel ? '#f2bd38' : '#e8eef7';
-          ctx.font = 'bold 20px sans-serif';
+          ctx.font = 'bold 19px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('<  ' + r.val + '  >', W - 170, ry + 42);
+          ctx.fillText('<  ' + r.val + '  >', W - 174, ry + Math.round(rowH * 0.62));
           ctx.textAlign = 'left';
         }
+      }
+      if (parsed.rows.length > maxVis) {
+        const trackX = W - 14, trackY = listY0 + 4, trackH = maxVis * rowH - 8;
+        ctx.fillStyle = '#252b38';
+        ctx.fillRect(trackX, trackY, 6, trackH);
+        const thumbH = Math.max(24, Math.round(trackH * maxVis / parsed.rows.length));
+        const thumbY = trackY + Math.round((trackH - thumbH) * (maxScr > 0 ? first / maxScr : 0));
+        ctx.fillStyle = '#5c9eff';
+        ctx.fillRect(trackX, thumbY, 6, thumbH);
+        ctx.fillStyle = '#9aa8bf';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'right';
+        if (first > 0) ctx.fillText('▲', W - 20, listY0 + 14);
+        if (first + maxVis < parsed.rows.length) ctx.fillText('▼', W - 20, listY0 + maxVis * rowH - 4);
+        ctx.textAlign = 'left';
       }
     }
 

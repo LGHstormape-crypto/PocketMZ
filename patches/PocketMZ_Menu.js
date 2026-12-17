@@ -1019,7 +1019,7 @@
     let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
     let r1Held = false, numStr = "", numCur = 0, numCfg = null;
     let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0;
-    const PAGE_SIZE = 8;
+    const PAGE_SIZE = 7;
     const COMMON_VAR_RE = /金|円|所持|マネー|money|gold|coin|point|pt|好感|親愛|信頼|愛|体力|スタミナ|hp|mp|lv|exp|経験/i;
     const NUM_KEYS = () => [
         { k: "1", t: "1" }, { k: "2", t: "2" }, { k: "3", t: "3" }, { k: "4", t: "4" }, { k: "5", t: "5" }, { k: "x10k", t: L.num10k, act: true },
@@ -1110,11 +1110,8 @@
             { k: "actorEdit", label: L.actorEdit, act: true },
             { k: "gold10k", label: L.gold10k, act: true },
             { k: "gold100k", label: L.gold100k, act: true },
-            { k: "goldMax", label: L.goldMax, act: true },
             { k: "lv1", label: L.lv1, act: true },
-            { k: "lv5", label: L.lv5, act: true },
             { k: "items10", label: L.items10, act: true },
-            { k: "equips1", label: L.equips1, act: true },
         ];
         if (cheatTab === 1) return [
             head,

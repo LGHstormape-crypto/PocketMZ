@@ -263,8 +263,25 @@ function create(opts) {
       let selY = 0, acc = 0; for (const s of it.sub) { if (s.sel) selY = acc; acc += s.h; }
       let scroll = 0; if (it.h > viewH) { const rowH = (it.sub[0] && it.sub[0].h) || 20; scroll = Math.max(0, Math.min(it.h - viewH, selY + rowH - viewH)); }
       ctx.save(); ctx.beginPath(); ctx.rect(x0, y, w0, viewH); ctx.clip();
-      let yy = y - scroll; for (const s of it.sub) { if (yy + s.h > y && yy < y + viewH) drawItem(s, yy); yy += s.h; }
-      ctx.restore(); y += viewH;
+      let yy = y - scroll;
+      for (const s of it.sub) {
+        if (yy + s.h > y && yy < y + viewH) {
+          const origHitsLen = hits ? hits.length : 0;
+          drawItem(s, yy);
+          if (hits && hits.length > origHitsLen && (yy < y || yy + s.h > y + viewH)) hits.length = origHitsLen;
+        }
+        yy += s.h;
+      }
+      ctx.restore();
+      if (it.h > viewH) {
+        const sbX = x0 + w0 - 4, thumbH = Math.max(16, Math.round(viewH * viewH / it.h));
+        const thumbY = y + Math.round((viewH - thumbH) * (scroll / Math.max(1, it.h - viewH)));
+        ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(sbX, y, 3, viewH);
+        ctx.fillStyle = '#4f8cff'; ctx.fillRect(sbX, thumbY, 3, thumbH);
+        if (scroll > 0) str('▲', sbX - 4, y + 8, 10, '#9aa3b5', 'right');
+        if (scroll + viewH < it.h) str('▼', sbX - 4, y + viewH - 8, 10, '#9aa3b5', 'right');
+      }
+      y += viewH;
     }
     ctx.restore();
   }
