@@ -125,12 +125,14 @@ PY
 EOF
 )"
 
-if [ "$LOCAL_MANIFEST" != "$REMOTE_MANIFEST" ]; then
+LOCAL_SORTED="$(printf '%s\n' "$LOCAL_MANIFEST" | tr -d '\r' | sed '/^$/d' | sort)"
+REMOTE_SORTED="$(printf '%s\n' "$REMOTE_MANIFEST" | tr -d '\r' | sed '/^$/d' | sort)"
+if [ "$LOCAL_SORTED" != "$REMOTE_SORTED" ]; then
   echo "ERROR: MD5 mismatch between local and BananaOS!" >&2
-  diff -u <(printf '%s' "$LOCAL_MANIFEST" | sort) <(printf '%s' "$REMOTE_MANIFEST" | sort) || true
+  diff -u <(printf '%s\n' "$LOCAL_SORTED") <(printf '%s\n' "$REMOTE_SORTED") || true
   exit 1
 fi
-echo "[sync-bananaos] MD5 100% matched."
+echo "[sync-bananaos] MD5 100% matched ($(printf '%s\n' "$LOCAL_SORTED" | wc -l) files)."
 
 echo "[sync-bananaos] Running chroot node --check & pmzrt.node load test..."
 rsh <<EOF
@@ -143,8 +145,8 @@ cp "$REMOTE_DATA/patches/PocketMZ_"*.js /tmp/pmz_sync_chk/
 cp "$REMOTE_DATA/beta/pmzrt/pmzrt.node" /tmp/pmz_sync_chk/pmzrt/pmzrt.node
 mount --bind /tmp/pmz_sync_chk "\$RT/mnt"
 chroot "\$RT" /usr/bin/node --check /mnt/pmzrun.js
-for f in /mnt/PocketMZ_*.js; do
-  chroot "\$RT" /usr/bin/node --check "\$f"
+for f in /tmp/pmz_sync_chk/PocketMZ_*.js; do
+  chroot "\$RT" /usr/bin/node --check "/mnt/\$(basename "\$f")"
 done
 chroot "\$RT" /usr/bin/node -e "const p=require('/mnt/pmzrt/pmzrt.node'); if (typeof p.mallocTrim!=='function'||typeof p.rgbaDownsample!=='function') process.exit(1); console.log('CHROOT_VERIFY_OK', typeof p.mallocTrim, typeof p.rgbaDownsample);"
 EOF
