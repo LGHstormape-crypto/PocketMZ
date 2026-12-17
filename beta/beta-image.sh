@@ -218,6 +218,14 @@ unshare -m sh -c "
     chroot $W/mnt /bin/sh -c 'test -x /usr/bin/node && test -f /opt/beta/pmzrt/pmzrt.node && test -f /usr/share/X11/xkb/rules/evdev' || exit 1
     chroot $W/mnt /bin/sh -c 'for _w in /usr/lib/aarch64-linux-gnu/libpthread.so.0 /usr/lib/aarch64-linux-gnu/libdl.so.2 /usr/lib/aarch64-linux-gnu/librt.so.1 /usr/lib/aarch64-linux-gnu/libudev.so.1 /usr/share/alsa; do [ -e \$_w ] || { echo GATE_FAILED_MISSING_\$_w >&2; exit 1; }; done' || exit 1
   fi &&
+  if command -v readelf >/dev/null 2>&1; then
+    for _lib in \$(readelf -d $ST/opt/beta/pmzrt/pmzrt.node | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+      case \$_lib in
+        libGL*.so*|libEGL*.so*|libGLES*.so*|libgbm*.so*|libdrm*.so*|libmali*.so*|libc.so.6|libm.so.6|libpthread.so.0|libdl.so.2|librt.so.1|libstdc++.so.6|libgcc_s.so.1|ld-linux-aarch64.so.1) continue ;;
+      esac
+      find $W/mnt/lib $W/mnt/usr/lib $W/mnt/opt/beta/ffmpeg/lib -name \$_lib 2>/dev/null | grep -q . || { echo GATE_FAILED_MISSING_NEEDED_\$_lib >&2; exit 1; }
+    done
+  fi &&
   if { chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/bin/node;
        chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /opt/beta/pmzrt/pmzrt.node;
        [ '$STANDALONE' != 1 ] || chroot $W/mnt /lib/ld-linux-aarch64.so.1 --list /usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0; } | grep -i 'not found'; then echo 'MISSING LIBS'; exit 1; fi &&

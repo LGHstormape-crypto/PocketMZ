@@ -352,7 +352,7 @@ function testLogicSpeedMZ() {
     const ctx = createSandbox({ isMZ: true });
     try {
         const { sandbox } = ctx;
-        const { PMZ_CHEATS, PMZ_MENU, SceneManager } = sandbox;
+        const { PMZ_CHEATS, PMZ_MENU, SceneManager, Scene_Map } = sandbox;
 
         PMZ_CHEATS.setSpeed(4);
         assert.strictEqual(SceneManager.determineRepeatNumber(), 4, 'MZ 4x speed should return 4 repeat steps');
@@ -361,8 +361,31 @@ function testLogicSpeedMZ() {
         assert.strictEqual(SceneManager.determineRepeatNumber(), 0, 'MZ speed must pause while menu is open');
         PMZ_MENU.hide();
 
+        // Boot/transition frame with _scene === null must pass through base repeat (>= 1) so changeScene() runs!
         SceneManager._scene = null;
-        assert.strictEqual(SceneManager.determineRepeatNumber(), 0, 'MZ speed must return 0 when _scene is null');
+        assert.strictEqual(SceneManager.determineRepeatNumber(), 1, 'MZ must pass through base repeat when _scene is null (1x/4x)');
+        PMZ_CHEATS.setSpeed(1);
+        assert.strictEqual(SceneManager.determineRepeatNumber(), 1, 'MZ must pass through base repeat when _scene is null (1x)');
+
+        // Simulate real MZ updateMain loop: determineRepeatNumber -> changeScene -> updateScene
+        let booted = false;
+        let nextScene = function Scene_Boot() { booted = true; };
+        const updateMain = () => {
+            const n = SceneManager.determineRepeatNumber();
+            for (let i = 0; i < n; i++) {
+                if (nextScene) {
+                    SceneManager._scene = new nextScene();
+                    nextScene = null;
+                }
+                SceneManager.updateScene();
+            }
+        };
+        PMZ_CHEATS.setSpeed(4);
+        updateMain();
+        assert.strictEqual(booted, true, 'MZ updateMain must instantiate Scene_Boot even at 4x');
+        assert.ok(SceneManager._scene, 'MZ _scene must be non-null after first updateMain');
+        SceneManager._scene = new Scene_Map();
+        assert.strictEqual(SceneManager.determineRepeatNumber(), 4);
     } finally {
         ctx.cleanup();
     }

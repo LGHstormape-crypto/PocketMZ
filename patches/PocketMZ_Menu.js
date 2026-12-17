@@ -325,7 +325,8 @@
             const _repeat = SceneManager.determineRepeatNumber;
             SceneManager.determineRepeatNumber = function() {
                 const n = _repeat.apply(this, arguments);
-                if (open || paused || !this._scene) return 0;
+                if (open || paused) return 0;
+                if (!this._scene) return n;
                 if (slow && (slowTick ^= 1)) return 0;
                 const m = ff ? FF_SPEED : speed;
                 return m > 1 && n > 0 ? n * m : n;
