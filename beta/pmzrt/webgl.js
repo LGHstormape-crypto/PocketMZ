@@ -168,6 +168,7 @@ class WebGLRenderingContext {
   constructor(canvas, attrs, opts) {
     this.canvas = canvas;
     this._pmz = opts.pmz; this._dw = opts.drawableWidth; this._dh = opts.drawableHeight; this._es3 = !!opts.es3;
+    this._maxTexSize = (opts.maxTexSize | 0) > 0 ? (opts.maxTexSize | 0) : 0;
     this._displayMode = normalizeDisplayMode(opts.displayMode);
     this._panelRegion = opts.panelRegion || null;
     this._getLogicSize = typeof opts.getLogicSize === 'function' ? opts.getLogicSize : null;
@@ -669,6 +670,33 @@ class WebGLRenderingContext {
     }
     if (tex2d && level === 0) { tex2d._cvMeta = null; tex2d._isBgra = false; }
     if (!px.data) { p.texImage2D(target, level, ifmt, px.width, px.height, 0, a, b, null, false, false); return; }
+    if (!this._maxTexSize && typeof p.getIntegerv === 'function') {
+      const mt = p.getIntegerv(GL.MAX_TEXTURE_SIZE, 1);
+      this._maxTexSize = (mt && mt[0] >= 64) ? (mt[0] | 0) : 2048;
+    }
+    const maxTex = this._maxTexSize || 2048;
+    if (px.width > maxTex || px.height > maxTex) {
+      const s = maxTex / Math.max(px.width, px.height);
+      const dw = Math.max(1, Math.min(maxTex, Math.floor(px.width * s)));
+      const dh = Math.max(1, Math.min(maxTex, Math.floor(px.height * s)));
+      let scaled = null;
+      if (typeof p.rgbaDownsample === 'function') {
+        scaled = p.rgbaDownsample(px.data, px.width, px.height, dw, dh);
+      } else {
+        scaled = new Uint8Array(dw * dh * 4);
+        const src = px.data;
+        for (let y = 0; y < dh; y++) {
+          const sy = Math.min(px.height - 1, Math.floor((y * px.height) / dh));
+          for (let x = 0; x < dw; x++) {
+            const sx = Math.min(px.width - 1, Math.floor((x * px.width) / dw));
+            const si = (sy * px.width + sx) * 4, di = (y * dw + x) * 4;
+            scaled[di] = src[si]; scaled[di + 1] = src[si + 1]; scaled[di + 2] = src[si + 2]; scaled[di + 3] = src[si + 3];
+          }
+        }
+      }
+      px = { width: dw, height: dh, data: scaled };
+      if (tex2d && level === 0) { tex2d._w = dw; tex2d._h = dh; }
+    }
     p.pixelStorei(GL.UNPACK_ALIGNMENT, 1);   // converted rows may not be 4-byte multiples
     p.texImage2D(target, level, ifmt, px.width, px.height, 0, a, b, this._convert(px, a), this._flipY, this._premul);
     p.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);

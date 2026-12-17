@@ -422,6 +422,9 @@ function shrinkCaches(opts) {
   let didGc = false;
   if (o.runGc && typeof global.gc === 'function') {
     try { global.gc(); didGc = true; } catch (e) {}
+    if (typeof pmz !== 'undefined' && pmz && typeof pmz.mallocTrim === 'function') {
+      try { pmz.mallocTrim(); } catch (e) {}
+    }
   }
 
   if (typeof _spk !== 'undefined' && _spk) {

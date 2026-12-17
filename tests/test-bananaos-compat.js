@@ -2654,4 +2654,40 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.strictEqual(shrinks[0].urgent, false);
 }
 
+// 30. webgl.js GL_MAX_TEXTURE_SIZE downsampling & 00-config-mem.js mallocTrim() hook
+{
+  // 30a. webgl.js clamps oversized texture upload to maxTexSize
+  const webglMod = require(path.join(__dirname, '..', 'beta', 'pmzrt', 'webgl.js'));
+  const GL = webglMod.GL;
+  const uploaded = [];
+  let downsampleCalls = 0;
+  const mockPmz = new Proxy({
+    getString: () => 'Mali-G31',
+    getIntegerv: (p) => (p === GL.MAX_TEXTURE_SIZE ? [2048] : [0]),
+    getShaderPrecisionFormat: () => [0, 0, 23],
+    getParameter: () => 0,
+    createTexture: () => 1,
+    rgbaDownsample: (buf, sw, sh, dw, dh) => {
+      downsampleCalls++;
+      return new Uint8Array(dw * dh * 4);
+    },
+    texImage2D: (t, l, ifmt, w, h) => uploaded.push([w, h]),
+  }, {
+    get: (t, k) => (k in t ? t[k] : () => {}),
+  });
+  const gl = new webglMod.WebGLRenderingContext({}, {}, { pmz: mockPmz, drawableWidth: 640, drawableHeight: 480, maxTexSize: 2048, hasBgra: false });
+  const tex = gl.createTexture();
+  gl.bindTexture(GL.TEXTURE_2D, tex);
+  gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, {
+    tagName: 'IMG',
+    _pix: { width: 4096, height: 2048, data: new Uint8Array(4096 * 2048 * 4) },
+  });
+  assert.strictEqual(downsampleCalls, 1, 'oversized source must invoke pmz.rgbaDownsample');
+  assert.deepStrictEqual(uploaded[0], [2048, 1024], 'uploaded texture must be clamped to maxTexSize');
+
+  // 30b. 00-config-mem.js invokes pmz.mallocTrim() after global.gc()
+  const cfgMemSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'src', '00-config-mem.js'), 'utf8');
+  assert(cfgMemSrc.includes('pmz.mallocTrim()'), '00-config-mem.js must call pmz.mallocTrim() after global.gc()');
+}
+
 console.log('test-bananaos-compat: ok');

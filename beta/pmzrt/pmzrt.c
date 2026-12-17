@@ -20,6 +20,9 @@
 #include <errno.h>
 #include <ctype.h>
 #include <linux/input.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #ifndef GL_BGRA_EXT
 #define GL_BGRA_EXT 0x80E1
@@ -27,7 +30,7 @@
 
 static SDL_Window *g_win;
 static SDL_GLContext g_ctx;
-static int g_inited, g_es3, g_has_bgra, g_fbo_invalidate = 1;
+static int g_inited, g_es3, g_has_bgra, g_fbo_invalidate = 1, g_max_tex_size = 0;
 
 // Independent non-blocking evdev MT Type-B touchscreen reader (for BananaOS bottom panel GT911)
 #define PMZ_TS_SLOTS 8
@@ -226,6 +229,10 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   g_has_bgra = has_gl_ext((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_texture_format_BGRA8888");
   const char *fbo_inv_env = getenv("PMZ_FBO_INVALIDATE");
   g_fbo_invalidate = !(fbo_inv_env && (fbo_inv_env[0] == '0' || !strcmp(fbo_inv_env, "off")));
+  GLint max_tex = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+  const char *max_tex_env = getenv("PMZ_MAX_TEX_SIZE");
+  if (max_tex_env && atoi(max_tex_env) >= 64) g_max_tex_size = atoi(max_tex_env);
+  else g_max_tex_size = (max_tex >= 512) ? (int)max_tex : 2048;
   SDL_GL_SetSwapInterval(vsync ? 1 : 0);
   int nj = SDL_NumJoysticks();
   char *gc_map = NULL;
@@ -252,6 +259,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   set_int(env, r, "hasInvalidateFramebuffer", g_es3 && g_has_invalidate_fb && g_fbo_invalidate);
   GLint stencil_bits = 0; glGetIntegerv(GL_STENCIL_BITS, &stencil_bits);
   set_int(env, r, "stencilBits", stencil_bits);
+  set_int(env, r, "maxTexSize", g_max_tex_size);
   return r;
 }
 
@@ -860,14 +868,67 @@ static void ext_mem_free_cb(napi_env env, void *data, void *hint) {
   if (sz) { int64_t adj; napi_adjust_external_memory(env, -(int64_t)sz, &adj); }
   free(data);
 }
+static uint8_t *rgba_downsample(const uint8_t *src, int sw, int sh, int dw, int dh) {
+  if (!src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return NULL;
+  uint8_t *out = malloc((size_t)dw * (size_t)dh * 4);
+  if (!out) return NULL;
+  for (int y = 0; y < dh; y++) {
+    int sy = (int)(((int64_t)y * sh) / dh);
+    if (sy >= sh) sy = sh - 1;
+    const uint8_t *srow = src + (size_t)sy * (size_t)sw * 4;
+    uint8_t *drow = out + (size_t)y * (size_t)dw * 4;
+    for (int x = 0; x < dw; x++) {
+      int sx = (int)(((int64_t)x * sw) / dw);
+      if (sx >= sw) sx = sw - 1;
+      memcpy(drow + (size_t)x * 4, srow + (size_t)sx * 4, 4);
+    }
+  }
+  return out;
+}
 static napi_value rgba_result(napi_env env, uint8_t *buf, size_t size, int w, int h) {
+  int orig_w = w, orig_h = h;
+  if (g_max_tex_size > 0 && (w > g_max_tex_size || h > g_max_tex_size)) {
+    double s = (double)g_max_tex_size / (double)(w > h ? w : h);
+    int dw = (int)floor(w * s); if (dw < 1) dw = 1; if (dw > g_max_tex_size) dw = g_max_tex_size;
+    int dh = (int)floor(h * s); if (dh < 1) dh = 1; if (dh > g_max_tex_size) dh = g_max_tex_size;
+    uint8_t *scaled = rgba_downsample(buf, w, h, dw, dh);
+    if (scaled) {
+      free(buf);
+      buf = scaled;
+      size = (size_t)dw * (size_t)dh * 4;
+      w = dw;
+      h = dh;
+    }
+  }
   napi_value o, ab, ta; napi_create_object(env, &o);
   napi_create_external_arraybuffer(env, buf, size, ext_mem_free_cb, (void *)(uintptr_t)size, &ab);
   if (size) { int64_t adj; napi_adjust_external_memory(env, (int64_t)size, &adj); }
   napi_create_typedarray(env, napi_uint8_array, size, ab, 0, &ta);
-  set_int(env, o, "width", w); set_int(env, o, "height", h); napi_set_named_property(env, o, "data", ta);
+  set_int(env, o, "width", w); set_int(env, o, "height", h);
+  if (w != orig_w || h != orig_h) { set_int(env, o, "origWidth", orig_w); set_int(env, o, "origHeight", orig_h); }
+  napi_set_named_property(env, o, "data", ta);
   return o;
 }
+DEFR(rgbaDownsample, 5,
+  void *p; size_t len;
+  if (!argbytes(env, a_[0], &p, &len)) { napi_throw_type_error(env, NULL, "rgbaDownsample: buffer expected"); return NULL; }
+  int sw = I(1), sh = I(2), dw = I(3), dh = I(4);
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || len < (size_t)sw * (size_t)sh * 4) return ret_null(env);
+  uint8_t *out = rgba_downsample((const uint8_t *)p, sw, sh, dw, dh);
+  if (!out) { napi_throw_error(env, NULL, "rgbaDownsample: out of memory"); return NULL; }
+  size_t out_sz = (size_t)dw * (size_t)dh * 4;
+  napi_value ab, ta;
+  napi_create_external_arraybuffer(env, out, out_sz, ext_mem_free_cb, (void *)(uintptr_t)out_sz, &ab);
+  if (out_sz) { int64_t adj; napi_adjust_external_memory(env, (int64_t)out_sz, &adj); }
+  napi_create_typedarray(env, napi_uint8_array, out_sz, ab, 0, &ta);
+  return ta;)
+DEFR(mallocTrim, 0,
+#ifdef __GLIBC__
+  return ret_d(env, malloc_trim(0));
+#else
+  return ret_d(env, 0);
+#endif
+)
 static napi_value AdjustExternalMemory(napi_env env, napi_callback_info info) {
   size_t argc = 1; napi_value a_[1]; napi_get_cb_info(env, info, &argc, a_, NULL, NULL);
   double delta = argc > 0 ? arg_d(env, a_, argc, 0) : 0;
