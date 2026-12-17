@@ -724,17 +724,18 @@ function frameLoop() {
       if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
-      if (!ppActive || dualActive) {
+      if (!ppActive) {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
+      const ovPostNeed = ppActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && frames.length > 0;
+      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
-      if ((drew || ovSwapped || dualDirty || (ppActive && !dualActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart))) && !suppressEmptyDualSwap) {
-        if (ppActive) pp.present();
-        if (ppActive && !dualActive) {
+      if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
+        if (ppActive && drew) pp.present();
+        if (ppActive) {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
@@ -1756,6 +1757,7 @@ function ovDrawDirect(gl, layout) {
     const prevStencil = hasCap ? gl.isEnabled(0x0B90) : pmz.isEnabled(0x0B90);
     const prevCull = hasCap ? gl.isEnabled(0x0B44) : pmz.isEnabled(0x0B44);
     const prevBlendArr = Array.isArray(gl._blend) ? gl._blend.slice(0, 4) : null;
+    const prevColorMask = Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : null;
 
     pmz.bindFramebuffer(0x8D40, 0);
     if (prevScissor) pmz.disable(0x0C11);
@@ -1764,6 +1766,7 @@ function ovDrawDirect(gl, layout) {
     if (prevCull) pmz.disable(0x0B44);
     if (!prevBlend) pmz.enable(0x0BE2);
     pmz.blendFunc(1, 0x0303);
+    if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 
     const { reg, dw, dh, lx, ly, ws } = layout;
     if (reg) pmz.viewport(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
@@ -1833,6 +1836,9 @@ function ovDrawDirect(gl, layout) {
       pmz.blendFuncSeparate(prevBlendArr[0], prevBlendArr[1], prevBlendArr[2], prevBlendArr[3]);
     }
     if (prevBlend) pmz.enable(0x0BE2); else pmz.disable(0x0BE2);
+    if (prevColorMask && typeof pmz.colorMask === 'function') {
+      pmz.colorMask(!!prevColorMask[0], !!prevColorMask[1], !!prevColorMask[2], !!prevColorMask[3]);
+    }
     if (prevDepth) pmz.enable(0x0B71);
     if (prevStencil) pmz.enable(0x0B90);
     if (prevCull) pmz.enable(0x0B44);

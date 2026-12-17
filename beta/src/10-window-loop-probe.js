@@ -131,17 +131,18 @@ function frameLoop() {
       if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
-      if (!ppActive || dualActive) {
+      if (!ppActive) {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
+      const ovPostNeed = ppActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && frames.length > 0;
+      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
-      if ((drew || ovSwapped || dualDirty || (ppActive && !dualActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart))) && !suppressEmptyDualSwap) {
-        if (ppActive) pp.present();
-        if (ppActive && !dualActive) {
+      if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
+        if (ppActive && drew) pp.present();
+        if (ppActive) {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }

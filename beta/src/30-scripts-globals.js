@@ -390,6 +390,7 @@ function ovDrawDirect(gl, layout) {
     const prevStencil = hasCap ? gl.isEnabled(0x0B90) : pmz.isEnabled(0x0B90);
     const prevCull = hasCap ? gl.isEnabled(0x0B44) : pmz.isEnabled(0x0B44);
     const prevBlendArr = Array.isArray(gl._blend) ? gl._blend.slice(0, 4) : null;
+    const prevColorMask = Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : null;
 
     pmz.bindFramebuffer(0x8D40, 0);
     if (prevScissor) pmz.disable(0x0C11);
@@ -398,6 +399,7 @@ function ovDrawDirect(gl, layout) {
     if (prevCull) pmz.disable(0x0B44);
     if (!prevBlend) pmz.enable(0x0BE2);
     pmz.blendFunc(1, 0x0303);
+    if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 
     const { reg, dw, dh, lx, ly, ws } = layout;
     if (reg) pmz.viewport(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
@@ -467,6 +469,9 @@ function ovDrawDirect(gl, layout) {
       pmz.blendFuncSeparate(prevBlendArr[0], prevBlendArr[1], prevBlendArr[2], prevBlendArr[3]);
     }
     if (prevBlend) pmz.enable(0x0BE2); else pmz.disable(0x0BE2);
+    if (prevColorMask && typeof pmz.colorMask === 'function') {
+      pmz.colorMask(!!prevColorMask[0], !!prevColorMask[1], !!prevColorMask[2], !!prevColorMask[3]);
+    }
     if (prevDepth) pmz.enable(0x0B71);
     if (prevStencil) pmz.enable(0x0B90);
     if (prevCull) pmz.enable(0x0B44);

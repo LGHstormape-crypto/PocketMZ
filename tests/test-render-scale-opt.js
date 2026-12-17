@@ -417,9 +417,125 @@ function testLazyPostprocAndOvDrawDirect() {
   assert.strictEqual(pmz.calls.filter(c => c[0] === 'drawArrays').length, 2, 'ovDrawDirect must draw 2 quads when menu+FPS visible');
 }
 
+// 6. Test post-present ordering, FBO 0, GL_BLEND, DS top viewport, and single-screen menu+FPS when pp.active === true
+function testPostPresentOverlayOrderAndFbo0() {
+  const loopSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '10-window-loop-probe.js'), 'utf8');
+  const globalsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '30-scripts-globals.js'), 'utf8');
+
+  // Verify 10-window-loop-probe.js calls overlayFrame AFTER pp.present() for BOTH DS and single-screen when ppActive is true
+  assert.ok(/if\s*\(\s*!ppActive\s*\)\s*\{\s*try\s*\{\s*ovSwapped\s*=\s*!!overlayFrame\(drew,\s*tStart\)/.test(loopSrc),
+    '10-window-loop-probe must skip pre-present overlayFrame when ppActive is true');
+  assert.ok(/if\s*\(\s*ppActive\s*&&\s*drew\s*\)\s*pp\.present\(\);\s*if\s*\(\s*ppActive\s*\)\s*\{[\s\S]*?overlayFrame\(drew,\s*tStart,\s*true\)/.test(loopSrc),
+    '10-window-loop-probe must run pp.present() before overlayFrame(drew, tStart, true) for all ppActive modes');
+
+  const pmz = makePmzTracker();
+  const drawEvents = [];
+  let curFbo = 0;
+  let curVp = [0, 0, 0, 0];
+  const origBindFb = pmz.bindFramebuffer;
+  pmz.bindFramebuffer = (t, id) => { curFbo = id; return origBindFb(t, id); };
+  pmz.viewport = (x, y, w, h) => { curVp = [x, y, w, h]; pmz.calls.push(['viewport', x, y, w, h]); };
+  const texUploads = [];
+  pmz.texImageCv = (t, l, ifmt, f, ty, cv) => { texUploads.push([cv._tag, cv.width, cv.height]); return 2; };
+  pmz.drawArrays = (m, f, c) => {
+    drawEvents.push({ fbo: curFbo, blend: !!pmz._caps[0x0BE2], vp: curVp.slice(), count: c });
+    pmz.calls.push(['drawArrays', m, f, c]);
+  };
+
+  const { WebGLRenderingContext } = require(path.join(REPO, 'beta', 'pmzrt', 'webgl.js'));
+  const canvas = { width: 816, height: 624 };
+  const gl = new WebGLRenderingContext(canvas, {}, { pmz, drawableWidth: 1024, drawableHeight: 1536, es3: true, hasVao: true });
+  const ppMod = require(path.join(REPO, 'beta', 'pmzrt', 'postproc.js'));
+
+  const ovGlMatch = globalsSrc.match(/let ov = null, ovTexDirty = false, fpsTexDirty = false;[\s\S]*?function ovDrawDirect\(gl, layout\) \{[\s\S]*?\n\}/);
+  assert.ok(ovGlMatch, 'must find ovEnsureGL & ovDrawDirect');
+
+  for (const cfg of [
+    { name: 'ds-native', mode: 'off', scalePass: true, dual: true, hasMain: false },
+    { name: 'ds-0.75', mode: 'off', scalePass: true, dual: true, hasMain: false },
+    { name: 'ds-crt', mode: 'crt', scalePass: false, dual: true, hasMain: false },
+    { name: 'single-native-menu', mode: 'off', scalePass: true, dual: false, hasMain: true },
+  ]) {
+    drawEvents.length = 0;
+    texUploads.length = 0;
+    pmz.calls.length = 0;
+    const pp = ppMod.create({
+      pmz, getGL: () => gl,
+      getDrawable: () => ({ width: 1024, height: cfg.dual ? 1536 : 768 }),
+      log: () => {}, env: { PMZ_SHADER: cfg.mode },
+    });
+    if (cfg.mode !== 'off') pp.setMode(cfg.mode);
+    pp.setScalePass(cfg.scalePass, true);
+    assert.strictEqual(pp.active, true, `${cfg.name}: pp.active must be true`);
+
+    const topReg = { x: 0, y: 0, glY: 768, width: 1024, height: 768 };
+    gl._panelRegion = cfg.dual ? topReg : null;
+    const sb = {
+      proc: { env: {} },
+      pmz, mainGL: gl,
+      glInfo: { drawableWidth: 1024, drawableHeight: cfg.dual ? 1536 : 768 },
+      dualGameRegion: () => (cfg.dual ? topReg : null),
+      _spk: null, nowMs: () => 0,
+      Float32Array, Math, Array, Object,
+    };
+    vm.createContext(sb);
+    vm.runInContext(ovGlMatch[0], sb);
+    vm.runInContext(`
+      ov = {
+        W: 640, H: 480,
+        canvas: { width: 640, height: 480, _cv: { _tag: 'main', width: 640, height: 480 } },
+        fpsCanvas: { width: 160, height: 32, _cv: { _tag: 'fps', width: 160, height: 32 } },
+        fpsRect: { x: 4, y: 4, w: 160, h: 32 },
+        hasMainContent: ${cfg.hasMain},
+        fpsVisible: true,
+        setTransform: () => {},
+      };
+      ovTexDirty = ${cfg.hasMain};
+      fpsTexDirty = true;
+    `, sb);
+
+    // Simulate frame sequence: beginFrame -> game draw -> pp.present() -> ovDrawDirect on FBO 0
+    assert.strictEqual(pp.beginFrame(), true);
+    assert.ok(gl._defaultFboId > 0, `${cfg.name}: game must draw into offscreen FBO`);
+    drawEvents.length = 0;
+    texUploads.length = 0;
+    pmz.calls.length = 0;
+
+    assert.strictEqual(pp.present(), true, `${cfg.name}: pp.present() must run first`);
+    const presentCount = drawEvents.length;
+    assert.strictEqual(presentCount, 1, `${cfg.name}: pp.present() draws 1 fullscreen pass`);
+
+    // Now draw FPS / single-screen overlay after pp.present()
+    const savedDefFbo = gl._defaultFboId;
+    gl._defaultFboId = 0;
+    const layout = sb.ovComputeLayout();
+    sb.ovDrawDirect(gl, layout);
+    gl._defaultFboId = savedDefFbo;
+
+    const ovEvents = drawEvents.slice(presentCount);
+    const expectedQuads = cfg.hasMain ? 2 : 1;
+    assert.strictEqual(ovEvents.length, expectedQuads, `${cfg.name}: expected ${expectedQuads} overlay quads after pp.present()`);
+    for (const ev of ovEvents) {
+      assert.strictEqual(ev.fbo, 0, `${cfg.name}: FPS/overlay must draw onto physical FBO 0, not _defaultFboId`);
+      assert.strictEqual(ev.blend, true, `${cfg.name}: GL_BLEND must be enabled for FPS/overlay`);
+      if (cfg.dual) {
+        assert.deepStrictEqual(ev.vp, [0, 768, 1024, 768], `${cfg.name}: DS FPS viewport must target top panel (y=768)`);
+      } else {
+        assert.deepStrictEqual(ev.vp, [0, 0, 1024, 768], `${cfg.name}: single-screen viewport must match physical screen`);
+      }
+    }
+    assert.strictEqual(pmz.calls.filter(c => c[0] === 'bufferSubData').length, 0, `${cfg.name}: 0 bufferSubData calls`);
+    if (!cfg.hasMain) {
+      assert.ok(texUploads.every(u => u[0] === 'fps'), `${cfg.name}: must only upload small fps texture, not 640x480 main overlay`);
+    }
+    pp.dispose();
+  }
+}
+
 testWebglSoftStateAndPostproc();
 testRenderScaleMenuAndMV();
 testDualscreenModeACompositing();
 testOverlaySeparateFpsTexture();
 testLazyPostprocAndOvDrawDirect();
-console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, passthrough FBO, lazy postproc + host bridge, Mode A & ovDrawDirect 0 bufferSubData, GL soft-state cache)');
+testPostPresentOverlayOrderAndFbo0();
+console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, passthrough FBO, lazy postproc + host bridge, post-present FPS/FBO0, Mode A & ovDrawDirect 0 bufferSubData, GL soft-state cache)');
