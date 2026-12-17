@@ -34,7 +34,12 @@ function makeElement(tag) {
 
 function createSandbox(opts) {
     const isMZ = !!(opts && opts.isMZ);
-    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-cheat-test-'));
+    const isDS = !!(opts && opts.isDS);
+    const tmpApp = (opts && opts.tmpApp) || fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-cheat-test-'));
+    fs.mkdirSync(tmpApp, { recursive: true });
+    if (opts && opts.preSettings) {
+        fs.writeFileSync(path.join(tmpApp, 'pocketmz.json'), JSON.stringify(opts.preSettings), 'utf8');
+    }
     const saveDir = path.join(tmpApp, isMZ ? 'save' : 'www', isMZ ? '' : 'save');
     fs.mkdirSync(saveDir, { recursive: true });
     fs.writeFileSync(path.join(saveDir, isMZ ? 'file0.rmmzsave' : 'file1.rpgsave'), '{"test":1}', 'utf8');
@@ -195,6 +200,7 @@ function createSandbox(opts) {
                 POCKETMZ_APPDIR: tmpApp,
                 POCKETMZ_SAVEDIR: saveDir,
                 POCKETMZ_HANDHELD_HOTKEYS: '0',
+                PMZ_DUAL_SCREEN: isDS ? '1' : '0',
                 LANG: 'zh_CN.UTF-8',
             },
             exit() {},
@@ -517,7 +523,7 @@ async function testPreCheatSnapshot() {
 }
 
 function testMenuCheatSubmenuNavigation() {
-    const ctx = createSandbox({ isMZ: false });
+    const ctx = createSandbox({ isMZ: false, preSettings: { showCheats: true } });
     try {
         const { sandbox, listeners } = ctx;
         const sendKey = k => {
@@ -609,7 +615,7 @@ function testLargeGoldAndWindowRefresh() {
 }
 
 function testOverlayAndDualscreenNumpad() {
-    const ctx = createSandbox({ isMZ: false });
+    const ctx = createSandbox({ isMZ: false, preSettings: { showCheats: true } });
     try {
         const { sandbox } = ctx;
         const { document: doc, PMZ_MENU, $gameParty } = sandbox;
@@ -733,7 +739,7 @@ function testOverlayAndDualscreenNumpad() {
 }
 
 function testPhase2EditorsAndDualQuickBar() {
-    const ctx = createSandbox({ isMZ: false });
+    const ctx = createSandbox({ isMZ: false, preSettings: { showCheats: true, dsQuickBar: true } });
     try {
         const { sandbox, listeners } = ctx;
         const { PMZ_MENU, PMZ_CHEATS, $gameVariables, $gameSwitches, $gameParty, $dataItems } = sandbox;
@@ -852,6 +858,113 @@ function testPhase2EditorsAndDualQuickBar() {
     }
 }
 
+function testShowCheatsAndDsLiveSplit() {
+    // 1. Default showCheats=false hides cheats entry & non-DS hides dsQuickBar/dsLiveSplit
+    const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-persist-test-'));
+    try {
+        const ctx1 = createSandbox({ isMZ: false, isDS: false, tmpApp: sharedDir });
+        const { sandbox: s1, listeners: l1 } = ctx1;
+        s1.PMZ_MENU.show();
+        const box1 = s1.document.body.children.find(c => c.id === 'pmzMenu').children[0];
+        const rowLabels1 = [];
+        const collectLabels = el => {
+            if (!el) return;
+            if (el.className && String(el.className).includes('row')) {
+                rowLabels1.push(el.children && el.children[0] ? el.children[0].textContent : '');
+            }
+            for (const ch of (el.children || [])) collectLabels(ch);
+        };
+        collectLabels(box1);
+        assert.ok(!rowLabels1.includes('辅助 / 金手指'), 'cheats must be hidden by default when showCheats=false');
+        assert.ok(rowLabels1.includes('显示金手指'), 'showCheats toggle must appear in main menu');
+        assert.ok(!rowLabels1.includes('下屏快捷栏') && !rowLabels1.includes('双屏金手指同显'), 'DS options must not appear on non-DS');
+
+        // Toggle showCheats ON and verify persistence across reload
+        const scIdx = rowLabels1.indexOf('显示金手指');
+        assert.ok(scIdx >= 0);
+        const sendKey1 = k => { for (const fn of (l1.keydown || [])) fn({ key: k, type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} }); };
+        for (let i = 0; i < scIdx; i++) sendKey1('ArrowDown');
+        sendKey1('Enter');
+        assert.strictEqual(s1.PMZ_MENU.settings.showCheats, true);
+        s1.PMZ_MENU.hide();
+
+        // Reload in DS mode with same pocketmz.json
+        const ctx2 = createSandbox({ isMZ: false, isDS: true, tmpApp: sharedDir });
+        const { sandbox: s2, listeners: l2 } = ctx2;
+        assert.strictEqual(s2.PMZ_MENU.settings.showCheats, true, 'showCheats must persist across restarts');
+        s2.PMZ_MENU.show();
+        const box2 = s2.document.body.children.find(c => c.id === 'pmzMenu').children[0];
+        const rowLabels2 = [];
+        const collectLabels2 = el => {
+            if (!el) return;
+            if (el.className && String(el.className).includes('row')) rowLabels2.push(el.children && el.children[0] ? el.children[0].textContent : '');
+            for (const ch of (el.children || [])) collectLabels2(ch);
+        };
+        collectLabels2(box2);
+        assert.ok(rowLabels2.includes('辅助 / 金手指'), 'cheats must show when showCheats=true');
+        assert.ok(rowLabels2.includes('下屏快捷栏') && rowLabels2.includes('双屏金手指同显'), 'DS options must appear on DS');
+
+        // Enable dsLiveSplit
+        const sendKey2 = k => { for (const fn of (l2.keydown || [])) fn({ key: k, type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} }); };
+        const lsIdx = rowLabels2.indexOf('双屏金手指同显');
+        for (let i = 0; i < lsIdx; i++) sendKey2('ArrowDown');
+        sendKey2('Enter');
+        assert.strictEqual(s2.PMZ_MENU.settings.dsLiveSplit, true);
+
+        // Navigate back to cheats (index 1) and enter -> liveSplitActive=true, focus='cheat'
+        for (let i = 0; i < lsIdx - 1; i++) sendKey2('ArrowUp');
+        sendKey2('Enter');
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitActive, true);
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitFocus, 'cheat');
+
+        // Game must NOT pause while liveSplitActive=true (both 'cheat' and 'game' focus)
+        ctx2.resetSceneUpdates();
+        s2.SceneManager.updateScene();
+        assert.strictEqual(ctx2.getSceneUpdates(), 1, 'MV game loop must NOT pause during DS live split');
+
+        // In 'cheat' focus, keydown is consumed by menu (preventDefault called)
+        let defPrev = false;
+        for (const fn of (l2.keydown || [])) fn({ key: 'ArrowDown', type: 'keydown', preventDefault() { defPrev = true; }, stopImmediatePropagation() {} });
+        assert.strictEqual(defPrev, true, 'cheat focus must consume keys');
+
+        // Pressing Escape on root cheats page switches focus to 'game' instead of closing
+        sendKey2('Escape');
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitActive, true);
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitFocus, 'game');
+
+        // In 'game' focus, keydown is NOT consumed by menu (passes through to game), and game loop still runs
+        defPrev = false;
+        for (const fn of (l2.keydown || [])) fn({ key: 'ArrowDown', type: 'keydown', preventDefault() { defPrev = true; }, stopImmediatePropagation() {} });
+        assert.strictEqual(defPrev, false, 'game focus must pass keys through to game');
+
+        // Instant touch on bottom menu in 'game' focus executes action & keeps focus='game'
+        s2.PMZ_MENU.touchRowInGameFocus(6); // gold10k in Tab 0
+        assert.strictEqual(s2.$gameParty.gold(), 10100);
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitFocus, 'game', 'instant touch must keep game focus');
+
+        // Toggle focus back to 'cheat' and exitLiveSplit
+        s2.PMZ_MENU.toggleLiveSplitFocus();
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitFocus, 'cheat');
+        s2.PMZ_MENU.exitLiveSplit();
+        assert.strictEqual(s2.PMZ_MENU.state().liveSplitActive, false);
+        assert.strictEqual(s2.PMZ_MENU.state().open, false);
+
+        // Verify MZ game loop also does NOT pause during DS live split
+        const ctxMz = createSandbox({ isMZ: true, isDS: true, preSettings: { showCheats: true, dsLiveSplit: true } });
+        try {
+            ctxMz.sandbox.PMZ_MENU.show();
+            for (const fn of (ctxMz.listeners.keydown || [])) fn({ key: 'ArrowDown', type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} });
+            for (const fn of (ctxMz.listeners.keydown || [])) fn({ key: 'Enter', type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} });
+            assert.strictEqual(ctxMz.sandbox.PMZ_MENU.state().liveSplitActive, true);
+            assert.strictEqual(ctxMz.sandbox.SceneManager.determineRepeatNumber(), 1, 'MZ determineRepeatNumber must not pause during live split');
+        } finally {
+            ctxMz.cleanup();
+        }
+    } finally {
+        fs.rmSync(sharedDir, { recursive: true, force: true });
+    }
+}
+
 (async function main() {
     testBattleExploreAndItems(false);
     testBattleExploreAndItems(true);
@@ -864,5 +977,6 @@ function testPhase2EditorsAndDualQuickBar() {
     testLargeGoldAndWindowRefresh();
     testOverlayAndDualscreenNumpad();
     testPhase2EditorsAndDualQuickBar();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors & Mode A quick bar)');
+    testShowCheatsAndDsLiveSplit();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors, showCheats & DS live split)');
 })();

@@ -46,6 +46,9 @@
         customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
         varEdit: "変数エディタ (独自通貨/好感度)", swEdit: "スイッチエディタ", itemEdit: "アイテム・装備を指定編集", actorEdit: "アクター能力値エディタ",
         varTabCommon: "通貨・よく使う", varTabAll: "すべて (空除外)", swTabAll: "すべて (空除外)", swTabOn: "ON のみ",
+        showCheats: "チートメニュー表示", dsQuickBar: "下画面クイックバー", dsLiveSplit: "2画面チート常時表示", dsCloseSplit: "常時表示を閉じる",
+        dsFocusCheat: "[チート操作中] タップ / B・Return → ゲームへ",
+        dsFocusGame: "[ゲーム操作中] タップ / Return → チートへ",
         itemCats: ["アイテム", "武器", "防具"], filterLabel: "表示", catLabel: "種別", pageLabel: "ページ", prevPage: "前のページ", nextPage: "次のページ", noMatch: "該当なし",
         curVal: "現在値：", curQty: "所持数：", actorLv: "レベル",
         params: ["最大HP", "最大MP", "攻撃力", "防御力", "魔法力", "魔法防御", "敏捷性", "運"],
@@ -81,6 +84,9 @@
         customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
         varEdit: "Variable editor (custom currency)", swEdit: "Switch editor", itemEdit: "Item / Equip editor", actorEdit: "Actor stats editor",
         varTabCommon: "Currency / Common", varTabAll: "All non-empty", swTabAll: "All non-empty", swTabOn: "ON only",
+        showCheats: "Show cheats menu", dsQuickBar: "Bottom quick bar", dsLiveSplit: "DS live split cheats", dsCloseSplit: "Close split",
+        dsFocusCheat: "[Cheat Focus] Tap / B or Return → Game",
+        dsFocusGame: "[Game Focus] Tap / Return → Cheats",
         itemCats: ["Items", "Weapons", "Armors"], filterLabel: "Filter", catLabel: "Type", pageLabel: "Page", prevPage: "Prev page", nextPage: "Next page", noMatch: "No entries",
         curVal: "Current: ", curQty: "Owned: ", actorLv: "Level",
         params: ["Max HP", "Max MP", "ATK", "DEF", "MAT", "MDF", "AGI", "LUK"],
@@ -116,6 +122,9 @@
         customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
         varEdit: "变量编辑 (改自定义货币)", swEdit: "开关编辑", itemEdit: "指定道具 / 装备", actorEdit: "角色属性编辑",
         varTabCommon: "货币/常用", varTabAll: "全部非空", swTabAll: "全部非空", swTabOn: "仅已开启",
+        showCheats: "显示金手指", dsQuickBar: "下屏快捷栏", dsLiveSplit: "双屏金手指同显", dsCloseSplit: "关闭同显",
+        dsFocusCheat: "[金手指操作中] 点此 / 按B或Return → 回到游戏",
+        dsFocusGame: "[游戏操作中] 点此 / 按Return → 返回金手指",
         itemCats: ["道具", "武器", "防具"], filterLabel: "视图", catLabel: "分类", pageLabel: "翻页", prevPage: "上一页", nextPage: "下一页", noMatch: "无匹配条目",
         curVal: "当前值：", curQty: "持有数：", actorLv: "等级",
         params: ["最大HP", "最大MP", "攻击力", "防御力", "魔法攻击", "魔法防御", "敏捷性", "幸运"],
@@ -136,7 +145,8 @@
     // settings: diskSet keeps the game's own pocketmz.json values; ES forced options override `set` in memory only.
     const diskSet = {};
     try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off" }, diskSet);
+    const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false }, diskSet);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
     const dispLabel = v => (DISP_LABELS[v] ? DISP_LABELS[v]() : L.dispFit);
@@ -176,7 +186,10 @@
         return [now ? L.rtNow + rtName(now) : "", rtChanged ? L.rtNext : "", v !== "nw" && penv.POCKETMZ_BETA_INST === "0" ? L.rtNoBeta : ""].filter(Boolean).join("  ·  ");
     };
 
-    let open = false;
+    let open = false, liveSplitActive = false, liveSplitFocus = "cheat";
+    const isLiveSplitPage = p => p === "cheats" || p === "numpad" || p === "vars" || p === "switches" || p === "items" || p === "actors" || p === "actorParams";
+    const isLiveSplitActive = () => !!(open && liveSplitActive && set.showCheats && set.dsLiveSplit && IS_DS && isLiveSplitPage(page));
+    const isMenuBlocking = () => !!(open && !isLiveSplitActive());
     let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;
     const FF_SPEED = 3;
 

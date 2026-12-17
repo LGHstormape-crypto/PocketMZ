@@ -22,7 +22,7 @@
             const _repeat = SceneManager.determineRepeatNumber;
             SceneManager.determineRepeatNumber = function() {
                 const n = _repeat.apply(this, arguments);
-                if (open || paused) return 0;
+                if (isMenuBlocking() || paused) return 0;
                 if (!this._scene) return n;
                 if (slow && (slowTick ^= 1)) return 0;
                 const m = ff ? FF_SPEED : speed;
@@ -31,18 +31,18 @@
             if (typeof SceneManager.updateScene === "function") {
                 const _mzUpdateScene = SceneManager.updateScene;
                 SceneManager.updateScene = function() {
-                    if (open || paused || !this._scene) return;
+                    if (isMenuBlocking() || paused || !this._scene) return;
                     return _mzUpdateScene.apply(this, arguments);
                 };
             }
         } else if (typeof SceneManager.updateScene === "function") {
             const _updateScene = SceneManager.updateScene;
             SceneManager.updateScene = function() {
-                if (open || paused || !this._scene) return;
+                if (isMenuBlocking() || paused || !this._scene) return;
                 if (slow && (slowTick ^= 1)) return;
                 const m = ff ? FF_SPEED : speed;
                 for (let i = 0; i < m; i++) {
-                    if (open || paused || !this._scene) break;
+                    if (isMenuBlocking() || paused || !this._scene) break;
                     if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
                     _updateScene.apply(this, arguments);
                 }
@@ -50,7 +50,7 @@
             if (typeof SceneManager.updateInputData === "function") {
                 const _updateInput = SceneManager.updateInputData;
                 SceneManager.updateInputData = function() {
-                    if (open || paused) return;
+                    if (isMenuBlocking() || paused) return;
                     return _updateInput.apply(this, arguments);
                 };
             }

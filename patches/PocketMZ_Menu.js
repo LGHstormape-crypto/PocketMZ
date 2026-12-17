@@ -46,6 +46,9 @@
         customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
         varEdit: "変数エディタ (独自通貨/好感度)", swEdit: "スイッチエディタ", itemEdit: "アイテム・装備を指定編集", actorEdit: "アクター能力値エディタ",
         varTabCommon: "通貨・よく使う", varTabAll: "すべて (空除外)", swTabAll: "すべて (空除外)", swTabOn: "ON のみ",
+        showCheats: "チートメニュー表示", dsQuickBar: "下画面クイックバー", dsLiveSplit: "2画面チート常時表示", dsCloseSplit: "常時表示を閉じる",
+        dsFocusCheat: "[チート操作中] タップ / B・Return → ゲームへ",
+        dsFocusGame: "[ゲーム操作中] タップ / Return → チートへ",
         itemCats: ["アイテム", "武器", "防具"], filterLabel: "表示", catLabel: "種別", pageLabel: "ページ", prevPage: "前のページ", nextPage: "次のページ", noMatch: "該当なし",
         curVal: "現在値：", curQty: "所持数：", actorLv: "レベル",
         params: ["最大HP", "最大MP", "攻撃力", "防御力", "魔法力", "魔法防御", "敏捷性", "運"],
@@ -81,6 +84,9 @@
         customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
         varEdit: "Variable editor (custom currency)", swEdit: "Switch editor", itemEdit: "Item / Equip editor", actorEdit: "Actor stats editor",
         varTabCommon: "Currency / Common", varTabAll: "All non-empty", swTabAll: "All non-empty", swTabOn: "ON only",
+        showCheats: "Show cheats menu", dsQuickBar: "Bottom quick bar", dsLiveSplit: "DS live split cheats", dsCloseSplit: "Close split",
+        dsFocusCheat: "[Cheat Focus] Tap / B or Return → Game",
+        dsFocusGame: "[Game Focus] Tap / Return → Cheats",
         itemCats: ["Items", "Weapons", "Armors"], filterLabel: "Filter", catLabel: "Type", pageLabel: "Page", prevPage: "Prev page", nextPage: "Next page", noMatch: "No entries",
         curVal: "Current: ", curQty: "Owned: ", actorLv: "Level",
         params: ["Max HP", "Max MP", "ATK", "DEF", "MAT", "MDF", "AGI", "LUK"],
@@ -116,6 +122,9 @@
         customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
         varEdit: "变量编辑 (改自定义货币)", swEdit: "开关编辑", itemEdit: "指定道具 / 装备", actorEdit: "角色属性编辑",
         varTabCommon: "货币/常用", varTabAll: "全部非空", swTabAll: "全部非空", swTabOn: "仅已开启",
+        showCheats: "显示金手指", dsQuickBar: "下屏快捷栏", dsLiveSplit: "双屏金手指同显", dsCloseSplit: "关闭同显",
+        dsFocusCheat: "[金手指操作中] 点此 / 按B或Return → 回到游戏",
+        dsFocusGame: "[游戏操作中] 点此 / 按Return → 返回金手指",
         itemCats: ["道具", "武器", "防具"], filterLabel: "视图", catLabel: "分类", pageLabel: "翻页", prevPage: "上一页", nextPage: "下一页", noMatch: "无匹配条目",
         curVal: "当前值：", curQty: "持有数：", actorLv: "等级",
         params: ["最大HP", "最大MP", "攻击力", "防御力", "魔法攻击", "魔法防御", "敏捷性", "幸运"],
@@ -136,7 +145,8 @@
     // settings: diskSet keeps the game's own pocketmz.json values; ES forced options override `set` in memory only.
     const diskSet = {};
     try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off" }, diskSet);
+    const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false }, diskSet);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
     const dispLabel = v => (DISP_LABELS[v] ? DISP_LABELS[v]() : L.dispFit);
@@ -176,7 +186,10 @@
         return [now ? L.rtNow + rtName(now) : "", rtChanged ? L.rtNext : "", v !== "nw" && penv.POCKETMZ_BETA_INST === "0" ? L.rtNoBeta : ""].filter(Boolean).join("  ·  ");
     };
 
-    let open = false;
+    let open = false, liveSplitActive = false, liveSplitFocus = "cheat";
+    const isLiveSplitPage = p => p === "cheats" || p === "numpad" || p === "vars" || p === "switches" || p === "items" || p === "actors" || p === "actorParams";
+    const isLiveSplitActive = () => !!(open && liveSplitActive && set.showCheats && set.dsLiveSplit && IS_DS && isLiveSplitPage(page));
+    const isMenuBlocking = () => !!(open && !isLiveSplitActive());
     let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;
     const FF_SPEED = 3;
 
@@ -358,7 +371,7 @@
             const _repeat = SceneManager.determineRepeatNumber;
             SceneManager.determineRepeatNumber = function() {
                 const n = _repeat.apply(this, arguments);
-                if (open || paused) return 0;
+                if (isMenuBlocking() || paused) return 0;
                 if (!this._scene) return n;
                 if (slow && (slowTick ^= 1)) return 0;
                 const m = ff ? FF_SPEED : speed;
@@ -367,18 +380,18 @@
             if (typeof SceneManager.updateScene === "function") {
                 const _mzUpdateScene = SceneManager.updateScene;
                 SceneManager.updateScene = function() {
-                    if (open || paused || !this._scene) return;
+                    if (isMenuBlocking() || paused || !this._scene) return;
                     return _mzUpdateScene.apply(this, arguments);
                 };
             }
         } else if (typeof SceneManager.updateScene === "function") {
             const _updateScene = SceneManager.updateScene;
             SceneManager.updateScene = function() {
-                if (open || paused || !this._scene) return;
+                if (isMenuBlocking() || paused || !this._scene) return;
                 if (slow && (slowTick ^= 1)) return;
                 const m = ff ? FF_SPEED : speed;
                 for (let i = 0; i < m; i++) {
-                    if (open || paused || !this._scene) break;
+                    if (isMenuBlocking() || paused || !this._scene) break;
                     if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
                     _updateScene.apply(this, arguments);
                 }
@@ -386,7 +399,7 @@
             if (typeof SceneManager.updateInputData === "function") {
                 const _updateInput = SceneManager.updateInputData;
                 SceneManager.updateInputData = function() {
-                    if (open || paused) return;
+                    if (isMenuBlocking() || paused) return;
                     return _updateInput.apply(this, arguments);
                 };
             }
@@ -1062,7 +1075,7 @@
     };
     const items = () => [
         { k: "resume", label: L.resume },
-        { k: "cheats", label: L.cheats },
+        ...(set.showCheats ? [{ k: "cheats", label: L.cheats }] : []),
         { k: "fps", label: L.fps, v: (ConfigManager.gkdFrameRate === 60 ? 60 : 30) + " fps" },
         { k: "speed", label: L.speed, v: "×" + speed },
         { k: "showFps", label: L.showFps, v: set.showFps ? L.on : L.off },
@@ -1076,6 +1089,11 @@
         { k: "autosave", label: L.autosave, v: set.autosave ? L.on : L.off },
         { k: "stopES", label: L.stopEs + L.next, v: set.stopES ? L.on : L.off },
         ...(globalThis.__pmzVmouse ? [{ k: "vmouse", label: L.vmouse, v: globalThis.__pmzVmouse.get() ? L.on : L.off }] : []),
+        { k: "showCheats", label: L.showCheats, v: set.showCheats ? L.on : L.off },
+        ...(IS_DS ? [
+            { k: "dsQuickBar", label: L.dsQuickBar, v: set.dsQuickBar ? L.on : L.off },
+            { k: "dsLiveSplit", label: L.dsLiveSplit, v: set.dsLiveSplit ? L.on : L.off },
+        ] : []),
         { k: "keymap", label: L.keymap },
         ...(window.PMZ_IMG && PMZ_IMG.prebuild ? [{ k: "prebuild", label: L.prebuild }] : []),
         { k: "backups", label: L.backups },
@@ -1344,6 +1362,34 @@
         }
         const k = document.createElement("div"); k.className = "keys"; k.textContent = page === "numpad" ? L.numKeys : L.keys; box.appendChild(k);
     };
+    const syncLiveSplit = () => {
+        const active = isLiveSplitActive();
+        globalThis.__pmzLiveSplit = {
+            active,
+            focus: liveSplitFocus,
+            showCheats: !!set.showCheats,
+            dsQuickBar: !!set.dsQuickBar,
+            dsLiveSplit: !!set.dsLiveSplit,
+            focusBanner: liveSplitFocus === "game" ? L.dsFocusGame : L.dsFocusCheat,
+            closeLabel: L.dsCloseSplit,
+        };
+    };
+    syncLiveSplit();
+    const setLiveSplitFocus = f => {
+        if (!isLiveSplitActive()) return false;
+        liveSplitFocus = f === "game" ? "game" : "cheat";
+        syncLiveSplit();
+        if (window.Input) Input.clear();
+        draw();
+        return true;
+    };
+    const toggleLiveSplitFocus = () => setLiveSplitFocus(liveSplitFocus === "game" ? "cheat" : "game");
+    const exitLiveSplit = () => {
+        liveSplitActive = false;
+        liveSplitFocus = "cheat";
+        hide();
+        syncLiveSplit();
+    };
     const show = () => {
         if (!layer) {
             document.head.appendChild(css);
@@ -1352,6 +1398,7 @@
             if (layer.addEventListener) layer.addEventListener("click", e => {
                 if (!open) return;
                 if (e.target === layer) {
+                    if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                     if (page === "main") hide();
                     else { page = page === "numpad" ? "cheats" : page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
                     return;
@@ -1376,10 +1423,10 @@
             });
             document.body.appendChild(layer);
         }
-        open = true; sel = 0; page = "main"; layer.hidden = false; r1Held = false; draw();
+        open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); draw();
         if (window.Input) Input.clear();
     };
-    const hide = () => { open = false; if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    const hide = () => { open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
     const cycleOpt = (arr, cur, d) => {
         const i = arr.indexOf(cur);
         return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
@@ -1398,6 +1445,9 @@
         else if (k === "stopES") { set.stopES = !set.stopES; save("stopES"); }
         else if (k === "runtime" && HAS_NW) { set.runtime = RT_OPTS[(RT_OPTS.indexOf(rtEff()) + (d || 1) + RT_OPTS.length) % RT_OPTS.length]; rtChanged = true; save("runtime"); }
         else if (k === "vmouse" && globalThis.__pmzVmouse) { globalThis.__pmzVmouse.toggle(); }
+        else if (k === "showCheats") { set.showCheats = !set.showCheats; save("showCheats"); if (!set.showCheats) { liveSplitActive = false; } syncLiveSplit(); }
+        else if (k === "dsQuickBar" && IS_DS) { set.dsQuickBar = !set.dsQuickBar; save("dsQuickBar"); syncLiveSplit(); }
+        else if (k === "dsLiveSplit" && IS_DS) { set.dsLiveSplit = !set.dsLiveSplit; save("dsLiveSplit"); }
     };
     const cheatChange = (k, d, isSubmit) => {
         if (k === "_tab") { cheatTab = (cheatTab + (d || 1) + 4) % 4; csel = 0; }
@@ -1452,6 +1502,7 @@
     const onKey = e => {
         const k = e.key === "End" ? "Escape" : e.key;   // Start sends End
         if (!open) return;   // opened with Select + X (or F2 + F1 in handheld hotkey mode)
+        if (isLiveSplitActive() && liveSplitFocus === "game") return;
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.type !== "keydown") return;
         if (f2Held) return;   // guard against gptokeyb sending Enter when F2 is released right after F2 + F1
@@ -1486,7 +1537,10 @@
             const n = Math.min(backups.length, 7);
             if (k === "ArrowUp" && n) bsel = (bsel + n - 1) % n;
             else if (k === "ArrowDown" && n) bsel = (bsel + 1) % n;
-            else if (k === "Escape") page = "main";
+            else if (k === "Escape") {
+                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                page = "main";
+            }
             else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
             draw(); return;
         }
@@ -1564,7 +1618,10 @@
                 const it = list[csel];
                 if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
             }
-            else if (k === "Escape") page = "main";
+            else if (k === "Escape") {
+                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                page = "main";
+            }
             else if (isOk(k)) {
                 const it = list[csel];
                 if (it && cheatChange(it.k, 1, true)) return;
@@ -1583,7 +1640,10 @@
             else if (k === "ArrowDown") ksel = (ksel + 1) % list.length;
             else if (k === "ArrowLeft") act(-1);
             else if (k === "ArrowRight") act(1);
-            else if (k === "Escape") page = "main";
+            else if (k === "Escape") {
+                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                page = "main";
+            }
             else if (isOk(k)) {
                 if (list[ksel].k === "reset") { page = "askReset"; askYes = false; }
                 else act(1);
@@ -1599,7 +1659,7 @@
             const it = list[sel].k;
             if (it === "resume") { hide(); return; }
             if (it === "quit") { page = "askQuit"; askYes = false; }
-            else if (it === "cheats") { csel = 0; page = "cheats"; }
+            else if (it === "cheats") { csel = 0; page = "cheats"; if (IS_DS && set.showCheats && set.dsLiveSplit) { liveSplitActive = true; liveSplitFocus = "cheat"; } syncLiveSplit(); }
             else if (it === "keymap") { ksel = 0; page = "keymap"; }
             else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
             else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bsel = 0; page = "backups"; }
@@ -1609,7 +1669,7 @@
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", e => {
-        if (!open) { if (String(e.key).toLowerCase() === domKey(gmap.r1)) r1Held = false; return; }
+        if (!open || (isLiveSplitActive() && liveSplitFocus === "game")) { if (String(e.key).toLowerCase() === domKey(gmap.r1)) r1Held = false; return; }
         e.preventDefault(); e.stopImmediatePropagation();
     }, true);
     window.addEventListener("blur", () => { r1Held = false; });
@@ -1778,5 +1838,42 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, open: openNumpad, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, esel, epage, varFilter, swFilter, itemCat, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    const touchRowInGameFocus = idx => {
+        if (!open) return false;
+        if (page === "cheats") {
+            const list = cheatItems();
+            const it = list[idx];
+            if (!it) return false;
+            csel = idx;
+            const instantKeys = new Set(["speed", "fastForward", "fullHeal", "godMode", "infMp", "dmgMult", "expMult", "goldMult", "noclip", "moveBoost", "noEncounter", "gold10k", "gold100k", "goldMax", "lv1", "lv5", "items10", "equips1"]);
+            if (instantKeys.has(it.k)) {
+                cheatChange(it.k, 1, !!it.act);
+                draw();
+                return true;
+            }
+            liveSplitFocus = "cheat";
+            syncLiveSplit();
+            cheatChange(it.k, 1, !!it.act);
+            draw();
+            return true;
+        }
+        if (page === "switches") {
+            const { rows } = pagedMenuItems();
+            const it = rows[idx];
+            if (!it) return false;
+            esel = idx;
+            if (it.k === "sw") {
+                toggleSwitch(it.id);
+                draw();
+                return true;
+            }
+        }
+        liveSplitFocus = "cheat";
+        syncLiveSplit();
+        if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
+        onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
+        return true;
+    };
+
+    window.PMZ_MENU = { show, hide, settings: set, command, setLiveSplitFocus, toggleLiveSplitFocus, exitLiveSplit, touchRowInGameFocus, numpad: { press: numPress, open: openNumpad, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, esel, epage, varFilter, swFilter, itemCat, numStr, numCur, liveSplitActive: isLiveSplitActive(), liveSplitFocus, isDS: IS_DS, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

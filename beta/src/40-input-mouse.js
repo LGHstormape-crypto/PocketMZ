@@ -89,6 +89,7 @@ const rstick = { up: false, down: false, left: false, right: false };
 const trig = { lefttrigger: false, righttrigger: false };
 const inputStats = { keydown: 0, keyup: 0, swallowed: 0, mousemove: 0, mousedown: 0, mouseup: 0 };
 const isMenuOpen = () => !!(ids.pmzMenu && !ids.pmzMenu.hidden);
+const isMenuBlockingInput = () => isMenuOpen() && !(globalThis.__pmzLiveSplit && globalThis.__pmzLiveSplit.active && globalThis.__pmzLiveSplit.focus === 'game');
 
 // ---------- virtual mouse (right stick + L3/R3 + Select+L1 toggle + physical USB/BT mouse) ----------
 const vmouse = {
@@ -205,7 +206,7 @@ function mousePress(src, which, silentCursor) {
       }
     }
   }
-  if (isMenuOpen()) return;
+  if (isMenuBlockingInput()) return;
   const s = vmouse.btnSources[which]; if (!s) return;
   const first = s.size === 0; s.add(src);
   if (!first) return;
@@ -237,7 +238,7 @@ function stepVirtualMouse(now) {
   const dt = vmouse.lastStep ? Math.min(0.05, Math.max(0, (now - vmouse.lastStep) / 1000)) : 0;
   vmouse.lastStep = now;
   if (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled()) return;
-  if (isMenuOpen()) {
+  if (isMenuBlockingInput()) {
     if (vmouse.left || vmouse.right) releaseAllMouse();
     return;
   }
@@ -274,7 +275,7 @@ function stepVirtualMouse(now) {
   moveMouseTo(vmouse.x + (nx / mag) * speed * dt, vmouse.y + (ny / mag) * speed * dt, now, false);
 }
 function getCursor() {
-  if (isMenuOpen()) return null;
+  if (isMenuBlockingInput()) return null;
   if (typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive()) return null;
   if (!vmouseMode && nowMs() > vmouse.visibleUntil) return null;
   ensureMousePos();
@@ -357,7 +358,7 @@ function handleInput(e) {
       } else {
         btnDown.delete(b);
       }
-      if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+      if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuBlockingInput()) {
         if (b === 'dpup' || b === 'dpdown' || b === 'dpleft' || b === 'dpright') {
           dpadMouse[b.slice(2)] = down;
           return;
@@ -376,7 +377,7 @@ function handleInput(e) {
       if (a === 'leftx' || a === 'lefty') {
         const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';   // dead zone: on at 50 %, off at 35 % (hysteresis)
         const stickMouseBlocked = (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled());
-        if (!stickMouseBlocked && typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuOpen()) {
+        if (!stickMouseBlocked && typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuBlockingInput()) {
           if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
           for (const dir of [neg, pos]) {
             if (stick[dir]) { stick[dir] = false; const k = inputMap['stick:' + dir]; if (k) keyRelease('stick:' + dir, k); }
@@ -413,20 +414,20 @@ function handleInput(e) {
       if (typeof dualHandleTouch === 'function') dualHandleTouch(e);
       return; }
     case 'mousemove': {
-      if (!isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+      if (!isMenuBlockingInput()) moveMouseTo(e.x, e.y, nowMs(), false);
       return; }
     case 'mousedown': case 'mouseup': {
       const down = e.type === 'mousedown';
       const which = e.button === 1 ? 'left' : e.button === 3 ? 'right' : null;
       if (!which) return;
       if (down) {
-        if (!isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+        if (!isMenuBlockingInput()) moveMouseTo(e.x, e.y, nowMs(), false);
         else if (which === 'left' && e.x !== undefined && e.y !== undefined) { vmouse.x = Number(e.x) || 0; vmouse.y = Number(e.y) || 0; }
       }
       (down ? mousePress : mouseRelease)('sdlmouse:' + which, which);
       return; }
     case 'wheel': {
-      if (isMenuOpen()) return;
+      if (isMenuBlockingInput()) return;
       fireMouse('wheel', 0, { deltaX: -(e.dx || 0) * 40, deltaY: -(e.dy || 0) * 40, wheelDelta: (e.dy || 0) * 120 });
       return; }
     case 'keydown': case 'keyup': {

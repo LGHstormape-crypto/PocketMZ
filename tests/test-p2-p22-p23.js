@@ -195,8 +195,8 @@ function testMvMenuBackupAndToggles() {
     ctx.window.PMZ_MENU.command('menu');
     assert.strictEqual(ctx.window.PMZ_MENU.state().open, true);
 
-    // Navigate to shader (index 10) and toggle to sharp, then compatMode (index 11)
-    for (let i = 0; i < 10; i++) sendKey('ArrowDown');
+    // Navigate to shader (index 9) and toggle to sharp, then compatMode (index 10)
+    for (let i = 0; i < 9; i++) sendKey('ArrowDown');
     sendKey('ArrowRight');
     assert.strictEqual(shaderApplied, 'sharp');
     sendKey('ArrowDown');
@@ -205,8 +205,8 @@ function testMvMenuBackupAndToggles() {
     assert.strictEqual(pj.shader, 'sharp');
     assert.strictEqual(pj.compatMode, true);
 
-    // Navigate to backups (index 12) -> select first backup -> confirm restore
-    for (let i = 0; i < 4; i++) sendKey('ArrowDown');
+    // Navigate to backups -> select first backup -> confirm restore
+    for (let i = 0; i < 5; i++) sendKey('ArrowDown');
     sendKey('Enter'); // backups page
     sendKey('Enter'); // askRestore page
     sendKey('ArrowDown'); // yes

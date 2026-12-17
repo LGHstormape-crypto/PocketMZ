@@ -629,6 +629,18 @@ function dualCheckCombo(btn, down, btnDown) {
   return false;
 }
 
+function isDualLiveSplitActive() {
+  const ls = globalThis.__pmzLiveSplit;
+  return !!(ls && ls.active);
+}
+
+function isDualQuickBarEnabled() {
+  const ls = globalThis.__pmzLiveSplit;
+  if (ls) return !!(ls.showCheats && ls.dsQuickBar);
+  const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+  return !!(m && m.settings && m.settings.showCheats && m.settings.dsQuickBar);
+}
+
 function dualHandleSysKey(e, btnDown) {
   if (!dualState.active) return false;
   const down = !!e.down;
@@ -642,7 +654,12 @@ function dualHandleSysKey(e, btnDown) {
     }
     if (e.key === 'back') {
       if (typeof isMenuOpen === 'function' && isMenuOpen()) {
-        dualMenuTapKey(27);
+        if (isDualLiveSplitActive()) {
+          const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+          if (m && typeof m.toggleLiveSplitFocus === 'function') m.toggleLiveSplitFocus();
+        } else {
+          dualMenuTapKey(27);
+        }
         dualState.dirty = true;
         dualState.forceFrames = 3;
         return true;
@@ -671,6 +688,7 @@ function dualHitButtonA(x, y) {
 }
 
 function dualHitQuickA(x, y) {
+  if (!isDualQuickBarEnabled()) return -1;
   if (y < DUAL_QUICK_Y || y > DUAL_QUICK_Y + DUAL_QUICK_H) return -1;
   for (let i = 0; i < DUAL_BTN_COUNT; i++) {
     const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
@@ -828,7 +846,12 @@ function dualParseMenuDom() {
     }
   };
   walk(box.children);
-  res.sig = res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
+  res.liveSplit = isDualLiveSplitActive();
+  const ls = globalThis.__pmzLiveSplit;
+  res.liveFocus = (ls && ls.focus) || 'cheat';
+  res.focusBanner = (ls && ls.focusBanner) || '';
+  res.closeLabel = (ls && ls.closeLabel) || '关闭同显';
+  res.sig = (res.liveSplit ? 'LS:' + res.liveFocus + '|' : '') + res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
   return res;
 }
 
@@ -870,6 +893,17 @@ function dualHandleMenuTouch(e) {
     dualState.menuDragActive = false;
     if (dualState.menuDragMoved > 18 || (now - dualState.menuDownAt) > 450) return;
     const hitY = dualState.menuDeadzoneBroken ? ty : dualState.menuAnchorY;
+    if (isDualLiveSplitActive() && hitY < 64) {
+      const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+      if (tx >= DUAL_W - 158) {
+        if (m && typeof m.exitLiveSplit === 'function') m.exitLiveSplit();
+      } else {
+        if (m && typeof m.toggleLiveSplitFocus === 'function') m.toggleLiveSplitFocus();
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
 
     const barY = DUAL_PANEL_H - 76;
     if (hitY >= barY) {
@@ -913,6 +947,15 @@ function dualHandleMenuTouch(e) {
       const first = Math.floor(dualState.menuScroll);
       const hitIdx = first + Math.floor((hitY - listY0) / rowH);
       if (hitIdx >= 0 && hitIdx < parsed.rows.length) {
+        if (parsed.liveSplit && parsed.liveFocus === 'game') {
+          const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+          if (m && typeof m.touchRowInGameFocus === 'function') {
+            m.touchRowInGameFocus(hitIdx);
+            dualState.dirty = true;
+            dualState.forceFrames = 3;
+            return;
+          }
+        }
         const curIdx = parsed.selIdx >= 0 ? parsed.selIdx : 0;
         const diff = hitIdx - curIdx;
         if (diff > 0) for (let i = 0; i < diff; i++) dualMenuTapKey(40);
@@ -983,7 +1026,7 @@ function dualHandleTouch(e) {
         dualState.forceFrames = 2;
         return;
       }
-      if (ty >= DUAL_QUICK_Y) {
+      if (ty >= (isDualQuickBarEnabled() ? DUAL_QUICK_Y : DUAL_BAR_Y)) {
         dualState.swallowUntilUp = true;
         return;
       }
@@ -1319,18 +1362,34 @@ function dualRedrawCanvas() {
     ctx.fillStyle = '#181a20';
     ctx.fillRect(0, 0, W, H);
 
-    ctx.fillStyle = '#1f2531';
+    ctx.fillStyle = parsed.liveSplit ? (parsed.liveFocus === 'game' ? '#1a202c' : '#284574') : '#1f2531';
     ctx.fillRect(0, 0, W, 62);
-    ctx.fillStyle = '#343e50';
+    ctx.fillStyle = parsed.liveSplit && parsed.liveFocus === 'cheat' ? '#5c9eff' : '#343e50';
     ctx.fillRect(0, 61, W, 1);
-    ctx.fillStyle = '#f2bd38';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText('PocketMZ 菜单  >  ' + parsed.title + '   [模式: ' + dualState.mode + ']', 28, 39);
-    ctx.fillStyle = '#9aa8bf';
-    ctx.font = '16px sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText('物理[返回]: 锁页/回上屏  |  R1+返回: 切模式', W - 24, 38);
-    ctx.textAlign = 'left';
+    if (parsed.liveSplit) {
+      ctx.fillStyle = parsed.liveFocus === 'game' ? '#cbd5e1' : '#ffffff';
+      ctx.font = 'bold 21px sans-serif';
+      ctx.fillText(parsed.focusBanner, 24, 39);
+      ctx.fillStyle = '#3b242c';
+      ctx.fillRect(W - 156, 10, 140, 42);
+      ctx.strokeStyle = '#7b3e4e';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(W - 156, 10, 140, 42);
+      ctx.fillStyle = '#ffd0db';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(parsed.closeLabel, W - 86, 37);
+      ctx.textAlign = 'left';
+    } else {
+      ctx.fillStyle = '#f2bd38';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.fillText('PocketMZ 菜单  >  ' + parsed.title + '   [模式: ' + dualState.mode + ']', 28, 39);
+      ctx.fillStyle = '#9aa8bf';
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('物理[返回]: 锁页/回上屏  |  R1+返回: 切模式', W - 24, 38);
+      ctx.textAlign = 'left';
+    }
 
     if (parsed.notes.length > 0) {
       ctx.fillStyle = '#9aa8bf';
@@ -1430,7 +1489,8 @@ function dualRedrawCanvas() {
   ctx.fillStyle = '#0d1118';
   ctx.fillRect(0, 0, W, H);
 
-  const padX = 16, padY = 16, padW = W - 32, padH = DUAL_QUICK_Y - 28;
+  const quickOn = isDualQuickBarEnabled();
+  const padX = 16, padY = 16, padW = W - 32, padH = (quickOn ? DUAL_QUICK_Y : DUAL_BAR_Y) - 28;
   ctx.fillStyle = '#141a24';
   ctx.fillRect(padX, padY, padW, padH);
   ctx.strokeStyle = '#2b3547';
@@ -1465,31 +1525,33 @@ function dualRedrawCanvas() {
     ctx.fill();
   }
 
-  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
-  const cState = cheatsApi && cheatsApi.state;
-  const cSpd = cheatsApi && typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : dualState.speed;
-  const qLabels = [
-    '倍速: ' + cSpd + 'x',
-    '快进: ' + (cState && cState.fastForward ? '开' : '关'),
-    '无敌: ' + (cState && cState.godMode ? '开' : '关'),
-    '穿墙: ' + (cState && cState.noclip ? '开' : '关'),
-    '满状态',
-  ];
-  const qActive = [cSpd > 1, !!(cState && cState.fastForward), !!(cState && cState.godMode), !!(cState && cState.noclip), false];
-  for (let i = 0; i < DUAL_BTN_COUNT; i++) {
-    const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
-    const on = qActive[i] || dualState.quickTouchBtn === i;
-    ctx.fillStyle = on ? '#284574' : '#18202c';
-    ctx.fillRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
-    ctx.strokeStyle = on ? '#5c9eff' : '#2b3547';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
-    ctx.fillStyle = on ? '#ffffff' : '#cbd5e1';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(qLabels[i], bx + DUAL_BTN_W / 2, DUAL_QUICK_Y + DUAL_QUICK_H / 2 + 6);
+  if (quickOn) {
+    const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+    const cState = cheatsApi && cheatsApi.state;
+    const cSpd = cheatsApi && typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : dualState.speed;
+    const qLabels = [
+      '倍速: ' + cSpd + 'x',
+      '快进: ' + (cState && cState.fastForward ? '开' : '关'),
+      '无敌: ' + (cState && cState.godMode ? '开' : '关'),
+      '穿墙: ' + (cState && cState.noclip ? '开' : '关'),
+      '满状态',
+    ];
+    const qActive = [cSpd > 1, !!(cState && cState.fastForward), !!(cState && cState.godMode), !!(cState && cState.noclip), false];
+    for (let i = 0; i < DUAL_BTN_COUNT; i++) {
+      const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
+      const on = qActive[i] || dualState.quickTouchBtn === i;
+      ctx.fillStyle = on ? '#284574' : '#18202c';
+      ctx.fillRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
+      ctx.strokeStyle = on ? '#5c9eff' : '#2b3547';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
+      ctx.fillStyle = on ? '#ffffff' : '#cbd5e1';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(qLabels[i], bx + DUAL_BTN_W / 2, DUAL_QUICK_Y + DUAL_QUICK_H / 2 + 6);
+    }
+    ctx.textAlign = 'left';
   }
-  ctx.textAlign = 'left';
 
   const labels = [
     '菜单',
@@ -1695,7 +1757,9 @@ function dualPresent(frameDrew) {
 
     const menuOpenNow = dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen());
     if (menuOpenNow) {
-      if (!dualState.hasMenuGameFreeze && !isGameOnBottom() && canCapture) {
+      if (isDualLiveSplitActive()) {
+        dualState.hasMenuGameFreeze = false;
+      } else if (!dualState.hasMenuGameFreeze && !isGameOnBottom() && canCapture) {
         dualCaptureRegionToTex('menuGameFreezeTex', DUAL_TOP_REG);
         dualState.menuGameFreezeFromGL = true;
         dualState.hasMenuGameFreeze = true;
