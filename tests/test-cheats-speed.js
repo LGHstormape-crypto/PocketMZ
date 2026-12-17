@@ -90,7 +90,11 @@ function createSandbox(opts) {
 
     function Scene_Title() {}
     Scene_Title.prototype.start = function() {};
-    function Scene_Map() {}
+    let refreshCount = 0;
+    function Scene_Map() {
+        this._goldWindow = { refresh() { refreshCount++; } };
+        this._statusWindow = { refresh() { refreshCount++; } };
+    }
     function Scene_Save() {}
     function Scene_Debug() {}
 
@@ -124,19 +128,22 @@ function createSandbox(opts) {
         isItemChoice() { return this._item; },
     };
 
-    const $gameParty = {
-        _gold: 100,
-        _members: [
-            { level: 3, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
-            { level: 5, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
-        ],
-        _gained: [],
-        members() { return this._members; },
-        gold() { return this._gold; },
-        gainGold(v) { this._gold += v; },
-        inBattle() { return false; },
-        gainItem(it, qty) { this._gained.push({ id: it.id, name: it.name, qty }); },
-    };
+    function Game_Party() {}
+    Game_Party.prototype.maxGold = function() { return 99999999; };
+    Game_Party.prototype.members = function() { return this._members; };
+    Game_Party.prototype.allMembers = function() { return this._allMembers || this._members; };
+    Game_Party.prototype.gold = function() { return this._gold; };
+    Game_Party.prototype.gainGold = function(v) { this._gold = Math.max(0, Math.min(this.maxGold(), this._gold + v)); };
+    Game_Party.prototype.inBattle = function() { return false; };
+    Game_Party.prototype.gainItem = function(it, qty) { this._gained.push({ id: it.id, name: it.name, qty }); };
+
+    const $gameParty = new Game_Party();
+    $gameParty._gold = 100;
+    $gameParty._members = [
+        { level: 3, maxLevel() { return 99; }, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
+        { level: 5, maxLevel() { return 99; }, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
+    ];
+    $gameParty._gained = [];
 
     const sandbox = {
         console,
@@ -173,9 +180,14 @@ function createSandbox(opts) {
         Game_Action,
         Game_Troop,
         Game_Player,
+        Game_Party,
         Window_Message,
         $gameMessage,
         $gameParty,
+        $gameSwitches: {},
+        $gameVariables: {},
+        getRefreshCount: () => refreshCount,
+        resetRefreshCount: () => { refreshCount = 0; },
         $dataItems: [
             null,
             { id: 1, name: 'Potion', itypeId: 1 },
@@ -473,15 +485,41 @@ function testMenuCheatSubmenuNavigation() {
         };
         sandbox.PMZ_MENU.show();
         assert.strictEqual(sandbox.PMZ_MENU.state().open, true);
-        // Move down to "cheats" (index 1) and enter
+        // Move down to "cheats" (index 1) and enter -> Tab 0 is now Resources!
         sendKey('ArrowDown');
         sendKey('Enter');
         assert.strictEqual(sandbox.PMZ_MENU.state().page, 'cheats');
         assert.strictEqual(sandbox.PMZ_MENU.state().cheatTab, 0);
-        // Switch tab via PageDown
+
+        // Open custom gold numpad (index 1 in Tab 0)
+        sendKey('ArrowDown');
+        sendKey('Enter');
+        assert.strictEqual(sandbox.PMZ_MENU.state().page, 'numpad');
+        // Test numpad input: 5, 00, x10k -> 5,000,000 -> backspace -> 500,000 -> clear -> 5 -> x100m -> 500,000,000
+        sandbox.PMZ_MENU.numpad.press('5');
+        sandbox.PMZ_MENU.numpad.press('00');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 500);
+        sandbox.PMZ_MENU.numpad.press('x10k');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 5000000);
+        sandbox.PMZ_MENU.numpad.press('back');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 500000);
+        sandbox.PMZ_MENU.numpad.press('clear');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 0);
+        sandbox.PMZ_MENU.numpad.press('5');
+        sandbox.PMZ_MENU.numpad.press('x100m');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 500000000);
+        // Overflow clamp to 999,999,999,999
+        sandbox.PMZ_MENU.numpad.press('x10k');
+        assert.strictEqual(sandbox.PMZ_MENU.numpad.value(), 999999999999);
+        // Cancel back to cheats
+        sendKey('Escape');
+        assert.strictEqual(sandbox.PMZ_MENU.state().page, 'cheats');
+
+        // Switch to Tab 2 (Battle & Survival) via PageDown x2
         sendKey('PageDown');
-        assert.strictEqual(sandbox.PMZ_MENU.state().cheatTab, 1);
-        // Toggle godMode (tab 1: 0=_tab, 1=fullHeal, 2=godMode)
+        sendKey('PageDown');
+        assert.strictEqual(sandbox.PMZ_MENU.state().cheatTab, 2);
+        // Toggle godMode (tab 2: 0=_tab, 1=fullHeal, 2=godMode)
         sendKey('ArrowDown');
         sendKey('ArrowDown');
         sendKey('Enter');
@@ -496,6 +534,38 @@ function testMenuCheatSubmenuNavigation() {
     }
 }
 
+function testLargeGoldAndWindowRefresh() {
+    const ctx = createSandbox({ isMZ: false });
+    try {
+        const { sandbox } = ctx;
+        const { PMZ_CHEATS, $gameParty, SceneManager, Scene_Debug } = sandbox;
+        sandbox.resetRefreshCount();
+
+        // 500,000,000 exceeds default maxGold (99,999,999) and must not be truncated
+        PMZ_CHEATS.actions.setGold(500000000);
+        assert.strictEqual($gameParty.gold(), 500000000, 'setGold must bypass 99,999,999 maxGold');
+        assert.ok(sandbox.getRefreshCount() >= 2, 'Scene windows must be refreshed after gold edit');
+
+        // 999,999,999,999 via addGold
+        PMZ_CHEATS.actions.setGold(0);
+        PMZ_CHEATS.actions.addGold(999999999999);
+        assert.strictEqual($gameParty.gold(), 999999999999, 'addGold must support 12-digit cap');
+
+        // Fallback to allMembers() when members() is empty
+        $gameParty._allMembers = [$gameParty._members[0]];
+        $gameParty._members = [];
+        const okLv = PMZ_CHEATS.actions.addPartyLevel(2);
+        assert.strictEqual(okLv, true, 'addPartyLevel must fall back to allMembers()');
+        assert.strictEqual($gameParty._allMembers[0].level, 5);
+
+        // Custom variable currency game can jump to Scene_Debug
+        assert.strictEqual(PMZ_CHEATS.actions.openDebug(), true);
+        assert.strictEqual(SceneManager._pushed, Scene_Debug);
+    } finally {
+        ctx.cleanup();
+    }
+}
+
 (async function main() {
     testBattleExploreAndItems(false);
     testBattleExploreAndItems(true);
@@ -505,5 +575,6 @@ function testMenuCheatSubmenuNavigation() {
     testDialogueFastForward(true);
     await testPreCheatSnapshot();
     testMenuCheatSubmenuNavigation();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, menu nav)');
+    testLargeGoldAndWindowRefresh();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, menu nav, numpad & large gold)');
 })();

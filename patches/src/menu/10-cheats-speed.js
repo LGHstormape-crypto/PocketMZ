@@ -232,26 +232,96 @@
         SceneManager.push(Scene_Debug);
         return true;
     };
-    const addGold = (amt, setMax) => {
-        if (!window.$gameParty || typeof $gameParty.gainGold !== "function") { toast(L.cheatNoParty); return false; }
-        triggerPreCheatSnapshot();
-        const delta = setMax ? Math.max(0, 999999 - (typeof $gameParty.gold === "function" ? $gameParty.gold() : 0)) : amt;
-        $gameParty.gainGold(delta);
-        toast(L.cheatDone);
+    const GOLD_CAP = 999999999999;
+    const formatComma = n => String(Math.max(0, Math.floor(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const safePreCheat = () => { try { triggerPreCheatSnapshot(); } catch (e) {} };
+    let pmzCustomMaxGold = 0;
+    const ensureMaxGold = targetGold => {
+        if (!(targetGold > 0) || !window.Game_Party || !Game_Party.prototype) return;
+        const curCap = window.$gameParty && typeof $gameParty.maxGold === "function" ? ($gameParty.maxGold() || 0) : 0;
+        if (targetGold <= curCap && targetGold <= pmzCustomMaxGold) return;
+        pmzCustomMaxGold = Math.min(GOLD_CAP, Math.max(pmzCustomMaxGold, Math.floor(targetGold)));
+        if (typeof Game_Party.prototype.maxGold === "function" && !Game_Party.prototype.maxGold._pmzMaxGold) {
+            const _origMaxGold = Game_Party.prototype.maxGold;
+            const wrapped = function() {
+                const orig = _origMaxGold.apply(this, arguments);
+                return Math.max(Number(orig) || 0, pmzCustomMaxGold);
+            };
+            wrapped._pmzMaxGold = true;
+            Game_Party.prototype.maxGold = wrapped;
+        }
+    };
+    const refreshSceneWindows = () => {
+        try {
+            const sc = window.SceneManager && SceneManager._scene;
+            if (!sc) return;
+            const seen = new Set();
+            const tryRefresh = w => {
+                if (!w || seen.has(w)) return;
+                seen.add(w);
+                if (typeof w.refresh === "function") { try { w.refresh(); } catch (e) {} }
+            };
+            for (const k of ["_goldWindow", "_statusWindow", "_itemWindow", "_commandWindow", "_helpWindow"]) {
+                if (sc[k]) tryRefresh(sc[k]);
+            }
+            const wl = sc._windowLayer && sc._windowLayer.children;
+            if (Array.isArray(wl)) wl.forEach(tryRefresh);
+            if (Array.isArray(sc.children)) sc.children.forEach(tryRefresh);
+        } catch (e) {}
+    };
+    const applyGoldTarget = (target, toastText) => {
+        const clamped = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(target) || 0)));
+        ensureMaxGold(clamped);
+        const cur = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        if (typeof $gameParty.gainGold === "function") {
+            $gameParty.gainGold(clamped - cur);
+        }
+        const after = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        if (after !== clamped && "$gameParty" in window && typeof $gameParty._gold === "number") {
+            $gameParty._gold = clamped;
+        }
+        refreshSceneWindows();
+        toast(toastText || L.cheatDone);
         return true;
     };
+    const addGold = (amt, setMax) => {
+        if (!window.$gameParty || (typeof $gameParty.gainGold !== "function" && typeof $gameParty._gold !== "number")) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const cur = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        const target = setMax ? Math.max(cur, 999999) : cur + (Number(amt) || 0);
+        const delta = Math.max(0, Math.min(GOLD_CAP, Math.floor(target)) - cur);
+        return applyGoldTarget(target, amt > 0 && !setMax ? L.goldAdded(formatComma(delta)) : L.cheatDone);
+    };
+    const setGold = amt => {
+        if (!window.$gameParty || (typeof $gameParty.gainGold !== "function" && typeof $gameParty._gold !== "number")) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const target = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(amt) || 0)));
+        return applyGoldTarget(target, L.goldSet(formatComma(target)));
+    };
+    const getPartyMembers = () => {
+        if (!window.$gameParty) return [];
+        const m = typeof $gameParty.members === "function" ? $gameParty.members() : null;
+        if (Array.isArray(m) && m.length) return m;
+        const all = typeof $gameParty.allMembers === "function" ? $gameParty.allMembers() : null;
+        return Array.isArray(all) ? all : [];
+    };
     const addPartyLevel = delta => {
-        if (!window.$gameParty || typeof $gameParty.members !== "function" || !$gameParty.members().length) { toast(L.cheatNoParty); return false; }
-        triggerPreCheatSnapshot();
-        for (const a of $gameParty.members()) {
-            if (a && typeof a.changeLevel === "function") a.changeLevel((a.level | 0) + delta, false);
+        const list = getPartyMembers();
+        if (!list.length) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        for (const a of list) {
+            if (!a || typeof a.changeLevel !== "function") continue;
+            const maxLv = typeof a.maxLevel === "function" ? (a.maxLevel() | 0) : 99;
+            const nextLv = Math.max(1, Math.min(maxLv > 0 ? maxLv : 99, (a.level | 0) + delta));
+            a.changeLevel(nextLv, false);
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return true;
     };
     const grantConsumables = qty => {
         if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !Array.isArray(window.$dataItems)) { toast(L.cheatNoParty); return 0; }
-        triggerPreCheatSnapshot();
+        safePreCheat();
         let n = 0;
         for (let i = 1; i < $dataItems.length; i++) {
             const it = $dataItems[i];
@@ -260,12 +330,13 @@
             $gameParty.gainItem(it, qty);
             n++;
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return n;
     };
     const grantEquips = qty => {
         if (!window.$gameParty || typeof $gameParty.gainItem !== "function") { toast(L.cheatNoParty); return 0; }
-        triggerPreCheatSnapshot();
+        safePreCheat();
         let n = 0;
         for (const list of [window.$dataWeapons, window.$dataArmors]) {
             if (!Array.isArray(list)) continue;
@@ -276,13 +347,14 @@
                 n++;
             }
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return n;
     };
 
     window.PMZ_CHEATS = {
         state: cheats,
-        actions: { fullHeal, forceSave, openDebug, addGold, addPartyLevel, grantConsumables, grantEquips },
+        actions: { fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips },
         triggerPreCheatSnapshot,
         isPreCheatDone: () => preCheatSnapDone,
         setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },

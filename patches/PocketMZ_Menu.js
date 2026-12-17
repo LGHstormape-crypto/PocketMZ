@@ -42,7 +42,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
         reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
         cheats: "補助 / チート", cheatTab: "カテゴリ",
-        cheatTabs: ["速度・補助", "戦闘・生存", "探索・救済", "所持品・強化"],
+        cheatTabs: ["所持品・強化", "速度・補助", "戦闘・生存", "探索・救済"],
+        customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
+        curGold: "現在の所持金：", numAdd: "増加 (+)", numSet: "設定 (=)", numBack: "戻る", numClear: "クリア", numCancel: "閉じる",
+        num10k: "×1万", num100m: "×1億", goldAdded: v => "所持金 +" + v, goldSet: v => "所持金を設定: " + v,
+        numKeys: "↑↓←→ 移動 · A 入力/決定 · B 戻る",
         fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
         dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
         noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
@@ -68,7 +72,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
         reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
         cheats: "Assist / Cheats", cheatTab: "Category",
-        cheatTabs: ["Speed & Assist", "Battle & Survival", "Explore & Unstuck", "Resources"],
+        cheatTabs: ["Resources", "Speed & Assist", "Battle & Survival", "Explore & Unstuck"],
+        customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
+        curGold: "Current gold: ", numAdd: "Add (+)", numSet: "Set (=)", numBack: "Back", numClear: "Clear", numCancel: "Cancel",
+        num10k: "×10K", num100m: "×100M", goldAdded: v => "Gold +" + v, goldSet: v => "Gold set to " + v,
+        numKeys: "↑↓←→ Move · A Input/OK · B Back",
         fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
         dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
         noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
@@ -94,7 +102,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
         reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
         cheats: "辅助 / 金手指", cheatTab: "分类",
-        cheatTabs: ["速度与辅助", "战斗与生存", "探索与防卡关", "资源修改"],
+        cheatTabs: ["资源修改", "速度与辅助", "战斗与生存", "探索与防卡关"],
+        customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
+        curGold: "当前金钱：", numAdd: "增加 (+)", numSet: "设为 (=)", numBack: "退格", numClear: "清空", numCancel: "取消",
+        num10k: "×1万", num100m: "×1亿", goldAdded: v => "金钱已增加 " + v, goldSet: v => "金钱已设为 " + v,
+        numKeys: "↑↓←→ 移动 · A 输入/确认 · B 返回",
         fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
         dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
         noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
@@ -192,6 +204,12 @@
         "#pmzMenu .row.sel{background:#4f8cff;color:#fff}#pmzMenu .v{color:#9aa3b5;text-align:right}#pmzMenu .row.sel .v{color:#fff}#pmzMenu .keys{margin-top:8px;font-size:12px;color:#9aa3b5}" +
         "#pmzMenu .list{overflow-y:auto;min-height:0;flex:1 1 auto}#pmzMenu .list .row{padding:3px 10px;font-size:14px}#pmzMenu .row.dim{opacity:.45}" +
         "#pmzMenu .note{margin-top:6px;font-size:12px;color:#9aa3b5}" +
+        "#pmzMenu .numcur{font-size:13px;color:#9aa3b5;margin-bottom:4px}" +
+        "#pmzMenu .numdisp{padding:6px 10px;margin-bottom:8px;background:#11141c;border:1px solid #2e3446;border-radius:5px;font-size:18px;font-weight:bold;color:#fff;text-align:right;letter-spacing:0.5px}" +
+        "#pmzMenu .numgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}" +
+        "#pmzMenu .numbtn{padding:7px 2px;text-align:center;background:#262b38;border:1px solid #353c4f;border-radius:5px;font-size:13px;color:#e8eaf0;cursor:pointer;user-select:none}" +
+        "#pmzMenu .numbtn.sel{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:bold}" +
+        "#pmzMenu .numbtn.act{background:#2d3b54}" +
         "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
 
     const toast = (() => {
@@ -535,26 +553,96 @@
         SceneManager.push(Scene_Debug);
         return true;
     };
-    const addGold = (amt, setMax) => {
-        if (!window.$gameParty || typeof $gameParty.gainGold !== "function") { toast(L.cheatNoParty); return false; }
-        triggerPreCheatSnapshot();
-        const delta = setMax ? Math.max(0, 999999 - (typeof $gameParty.gold === "function" ? $gameParty.gold() : 0)) : amt;
-        $gameParty.gainGold(delta);
-        toast(L.cheatDone);
+    const GOLD_CAP = 999999999999;
+    const formatComma = n => String(Math.max(0, Math.floor(Number(n) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const safePreCheat = () => { try { triggerPreCheatSnapshot(); } catch (e) {} };
+    let pmzCustomMaxGold = 0;
+    const ensureMaxGold = targetGold => {
+        if (!(targetGold > 0) || !window.Game_Party || !Game_Party.prototype) return;
+        const curCap = window.$gameParty && typeof $gameParty.maxGold === "function" ? ($gameParty.maxGold() || 0) : 0;
+        if (targetGold <= curCap && targetGold <= pmzCustomMaxGold) return;
+        pmzCustomMaxGold = Math.min(GOLD_CAP, Math.max(pmzCustomMaxGold, Math.floor(targetGold)));
+        if (typeof Game_Party.prototype.maxGold === "function" && !Game_Party.prototype.maxGold._pmzMaxGold) {
+            const _origMaxGold = Game_Party.prototype.maxGold;
+            const wrapped = function() {
+                const orig = _origMaxGold.apply(this, arguments);
+                return Math.max(Number(orig) || 0, pmzCustomMaxGold);
+            };
+            wrapped._pmzMaxGold = true;
+            Game_Party.prototype.maxGold = wrapped;
+        }
+    };
+    const refreshSceneWindows = () => {
+        try {
+            const sc = window.SceneManager && SceneManager._scene;
+            if (!sc) return;
+            const seen = new Set();
+            const tryRefresh = w => {
+                if (!w || seen.has(w)) return;
+                seen.add(w);
+                if (typeof w.refresh === "function") { try { w.refresh(); } catch (e) {} }
+            };
+            for (const k of ["_goldWindow", "_statusWindow", "_itemWindow", "_commandWindow", "_helpWindow"]) {
+                if (sc[k]) tryRefresh(sc[k]);
+            }
+            const wl = sc._windowLayer && sc._windowLayer.children;
+            if (Array.isArray(wl)) wl.forEach(tryRefresh);
+            if (Array.isArray(sc.children)) sc.children.forEach(tryRefresh);
+        } catch (e) {}
+    };
+    const applyGoldTarget = (target, toastText) => {
+        const clamped = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(target) || 0)));
+        ensureMaxGold(clamped);
+        const cur = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        if (typeof $gameParty.gainGold === "function") {
+            $gameParty.gainGold(clamped - cur);
+        }
+        const after = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        if (after !== clamped && "$gameParty" in window && typeof $gameParty._gold === "number") {
+            $gameParty._gold = clamped;
+        }
+        refreshSceneWindows();
+        toast(toastText || L.cheatDone);
         return true;
     };
+    const addGold = (amt, setMax) => {
+        if (!window.$gameParty || (typeof $gameParty.gainGold !== "function" && typeof $gameParty._gold !== "number")) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const cur = typeof $gameParty.gold === "function" ? (Number($gameParty.gold()) || 0) : (Number($gameParty._gold) || 0);
+        const target = setMax ? Math.max(cur, 999999) : cur + (Number(amt) || 0);
+        const delta = Math.max(0, Math.min(GOLD_CAP, Math.floor(target)) - cur);
+        return applyGoldTarget(target, amt > 0 && !setMax ? L.goldAdded(formatComma(delta)) : L.cheatDone);
+    };
+    const setGold = amt => {
+        if (!window.$gameParty || (typeof $gameParty.gainGold !== "function" && typeof $gameParty._gold !== "number")) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const target = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(amt) || 0)));
+        return applyGoldTarget(target, L.goldSet(formatComma(target)));
+    };
+    const getPartyMembers = () => {
+        if (!window.$gameParty) return [];
+        const m = typeof $gameParty.members === "function" ? $gameParty.members() : null;
+        if (Array.isArray(m) && m.length) return m;
+        const all = typeof $gameParty.allMembers === "function" ? $gameParty.allMembers() : null;
+        return Array.isArray(all) ? all : [];
+    };
     const addPartyLevel = delta => {
-        if (!window.$gameParty || typeof $gameParty.members !== "function" || !$gameParty.members().length) { toast(L.cheatNoParty); return false; }
-        triggerPreCheatSnapshot();
-        for (const a of $gameParty.members()) {
-            if (a && typeof a.changeLevel === "function") a.changeLevel((a.level | 0) + delta, false);
+        const list = getPartyMembers();
+        if (!list.length) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        for (const a of list) {
+            if (!a || typeof a.changeLevel !== "function") continue;
+            const maxLv = typeof a.maxLevel === "function" ? (a.maxLevel() | 0) : 99;
+            const nextLv = Math.max(1, Math.min(maxLv > 0 ? maxLv : 99, (a.level | 0) + delta));
+            a.changeLevel(nextLv, false);
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return true;
     };
     const grantConsumables = qty => {
         if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !Array.isArray(window.$dataItems)) { toast(L.cheatNoParty); return 0; }
-        triggerPreCheatSnapshot();
+        safePreCheat();
         let n = 0;
         for (let i = 1; i < $dataItems.length; i++) {
             const it = $dataItems[i];
@@ -563,12 +651,13 @@
             $gameParty.gainItem(it, qty);
             n++;
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return n;
     };
     const grantEquips = qty => {
         if (!window.$gameParty || typeof $gameParty.gainItem !== "function") { toast(L.cheatNoParty); return 0; }
-        triggerPreCheatSnapshot();
+        safePreCheat();
         let n = 0;
         for (const list of [window.$dataWeapons, window.$dataArmors]) {
             if (!Array.isArray(list)) continue;
@@ -579,13 +668,14 @@
                 n++;
             }
         }
+        refreshSceneWindows();
         toast(L.cheatDone);
         return n;
     };
 
     window.PMZ_CHEATS = {
         state: cheats,
-        actions: { fullHeal, forceSave, openDebug, addGold, addPartyLevel, grantConsumables, grantEquips },
+        actions: { fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips },
         triggerPreCheatSnapshot,
         isPreCheatDone: () => preCheatSnapDone,
         setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },
@@ -819,9 +909,39 @@
         writeGptk();
     };
 
-    // pages: main | cheats | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    // pages: main | cheats | numpad | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
     let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
-    let r1Held = false;
+    let r1Held = false, numStr = "", numCur = 0;
+    const NUM_KEYS = () => [
+        { k: "1", t: "1" }, { k: "2", t: "2" }, { k: "3", t: "3" }, { k: "4", t: "4" }, { k: "5", t: "5" }, { k: "x10k", t: L.num10k, act: true },
+        { k: "6", t: "6" }, { k: "7", t: "7" }, { k: "8", t: "8" }, { k: "9", t: "9" }, { k: "0", t: "0" }, { k: "00", t: "00" },
+        { k: "x100m", t: L.num100m, act: true }, { k: "back", t: L.numBack, act: true }, { k: "clear", t: L.numClear, act: true },
+        { k: "add", t: L.numAdd, act: true }, { k: "set", t: L.numSet, act: true }, { k: "cancel", t: L.numCancel, act: true },
+    ];
+    const numValue = () => {
+        if (!numStr) return 0;
+        const n = Number(numStr);
+        return isFinite(n) ? Math.min(GOLD_CAP, Math.max(0, Math.floor(n))) : GOLD_CAP;
+    };
+    const numPress = k => {
+        if (k === "cancel") { page = "cheats"; return; }
+        if (k === "clear") { numStr = ""; return; }
+        if (k === "back") { numStr = numStr.slice(0, -1); return; }
+        if (k === "add") { addGold(numValue()); page = "cheats"; return; }
+        if (k === "set") { setGold(numValue()); page = "cheats"; return; }
+        if (k === "x10k" || k === "x100m") {
+            const mul = k === "x10k" ? 10000 : 100000000;
+            const cur = numValue();
+            const next = Math.min(GOLD_CAP, (cur > 0 ? cur : 1) * mul);
+            numStr = String(next);
+            return;
+        }
+        const cand = (numStr === "0" ? "" : numStr) + k;
+        if (cand.length <= 12) {
+            const n = Number(cand);
+            numStr = n > GOLD_CAP ? String(GOLD_CAP) : cand.replace(/^0+(?=\d)/, "");
+        }
+    };
     const items = () => [
         { k: "resume", label: L.resume },
         { k: "cheats", label: L.cheats },
@@ -847,10 +967,22 @@
         const head = { k: "_tab", label: L.cheatTab, v: L.cheatTabs[cheatTab] };
         if (cheatTab === 0) return [
             head,
+            { k: "customGold", label: L.customGold, act: true },
+            { k: "gold10k", label: L.gold10k, act: true },
+            { k: "gold100k", label: L.gold100k, act: true },
+            { k: "goldMax", label: L.goldMax, act: true },
+            { k: "lv1", label: L.lv1, act: true },
+            { k: "lv5", label: L.lv5, act: true },
+            { k: "items10", label: L.items10, act: true },
+            { k: "equips1", label: L.equips1, act: true },
+            { k: "openDebug", label: L.varGoldHint, act: true },
+        ];
+        if (cheatTab === 1) return [
+            head,
             { k: "speed", label: L.speed, v: "×" + speed },
             { k: "fastForward", label: L.fastForward, v: cheats.fastForward ? L.on : L.off },
         ];
-        if (cheatTab === 1) return [
+        if (cheatTab === 2) return [
             head,
             { k: "fullHeal", label: L.fullHeal, act: true },
             { k: "godMode", label: L.godMode, v: cheats.godMode ? L.on : L.off },
@@ -859,23 +991,13 @@
             { k: "expMult", label: L.expMult, v: "×" + cheats.expMult },
             { k: "goldMult", label: L.goldMult, v: "×" + cheats.goldMult },
         ];
-        if (cheatTab === 2) return [
+        return [
             head,
             { k: "noclip", label: L.noclip, v: cheats.noclip ? L.on : L.off },
             { k: "moveBoost", label: L.moveBoost, v: cheats.moveBoost ? "+" + cheats.moveBoost : L.moveNormal },
             { k: "noEncounter", label: L.noEncounter, v: cheats.noEncounter ? L.on : L.off },
             { k: "forceSave", label: L.forceSave, act: true },
             { k: "openDebug", label: L.openDebug, act: true },
-        ];
-        return [
-            head,
-            { k: "gold10k", label: L.gold10k, act: true },
-            { k: "gold100k", label: L.gold100k, act: true },
-            { k: "goldMax", label: L.goldMax, act: true },
-            { k: "lv1", label: L.lv1, act: true },
-            { k: "lv5", label: L.lv5, act: true },
-            { k: "items10", label: L.items10, act: true },
-            { k: "equips1", label: L.equips1, act: true },
         ];
     };
     // key mapping page: selectable rows first, then greyed fixed rows
@@ -903,6 +1025,7 @@
         box.textContent = "";
         const h = document.createElement("h1");
         h.textContent = page === "prebuild" ? L.prebuild
+            : page === "numpad" ? L.customGold
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "askRestore" ? L.backups
             : page === "keymap" || page === "askReset" ? L.keymap
@@ -922,6 +1045,19 @@
         } else if (page === "backups") {
             if (!backups.length) say(box, L.noBackups);
             backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
+        } else if (page === "numpad") {
+            const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
+            const cur = document.createElement("div"); cur.className = "numcur"; cur.textContent = L.curGold + formatComma(curG); box.appendChild(cur);
+            const disp = document.createElement("div"); disp.className = "numdisp"; disp.textContent = formatComma(numValue()); box.appendChild(disp);
+            const grid = document.createElement("div"); grid.className = "numgrid"; box.appendChild(grid);
+            NUM_KEYS().forEach((nk, i) => {
+                const btn = document.createElement("div");
+                btn.className = "numbtn" + (nk.act ? " act" : "") + (i === numCur ? " sel" : "");
+                if (!btn.dataset) btn.dataset = {};
+                btn.dataset.nidx = String(i);
+                btn.textContent = nk.t;
+                grid.appendChild(btn);
+            });
         } else if (page === "cheats") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             const clist = cheatItems();
@@ -946,7 +1082,7 @@
             if (sel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         }
-        const k = document.createElement("div"); k.className = "keys"; k.textContent = L.keys; box.appendChild(k);
+        const k = document.createElement("div"); k.className = "keys"; k.textContent = page === "numpad" ? L.numKeys : L.keys; box.appendChild(k);
     };
     const show = () => {
         if (!layer) {
@@ -957,7 +1093,13 @@
                 if (!open) return;
                 if (e.target === layer) {
                     if (page === "main") hide();
-                    else { page = page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    else { page = page === "numpad" ? "cheats" : page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    return;
+                }
+                const nbtn = e.target && e.target.closest ? e.target.closest(".numbtn") : null;
+                if (page === "numpad" && nbtn && nbtn.dataset && nbtn.dataset.nidx !== undefined) {
+                    const nidx = parseInt(nbtn.dataset.nidx, 10);
+                    if (isFinite(nidx)) { numCur = nidx; numPress(NUM_KEYS()[nidx].k); draw(); }
                     return;
                 }
                 const el = e.target && e.target.closest ? e.target.closest(".row") : null;
@@ -1010,6 +1152,7 @@
         else if (k === "noEncounter") cheats.noEncounter = !cheats.noEncounter;
         else if (isSubmit) {
             if (k === "fullHeal") fullHeal();
+            else if (k === "customGold") { numStr = ""; numCur = 0; page = "numpad"; }
             else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
             else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
             else if (k === "gold10k") addGold(10000);
@@ -1077,6 +1220,16 @@
             else if (k === "ArrowDown" && n) bsel = (bsel + 1) % n;
             else if (k === "Escape") page = "main";
             else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
+            draw(); return;
+        }
+        if (page === "numpad") {
+            const keys = NUM_KEYS();
+            if (k === "ArrowLeft") numCur = (numCur + keys.length - 1) % keys.length;
+            else if (k === "ArrowRight") numCur = (numCur + 1) % keys.length;
+            else if (k === "ArrowUp") numCur = (numCur + keys.length - 6) % keys.length;
+            else if (k === "ArrowDown") numCur = (numCur + 6) % keys.length;
+            else if (k === "Escape") page = "cheats";
+            else if (isOk(k)) numPress(keys[numCur].k);
             draw(); return;
         }
         if (page === "cheats") {
@@ -1302,5 +1455,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

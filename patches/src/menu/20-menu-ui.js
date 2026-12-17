@@ -77,9 +77,39 @@
         writeGptk();
     };
 
-    // pages: main | cheats | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    // pages: main | cheats | numpad | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
     let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
-    let r1Held = false;
+    let r1Held = false, numStr = "", numCur = 0;
+    const NUM_KEYS = () => [
+        { k: "1", t: "1" }, { k: "2", t: "2" }, { k: "3", t: "3" }, { k: "4", t: "4" }, { k: "5", t: "5" }, { k: "x10k", t: L.num10k, act: true },
+        { k: "6", t: "6" }, { k: "7", t: "7" }, { k: "8", t: "8" }, { k: "9", t: "9" }, { k: "0", t: "0" }, { k: "00", t: "00" },
+        { k: "x100m", t: L.num100m, act: true }, { k: "back", t: L.numBack, act: true }, { k: "clear", t: L.numClear, act: true },
+        { k: "add", t: L.numAdd, act: true }, { k: "set", t: L.numSet, act: true }, { k: "cancel", t: L.numCancel, act: true },
+    ];
+    const numValue = () => {
+        if (!numStr) return 0;
+        const n = Number(numStr);
+        return isFinite(n) ? Math.min(GOLD_CAP, Math.max(0, Math.floor(n))) : GOLD_CAP;
+    };
+    const numPress = k => {
+        if (k === "cancel") { page = "cheats"; return; }
+        if (k === "clear") { numStr = ""; return; }
+        if (k === "back") { numStr = numStr.slice(0, -1); return; }
+        if (k === "add") { addGold(numValue()); page = "cheats"; return; }
+        if (k === "set") { setGold(numValue()); page = "cheats"; return; }
+        if (k === "x10k" || k === "x100m") {
+            const mul = k === "x10k" ? 10000 : 100000000;
+            const cur = numValue();
+            const next = Math.min(GOLD_CAP, (cur > 0 ? cur : 1) * mul);
+            numStr = String(next);
+            return;
+        }
+        const cand = (numStr === "0" ? "" : numStr) + k;
+        if (cand.length <= 12) {
+            const n = Number(cand);
+            numStr = n > GOLD_CAP ? String(GOLD_CAP) : cand.replace(/^0+(?=\d)/, "");
+        }
+    };
     const items = () => [
         { k: "resume", label: L.resume },
         { k: "cheats", label: L.cheats },
@@ -105,10 +135,22 @@
         const head = { k: "_tab", label: L.cheatTab, v: L.cheatTabs[cheatTab] };
         if (cheatTab === 0) return [
             head,
+            { k: "customGold", label: L.customGold, act: true },
+            { k: "gold10k", label: L.gold10k, act: true },
+            { k: "gold100k", label: L.gold100k, act: true },
+            { k: "goldMax", label: L.goldMax, act: true },
+            { k: "lv1", label: L.lv1, act: true },
+            { k: "lv5", label: L.lv5, act: true },
+            { k: "items10", label: L.items10, act: true },
+            { k: "equips1", label: L.equips1, act: true },
+            { k: "openDebug", label: L.varGoldHint, act: true },
+        ];
+        if (cheatTab === 1) return [
+            head,
             { k: "speed", label: L.speed, v: "×" + speed },
             { k: "fastForward", label: L.fastForward, v: cheats.fastForward ? L.on : L.off },
         ];
-        if (cheatTab === 1) return [
+        if (cheatTab === 2) return [
             head,
             { k: "fullHeal", label: L.fullHeal, act: true },
             { k: "godMode", label: L.godMode, v: cheats.godMode ? L.on : L.off },
@@ -117,23 +159,13 @@
             { k: "expMult", label: L.expMult, v: "×" + cheats.expMult },
             { k: "goldMult", label: L.goldMult, v: "×" + cheats.goldMult },
         ];
-        if (cheatTab === 2) return [
+        return [
             head,
             { k: "noclip", label: L.noclip, v: cheats.noclip ? L.on : L.off },
             { k: "moveBoost", label: L.moveBoost, v: cheats.moveBoost ? "+" + cheats.moveBoost : L.moveNormal },
             { k: "noEncounter", label: L.noEncounter, v: cheats.noEncounter ? L.on : L.off },
             { k: "forceSave", label: L.forceSave, act: true },
             { k: "openDebug", label: L.openDebug, act: true },
-        ];
-        return [
-            head,
-            { k: "gold10k", label: L.gold10k, act: true },
-            { k: "gold100k", label: L.gold100k, act: true },
-            { k: "goldMax", label: L.goldMax, act: true },
-            { k: "lv1", label: L.lv1, act: true },
-            { k: "lv5", label: L.lv5, act: true },
-            { k: "items10", label: L.items10, act: true },
-            { k: "equips1", label: L.equips1, act: true },
         ];
     };
     // key mapping page: selectable rows first, then greyed fixed rows
@@ -161,6 +193,7 @@
         box.textContent = "";
         const h = document.createElement("h1");
         h.textContent = page === "prebuild" ? L.prebuild
+            : page === "numpad" ? L.customGold
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "askRestore" ? L.backups
             : page === "keymap" || page === "askReset" ? L.keymap
@@ -180,6 +213,19 @@
         } else if (page === "backups") {
             if (!backups.length) say(box, L.noBackups);
             backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
+        } else if (page === "numpad") {
+            const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
+            const cur = document.createElement("div"); cur.className = "numcur"; cur.textContent = L.curGold + formatComma(curG); box.appendChild(cur);
+            const disp = document.createElement("div"); disp.className = "numdisp"; disp.textContent = formatComma(numValue()); box.appendChild(disp);
+            const grid = document.createElement("div"); grid.className = "numgrid"; box.appendChild(grid);
+            NUM_KEYS().forEach((nk, i) => {
+                const btn = document.createElement("div");
+                btn.className = "numbtn" + (nk.act ? " act" : "") + (i === numCur ? " sel" : "");
+                if (!btn.dataset) btn.dataset = {};
+                btn.dataset.nidx = String(i);
+                btn.textContent = nk.t;
+                grid.appendChild(btn);
+            });
         } else if (page === "cheats") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             const clist = cheatItems();
@@ -204,7 +250,7 @@
             if (sel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         }
-        const k = document.createElement("div"); k.className = "keys"; k.textContent = L.keys; box.appendChild(k);
+        const k = document.createElement("div"); k.className = "keys"; k.textContent = page === "numpad" ? L.numKeys : L.keys; box.appendChild(k);
     };
     const show = () => {
         if (!layer) {
@@ -215,7 +261,13 @@
                 if (!open) return;
                 if (e.target === layer) {
                     if (page === "main") hide();
-                    else { page = page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    else { page = page === "numpad" ? "cheats" : page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    return;
+                }
+                const nbtn = e.target && e.target.closest ? e.target.closest(".numbtn") : null;
+                if (page === "numpad" && nbtn && nbtn.dataset && nbtn.dataset.nidx !== undefined) {
+                    const nidx = parseInt(nbtn.dataset.nidx, 10);
+                    if (isFinite(nidx)) { numCur = nidx; numPress(NUM_KEYS()[nidx].k); draw(); }
                     return;
                 }
                 const el = e.target && e.target.closest ? e.target.closest(".row") : null;
@@ -268,6 +320,7 @@
         else if (k === "noEncounter") cheats.noEncounter = !cheats.noEncounter;
         else if (isSubmit) {
             if (k === "fullHeal") fullHeal();
+            else if (k === "customGold") { numStr = ""; numCur = 0; page = "numpad"; }
             else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
             else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
             else if (k === "gold10k") addGold(10000);
@@ -335,6 +388,16 @@
             else if (k === "ArrowDown" && n) bsel = (bsel + 1) % n;
             else if (k === "Escape") page = "main";
             else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
+            draw(); return;
+        }
+        if (page === "numpad") {
+            const keys = NUM_KEYS();
+            if (k === "ArrowLeft") numCur = (numCur + keys.length - 1) % keys.length;
+            else if (k === "ArrowRight") numCur = (numCur + 1) % keys.length;
+            else if (k === "ArrowUp") numCur = (numCur + keys.length - 6) % keys.length;
+            else if (k === "ArrowDown") numCur = (numCur + 6) % keys.length;
+            else if (k === "Escape") page = "cheats";
+            else if (isOk(k)) numPress(keys[numCur].k);
             draw(); return;
         }
         if (page === "cheats") {
@@ -560,5 +623,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

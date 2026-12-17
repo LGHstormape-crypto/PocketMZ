@@ -42,7 +42,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
         reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
         cheats: "補助 / チート", cheatTab: "カテゴリ",
-        cheatTabs: ["速度・補助", "戦闘・生存", "探索・救済", "所持品・強化"],
+        cheatTabs: ["所持品・強化", "速度・補助", "戦闘・生存", "探索・救済"],
+        customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
+        curGold: "現在の所持金：", numAdd: "増加 (+)", numSet: "設定 (=)", numBack: "戻る", numClear: "クリア", numCancel: "閉じる",
+        num10k: "×1万", num100m: "×1億", goldAdded: v => "所持金 +" + v, goldSet: v => "所持金を設定: " + v,
+        numKeys: "↑↓←→ 移動 · A 入力/決定 · B 戻る",
         fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
         dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
         noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
@@ -68,7 +72,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
         reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
         cheats: "Assist / Cheats", cheatTab: "Category",
-        cheatTabs: ["Speed & Assist", "Battle & Survival", "Explore & Unstuck", "Resources"],
+        cheatTabs: ["Resources", "Speed & Assist", "Battle & Survival", "Explore & Unstuck"],
+        customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
+        curGold: "Current gold: ", numAdd: "Add (+)", numSet: "Set (=)", numBack: "Back", numClear: "Clear", numCancel: "Cancel",
+        num10k: "×10K", num100m: "×100M", goldAdded: v => "Gold +" + v, goldSet: v => "Gold set to " + v,
+        numKeys: "↑↓←→ Move · A Input/OK · B Back",
         fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
         dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
         noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
@@ -94,7 +102,11 @@
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
         reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
         cheats: "辅助 / 金手指", cheatTab: "分类",
-        cheatTabs: ["速度与辅助", "战斗与生存", "探索与防卡关", "资源修改"],
+        cheatTabs: ["资源修改", "速度与辅助", "战斗与生存", "探索与防卡关"],
+        customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
+        curGold: "当前金钱：", numAdd: "增加 (+)", numSet: "设为 (=)", numBack: "退格", numClear: "清空", numCancel: "取消",
+        num10k: "×1万", num100m: "×1亿", goldAdded: v => "金钱已增加 " + v, goldSet: v => "金钱已设为 " + v,
+        numKeys: "↑↓←→ 移动 · A 输入/确认 · B 返回",
         fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
         dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
         noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
@@ -192,6 +204,12 @@
         "#pmzMenu .row.sel{background:#4f8cff;color:#fff}#pmzMenu .v{color:#9aa3b5;text-align:right}#pmzMenu .row.sel .v{color:#fff}#pmzMenu .keys{margin-top:8px;font-size:12px;color:#9aa3b5}" +
         "#pmzMenu .list{overflow-y:auto;min-height:0;flex:1 1 auto}#pmzMenu .list .row{padding:3px 10px;font-size:14px}#pmzMenu .row.dim{opacity:.45}" +
         "#pmzMenu .note{margin-top:6px;font-size:12px;color:#9aa3b5}" +
+        "#pmzMenu .numcur{font-size:13px;color:#9aa3b5;margin-bottom:4px}" +
+        "#pmzMenu .numdisp{padding:6px 10px;margin-bottom:8px;background:#11141c;border:1px solid #2e3446;border-radius:5px;font-size:18px;font-weight:bold;color:#fff;text-align:right;letter-spacing:0.5px}" +
+        "#pmzMenu .numgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}" +
+        "#pmzMenu .numbtn{padding:7px 2px;text-align:center;background:#262b38;border:1px solid #353c4f;border-radius:5px;font-size:13px;color:#e8eaf0;cursor:pointer;user-select:none}" +
+        "#pmzMenu .numbtn.sel{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:bold}" +
+        "#pmzMenu .numbtn.act{background:#2d3b54}" +
         "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
 
     const toast = (() => {
