@@ -71,7 +71,10 @@ function create(opts) {
   const { doc, W = 640, H = 480, getCursor = null, getViewport = null } = opts;
   const canvas = doc.createElement('canvas'); canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d');
-  let lastSig = null, lastDomSig = '', visible = false;
+  const fpsCanvas = doc.createElement('canvas'); fpsCanvas.width = 160; fpsCanvas.height = 32;
+  const fpsCtx = fpsCanvas.getContext('2d');
+  if (fpsCtx) fpsCtx.textBaseline = 'middle';
+  let lastSig = null, lastDomSig = '', visible = false, lastFpsSig = '';
   ctx.font = '15px ' + FONT; ctx.fillStyle = 'rgba(0,0,0,0.01)'; ctx.textBaseline = 'middle';
   for (const t of ['PocketMZ 菜单 メニュー 日本語 ←→↑↓ ‹ › ×1 fps', 'bold']) {
     ctx.font = (t === 'bold' ? 'bold 17px ' : '15px ') + FONT;
@@ -331,11 +334,30 @@ function create(opts) {
     ctx.restore();
   }
 
-  const api = { canvas, update, setTransform, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
+  const api = { canvas, fpsCanvas, fpsVisible: false, fpsRect: { x: 4, y: 4, w: 160, h: 32 }, mainCanvasDirty: false, update, setTransform, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
   let lastInterDomSig = '', lastCurSig = '';
   const isFpsElem = (el, css, txt) => !!(el && el.tagName === 'DIV' &&
     (el.id === 'pmzFps' || (css.left === '4px' && css.top === '4px')) &&
     /^\d+\s+fps(?:\s+[×x][\d.]+)?$/i.test(txt.trim()));
+  function drawFpsBadge(txt) {
+    if (!fpsCtx) return;
+    fpsCtx.clearRect(0, 0, fpsCanvas.width, fpsCanvas.height);
+    fpsCtx.font = '12px ' + FONT;
+    const tw = Math.ceil((fpsCtx.measureText ? fpsCtx.measureText(txt).width : txt.length * 7) || 40);
+    const bw = Math.min(fpsCanvas.width - 2, Math.max(48, tw + 14));
+    const bh = 22;
+    fpsCtx.fillStyle = 'rgba(0,0,0,0.6)';
+    if (typeof fpsCtx.roundRect === 'function') {
+      fpsCtx.beginPath(); fpsCtx.roundRect(0, 0, bw, bh, 3); fpsCtx.fill();
+    } else {
+      fpsCtx.fillRect(0, 0, bw, bh);
+    }
+    fpsCtx.fillStyle = '#ffffff';
+    fpsCtx.textAlign = 'left';
+    fpsCtx.textBaseline = 'middle';
+    fpsCtx.fillText(txt, 6, bh / 2);
+    api.fpsRect = { x: 4, y: 4, w: fpsCanvas.width, h: fpsCanvas.height };
+  }
   function update(opts) {
     const nonMenu = [];
     let menuEl = null;
@@ -360,8 +382,11 @@ function create(opts) {
       const was = visible;
       api.domChanged = !!lastDomSig;
       api.fpsOnlyChange = false;
+      api.fpsVisible = false;
+      api.mainCanvasDirty = was;
       api.hitTargets = [];
-      visible = false; lastSig = null; lastDomSig = ''; lastInterDomSig = ''; lastCurSig = '';
+      visible = false; lastSig = null; lastDomSig = ''; lastInterDomSig = ''; lastCurSig = ''; lastFpsSig = '';
+      if (was) ctx.clearRect(0, 0, W, H);
       return was ? 'hide' : null;
     }
     if (nonMenu.length > 1) nonMenu.sort((a, b) => (a.z - b.z) || (a.ord - b.ord));
@@ -393,15 +418,38 @@ function create(opts) {
     api.domChanged = domSig !== lastDomSig;
     api.fpsOnlyChange = visible && api.domChanged && interDomSig === lastInterDomSig && curSig === lastCurSig;
     visible = true;
-    if (sig === lastSig) return 'same';
-    if (opts && opts.deferFps && api.fpsOnlyChange) return 'defer';
+    const fpsOnly = api.fpsOnlyChange;
+    if (sig === lastSig) { api.mainCanvasDirty = false; return 'same'; }
+    if (opts && opts.deferFps && fpsOnly) return 'defer';
     lastSig = sig;
     lastDomSig = domSig;
     lastInterDomSig = interDomSig;
     lastCurSig = curSig;
+    let fpsItem = null;
+    const mainLive = [];
+    for (const l of live) {
+      if (!l.menu && isFpsElem(l.el, l.css, text(l.el))) fpsItem = l;
+      else mainLive.push(l);
+    }
+    if (fpsItem) {
+      const ftxt = text(fpsItem.el).trim();
+      api.fpsVisible = true;
+      if (ftxt !== lastFpsSig) {
+        lastFpsSig = ftxt;
+        drawFpsBadge(ftxt);
+      }
+    } else {
+      api.fpsVisible = false;
+      lastFpsSig = '';
+    }
+    if (fpsOnly && fpsItem) {
+      api.mainCanvasDirty = false;
+      return 'draw';
+    }
+    api.mainCanvasDirty = true;
     ctx.clearRect(0, 0, W, H);
     const hits = [];
-    for (const l of live) {
+    for (const l of mainLive) {
       try { if (l.menu) menu(l.el, vp, hits); else drawElem(l.el, l.css, vp, hits); }
       catch (e) { console.log('overlay draw error', e && e.stack); }
     }

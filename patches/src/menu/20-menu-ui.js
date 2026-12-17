@@ -203,7 +203,7 @@
         { k: "showFps", label: L.showFps, v: set.showFps ? L.on : L.off },
         { k: "volume", label: L.volume, v: set.volume + "%" },
         { k: "runtime", label: L.runtime, v: rtName(rtEff()) },
-        { k: "scale", label: L.scale + L.next, v: set.renderScale === "off" ? L.scaleOff : L.scaleAuto },
+        { k: "scale", label: L.scale, v: set.renderScale === "native" ? L.scaleNative : set.renderScale === "0.75" ? L.scale75 : L.scaleScreen },
         { k: "dispMode", label: L.dispMode, v: dispLabel(set.displayMode) },
         { k: "smooth", label: L.smooth, v: smoothEff() ? L.on : L.off },
         { k: "shader", label: L.shader, v: shaderLabel(set.shader) },
@@ -742,7 +742,7 @@
         else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
         else if (k === "showFps") { set.showFps = !set.showFps; save("showFps"); fpsTick(); }
         else if (k === "volume") { set.volume = Math.max(0, Math.min(100, set.volume + (d || 1) * 10)); applyVolume(); save("volume"); }
-        else if (k === "scale") { set.renderScale = set.renderScale === "off" ? "auto" : "off"; save("renderScale"); }
+        else if (k === "scale") { set.renderScale = cycleOpt(RS_OPTS, normRenderScale(set.renderScale), d); globalThis.__pmzRenderScaleMode = set.renderScale; save("renderScale"); if (typeof window.PMZ_applyRenderScale === "function") window.PMZ_applyRenderScale(set.renderScale); }
         else if (k === "dispMode") { set.displayMode = DISP_OPTS[(DISP_OPTS.indexOf(set.displayMode) + (d || 1) + DISP_OPTS.length) % DISP_OPTS.length]; save("displayMode"); if (typeof window.PMZ_applyDisplayMode === "function") window.PMZ_applyDisplayMode(set.displayMode); }
         else if (k === "smooth") { set.smooth = !smoothEff(); save("smooth"); if (typeof window.PMZ_applySmooth === "function") window.PMZ_applySmooth(set.smooth); }
         else if (k === "shader") { set.shader = SHADER_OPTS[(SHADER_OPTS.indexOf(set.shader) + (d || 1) + SHADER_OPTS.length) % SHADER_OPTS.length]; save("shader"); if (typeof window.PMZ_applyShader === "function") window.PMZ_applyShader(set.shader); }

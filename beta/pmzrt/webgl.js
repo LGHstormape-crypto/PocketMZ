@@ -179,6 +179,17 @@ class WebGLRenderingContext {
     this._flipY = false; this._premul = false;
     this._colorMask = [true, true, true, true];
     this._clearColor = [0, 0, 0, 1];
+    this._caps = {
+      [GL.BLEND]: false,
+      [GL.CULL_FACE]: false,
+      [GL.DEPTH_TEST]: false,
+      [GL.SCISSOR_TEST]: false,
+      [GL.STENCIL_TEST]: false,
+    };
+    this._blend = [GL.ONE, GL.ZERO, GL.ONE, GL.ZERO];
+    this._stencilTest = false;
+    this._activeUnitSynced = false;
+    this._progSynced = false;
     this._fb = null;                                    // currently bound WebGLFramebuffer (null = default/window)
     this._defaultFboId = 0;                             // 0 = window, >0 = postproc offscreen FBO
     this._defaultFbDirty = false;                       // true once this frame draws/clears the default framebuffer (skip swap on untouched frames)
@@ -353,8 +364,8 @@ class WebGLRenderingContext {
     if (this._clearFrames <= 0) return;
     const p = this._pmz;
     const prevFb = this._fb ? this._fb._id : (this._defaultFboId || 0);
-    const prevScissor = p.isEnabled(GL.SCISSOR_TEST);
-    const cc = p.getFloatv(GL.COLOR_CLEAR_VALUE, 4);
+    const prevScissor = this.isEnabled(GL.SCISSOR_TEST);
+    const cc = this._clearColor;
     if (prevFb) p.bindFramebuffer(GL.FRAMEBUFFER, 0);
     const reg = this._panelRegion;
     if (reg) {
@@ -405,14 +416,26 @@ class WebGLRenderingContext {
   // ---- simple state (straight through) ----
   activeTexture(t) {
     const u = (t | 0) - GL.TEXTURE0;
-    if (u >= 0 && u < 32) this._activeUnit = u;
+    if (u >= 0 && u < 32) {
+      if (this._activeUnit === u && this._activeUnitSynced) return;
+      this._activeUnit = u;
+      this._activeUnitSynced = true;
+    }
     this._pmz.activeTexture(t);
   }
   blendColor(r, g, b, a) { this._pmz.blendColor(r, g, b, a); }
   blendEquation(m) { this._pmz.blendEquation(m); }
   blendEquationSeparate(a, b) { this._pmz.blendEquationSeparate(a, b); }
-  blendFunc(a, b) { this._pmz.blendFunc(a, b); }
-  blendFuncSeparate(a, b, c, d) { this._pmz.blendFuncSeparate(a, b, c, d); }
+  blendFunc(a, b) {
+    if (this._blend[0] === a && this._blend[1] === b && this._blend[2] === a && this._blend[3] === b) return;
+    this._blend[0] = a; this._blend[1] = b; this._blend[2] = a; this._blend[3] = b;
+    this._pmz.blendFunc(a, b);
+  }
+  blendFuncSeparate(a, b, c, d) {
+    if (this._blend[0] === a && this._blend[1] === b && this._blend[2] === c && this._blend[3] === d) return;
+    this._blend[0] = a; this._blend[1] = b; this._blend[2] = c; this._blend[3] = d;
+    this._pmz.blendFuncSeparate(a, b, c, d);
+  }
   _flushLazyClear() {
     if (!this._fb && this._pendingLazyClear) {
       this._pendingLazyClear = false;
@@ -425,7 +448,7 @@ class WebGLRenderingContext {
     if (!this._fb && !this._defaultFboId && this._panelRegion) {
       const p = this._pmz, reg = this._panelRegion;
       const rx = Math.round(reg.x), ry = Math.round(reg.glY), rw = Math.round(reg.width), rh = Math.round(reg.height);
-      const wasSc = p.isEnabled(GL.SCISSOR_TEST);
+      const wasSc = this.isEnabled(GL.SCISSOR_TEST);
       if (!wasSc) {
         p.enable(GL.SCISSOR_TEST);
         p.scissor(rx, ry, rw, rh);
@@ -455,8 +478,18 @@ class WebGLRenderingContext {
   depthFunc(f) { this._pmz.depthFunc(f); }
   depthMask(m) { this._pmz.depthMask(m); }
   depthRange(a, b) { this._pmz.depthRange(a, b); }
-  disable(c) { if (c === GL.STENCIL_TEST) this._stencilTest = false; this._pmz.disable(c); }
-  enable(c) { if (c === GL.STENCIL_TEST) this._stencilTest = true; this._pmz.enable(c); }
+  disable(c) {
+    if (this._caps[c] === false) return;
+    this._caps[c] = false;
+    if (c === GL.STENCIL_TEST) this._stencilTest = false;
+    this._pmz.disable(c);
+  }
+  enable(c) {
+    if (this._caps[c] === true) return;
+    this._caps[c] = true;
+    if (c === GL.STENCIL_TEST) this._stencilTest = true;
+    this._pmz.enable(c);
+  }
   frontFace(m) { this._pmz.frontFace(m); }
   hint(t, m) { this._pmz.hint(t, m); }
   lineWidth(w) { this._pmz.lineWidth(w); }
@@ -470,7 +503,7 @@ class WebGLRenderingContext {
   stencilOpSeparate(f, a, b, c) { this._pmz.stencilOpSeparate(f, a, b, c); }
   flush() { if (this._allowFlush) this._pmz.flush(); }
   finish() { this._pmz.finish(); }
-  isEnabled(c) { return this._pmz.isEnabled(c); }
+  isEnabled(c) { return (c in this._caps) ? !!this._caps[c] : this._pmz.isEnabled(c); }
   getError() { return this._pmz.getError(); }
   pixelStorei(p, v) {
     if (p === GL.UNPACK_FLIP_Y_WEBGL) this._flipY = !!v;
@@ -875,7 +908,13 @@ class WebGLRenderingContext {
   detachShader(p, s) { if (p && p._shaders && s) p._shaders.delete(s); this._pmz.detachShader(p._id, s._id); }
   linkProgram(p) { this._pmz.linkProgram(p._id); }
   validateProgram(p) { this._pmz.validateProgram(p._id); }
-  useProgram(p) { this._bound.prog = (p && !p._deleted) ? p : null; this._pmz.useProgram(id(p)); }
+  useProgram(p) {
+    const next = (p && !p._deleted) ? p : null;
+    if (this._bound.prog === next && this._progSynced) return;
+    this._bound.prog = next;
+    this._progSynced = true;
+    this._pmz.useProgram(id(p));
+  }
   getProgramParameter(p, n) {
     const v = this._pmz.getProgramParameter(p._id, n);
     return (n === GL.DELETE_STATUS || n === GL.LINK_STATUS || n === GL.VALIDATE_STATUS) ? v !== 0 : v;

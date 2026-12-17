@@ -20,6 +20,16 @@ const PREC_HEADER = [
 ].join('\n');
 
 function fragmentSource(mode) {
+  if (mode === 'passthrough') {
+    return [
+      'precision mediump float;',
+      'uniform sampler2D u_tex;',
+      'varying vec2 v_uv;',
+      'void main() {',
+      '  gl_FragColor = texture2D(u_tex, v_uv);',
+      '}',
+    ].join('\n');
+  }
   if (mode === 'sharp') {
     return [
       PREC_HEADER,
@@ -96,7 +106,7 @@ function fragmentSource(mode) {
 }
 
 function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
-  let mode = 'off';
+  let mode = 'off', shaderMode = 'off', scalePass = false, scaleSmooth = true;
   let fbo = 0, tex = 0, rb = 0, vbo = 0, ppVao = 0, prog = 0, vs = 0, fs = 0;
   let uTex = -1, uTexSize = -1, uOutSize = -1;
   let texW = 0, texH = 0, texFilter = 0x2601, compiledMode = '';
@@ -230,15 +240,26 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
     return true;
   }
 
+  const updateEffMode = () => {
+    const next = shaderMode !== 'off' ? shaderMode : (scalePass ? 'passthrough' : 'off');
+    if (next === mode) return mode;
+    mode = next;
+    if (mode === 'off') dispose();
+    return mode;
+  };
   const api = {
     get mode() { return mode; },
+    get shaderMode() { return shaderMode; },
+    get scalePass() { return scalePass; },
     get active() { return mode !== 'off'; },
     setMode(m) {
-      const next = MODES.includes(m) ? m : 'off';
-      if (next === mode) return mode;
-      mode = next;
-      if (mode === 'off') dispose();
-      return mode;
+      shaderMode = (m !== 'passthrough' && MODES.includes(m)) ? m : 'off';
+      return updateEffMode();
+    },
+    setScalePass(on, smooth) {
+      scalePass = !!on;
+      if (smooth !== undefined) scaleSmooth = !!smooth;
+      return updateEffMode();
     },
     beginFrame() {
       if (mode === 'off') return false;
@@ -247,7 +268,17 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const cw = Math.max(1, gl.canvas.width | 0);
       const ch = Math.max(1, gl.canvas.height | 0);
       if (!ensureResources(gl, cw, ch)) return false;
-      if (!gl._fb) pmz.bindFramebuffer(0x8D40, fbo);
+      if (!gl._fb) {
+        pmz.bindFramebuffer(0x8D40, fbo);
+        const hasCap = typeof gl.isEnabled === 'function';
+        const wasSc = hasCap ? gl.isEnabled(0x0C11) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0C11) : false);
+        if (wasSc) pmz.disable(0x0C11);
+        const prevCc = Array.isArray(gl._clearColor) ? gl._clearColor : [0, 0, 0, 1];
+        if (typeof pmz.clearColor === 'function') pmz.clearColor(0, 0, 0, 1);
+        if (typeof pmz.clear === 'function') pmz.clear(0x4000 | 0x0400);
+        if (typeof pmz.clearColor === 'function') pmz.clearColor(prevCc[0], prevCc[1], prevCc[2], prevCc[3]);
+        if (wasSc) pmz.enable(0x0C11);
+      }
       return true;
     },
     present() {
@@ -259,7 +290,9 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const cw = texW || gl.canvas.width || 640, ch = texH || gl.canvas.height || 480;
       const drRect = gl._displayRect ? gl._displayRect() : null;
       const m = gl._map(0, 0, cw, ch);
-      const wantFilter = (drRect && drRect.sampling === 'nearest') ? 0x2600 : 0x2601;
+      const wantFilter = mode === 'passthrough'
+        ? (scaleSmooth ? 0x2601 : 0x2600)
+        : ((drRect && drRect.sampling === 'nearest') ? 0x2600 : 0x2601);
 
       const prevFb = gl._fb ? gl._fb._id : (gl._defaultFboId || 0);
       const prevProg = gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
@@ -270,11 +303,12 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       const prevActUnit = gl._activeUnit || 0;
       pmz.activeTexture(0x84C0);
       const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
-      const prevScissor = pmz.isEnabled(0x0C11);
-      const prevBlend = pmz.isEnabled(0x0BE2);
-      const prevDepth = pmz.isEnabled(0x0B71);
-      const prevStencil = pmz.isEnabled(0x0B90);
-      const prevCull = pmz.isEnabled(0x0B44);
+      const hasCap = typeof gl.isEnabled === 'function';
+      const prevScissor = hasCap ? gl.isEnabled(0x0C11) : pmz.isEnabled(0x0C11);
+      const prevBlend = hasCap ? gl.isEnabled(0x0BE2) : pmz.isEnabled(0x0BE2);
+      const prevDepth = hasCap ? gl.isEnabled(0x0B71) : pmz.isEnabled(0x0B71);
+      const prevStencil = hasCap ? gl.isEnabled(0x0B90) : pmz.isEnabled(0x0B90);
+      const prevCull = hasCap ? gl.isEnabled(0x0B44) : pmz.isEnabled(0x0B44);
       const prevColorMask = Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : [true, true, true, true];
       const prevClearColor = Array.isArray(gl._clearColor) ? gl._clearColor.slice(0, 4) : [0, 0, 0, 1];
 

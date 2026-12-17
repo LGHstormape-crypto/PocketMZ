@@ -603,40 +603,48 @@
     //     (1280x720 -> 640x360: 1/4 of the pixels to fill). Game coordinates are unchanged.
     //     Effekseer sets raw GL viewports in buffer pixels: those are scaled to match.
     //     POCKETMZ_RENDER_SCALE (games/<id>/env): "off" = full size, a number = fixed scale.
-    const RS_ENV = String((window.process && process.env && process.env.POCKETMZ_RENDER_SCALE) || "auto");
-    if (RS_ENV !== "off" && RS_ENV !== "1") {
-        const fixed = parseFloat(RS_ENV);
-        const renderScale = g => {
-            const s = isFinite(fixed) ? fixed : g._realScale;
-            return Math.min(1, Math.max(0.25, Math.round((s || 1) * 1000) / 1000));
-        };
-        Graphics._updateCanvas = function() {
-            const R = this._app && this._app.renderer;
-            const r = R ? renderScale(this) : 1;
-            if (R && R.resolution !== r) {
-                R.resolution = r;
-                R.resize(this._width, this._height);
-            }
-            this._canvas.width = Math.round(this._width * r);
-            this._canvas.height = Math.round(this._height * r);
-            this._canvas.style.zIndex = 1;
-            this._centerElement(this._canvas);
-        };
-        // Filters keep their own resolution (PIXI default 1): a filtered container (MZ's map
-        // tone, battle/picture filters, plugin filters) would be drawn offscreen at full game
-        // size again. Measured on a night map (1280x720 game, tone [-68,-68,0,68]): GPU busy
-        // 84% / 11 fps at filter resolution 1, 20% / 30 fps at the renderer's 0.5.
-        const FS = PIXI.systems && PIXI.systems.FilterSystem && PIXI.systems.FilterSystem.prototype;
-        if (FS && FS.push) {
-            const _push = FS.push;
-            FS.push = function(target, filters) {
-                const r = this.renderer.resolution;
-                if (r < 1 && filters && !window.PMZ_FILTER_RES_OFF) {   // dev switch for A/B
-                    for (const f of filters) if (f && f.resolution > r) f.resolution = r;
-                }
-                return _push.apply(this, arguments);
-            };
+    const RS_ENV = String((window.process && process.env && (process.env.POCKETMZ_ES_RENDER_SCALE || process.env.POCKETMZ_RENDER_SCALE)) || "auto");
+    const fixed = parseFloat(RS_ENV);
+    const getScaleMode = () => {
+        const gm = globalThis.__pmzRenderScaleMode;
+        if (gm === "native" || gm === "0.75" || gm === "screen") return gm;
+        if (RS_ENV === "native" || RS_ENV === "0.75") return RS_ENV;
+        return "screen";
+    };
+    const renderScale = g => {
+        const mode = getScaleMode();
+        if (mode === "native") return 1;
+        if (mode === "0.75") return 0.75;
+        if (RS_ENV === "off" || RS_ENV === "1") return 1;
+        const s = isFinite(fixed) ? fixed : g._realScale;
+        return Math.min(1, Math.max(0.25, Math.round((s || 1) * 1000) / 1000));
+    };
+    Graphics._updateCanvas = function() {
+        const R = this._app && this._app.renderer;
+        const r = R ? renderScale(this) : 1;
+        if (R && R.resolution !== r) {
+            R.resolution = r;
+            R.resize(this._width, this._height);
         }
+        this._canvas.width = Math.round(this._width * r);
+        this._canvas.height = Math.round(this._height * r);
+        this._canvas.style.zIndex = 1;
+        this._centerElement(this._canvas);
+    };
+    window.PMZ_applyRenderScale = mode => {
+        globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
+        try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+    };
+    const FS = PIXI.systems && PIXI.systems.FilterSystem && PIXI.systems.FilterSystem.prototype;
+    if (FS && FS.push) {
+        const _push = FS.push;
+        FS.push = function(target, filters) {
+            const r = this.renderer.resolution;
+            if (r < 1 && filters && !window.PMZ_FILTER_RES_OFF) {   // dev switch for A/B
+                for (const f of filters) if (f && f.resolution > r) f.resolution = r;
+            }
+            return _push.apply(this, arguments);
+        };
     }
     // 12b. Effekseer projection & viewport: stock MZ assumes Spriteset_Base always renders
     //      into an offscreen FBO (via its always-on ColorFilter), where Y=0 is at the top and

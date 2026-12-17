@@ -279,76 +279,76 @@
     //    to the 640x480 screen. Here the renderer gets resolution = the display scale, so the
     //    WebGL buffer is already screen-sized. Game coordinates are unchanged.
     //    POCKETMZ_RENDER_SCALE (games/<id>/env or the settings): "off" = full size, a number = fixed.
-    const RS_ENV = String((window.process && process.env && process.env.POCKETMZ_RENDER_SCALE) || "auto");
-    if (RS_ENV !== "off" && RS_ENV !== "1") {
-        const fixed = parseFloat(RS_ENV);
-        const renderScale = g => {
-            const s = isFinite(fixed) ? fixed : g._realScale;
-            return Math.min(1, Math.max(0.25, Math.round((s || 1) * 1000) / 1000));
+    const RS_ENV = String((window.process && process.env && (process.env.POCKETMZ_ES_RENDER_SCALE || process.env.POCKETMZ_RENDER_SCALE)) || "auto");
+    const fixed = parseFloat(RS_ENV);
+    const getScaleMode = () => {
+        const gm = globalThis.__pmzRenderScaleMode;
+        if (gm === "native" || gm === "0.75" || gm === "screen") return gm;
+        if (RS_ENV === "native" || RS_ENV === "0.75") return RS_ENV;
+        return "screen";
+    };
+    const renderScale = g => {
+        const mode = getScaleMode();
+        if (mode === "native") return 1;
+        if (mode === "0.75") return 0.75;
+        if (RS_ENV === "off" || RS_ENV === "1") return 1;
+        const s = isFinite(fixed) ? fixed : g._realScale;
+        return Math.min(1, Math.max(0.25, Math.round((s || 1) * 1000) / 1000));
+    };
+    const webgl = R => R && R.rootRenderTarget && R.gl;
+    const patchFilters = R => {
+        const FM = R && R.filterManager && Object.getPrototypeOf(R.filterManager);
+        if (!FM || !FM.pushFilter || FM._pmzPatched) return;
+        FM._pmzPatched = true;
+        if (FM.freePotRenderTarget) FM.freePotRenderTarget = function(rt) {
+            const w = Math.round(rt.size.width * rt.resolution), h = Math.round(rt.size.height * rt.resolution);
+            const key = (w & 0xFFFF) << 16 | h & 0xFFFF;
+            (this.pool[key] || (this.pool[key] = [])).push(rt);
         };
-        const webgl = R => R && R.rootRenderTarget && R.gl;
-        Graphics._updateRenderer = function() {
+        const _push = FM.pushFilter;
+        FM.pushFilter = function(target, filters) {
+            const r = this.renderer.resolution;
+            if (r < 1 && filters) for (let i = 0; i < filters.length; i++) {
+                if (filters[i] && filters[i].resolution > r) filters[i].resolution = r;
+            }
+            return _push.apply(this, arguments);
+        };
+    };
+    Graphics._updateRenderer = function() {
+        const R = this._renderer;
+        if (!R) return;
+        patchFilters(R);
+        if (webgl(R)) {
+            const r = renderScale(this);
+            if (R.resolution !== r) {
+                R.resolution = r;
+                R.rootRenderTarget.resolution = r;
+                R.rootRenderTarget.size.width = -1;
+            }
+        }
+        R.resize(this._width, this._height);
+    };
+    Graphics._updateCanvas = function() {
+        const R = this._renderer, r = webgl(R) ? R.resolution : renderScale(this);
+        this._canvas.width = Math.round(this._width * r);
+        this._canvas.height = Math.round(this._height * r);
+        this._canvas.style.zIndex = 1;
+        this._centerElement(this._canvas);
+    };
+    window.PMZ_applyRenderScale = mode => {
+        globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
+        try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+    };
+    const _render = Graphics.render;
+    let rsTick = 0;
+    Graphics.render = function(stage) {
+        if (++rsTick >= 30) {
+            rsTick = 0;
             const R = this._renderer;
-            if (!R) return;
-            if (webgl(R)) {
-                const r = renderScale(this);
-                if (R.resolution !== r) {
-                    R.resolution = r;
-                    R.rootRenderTarget.resolution = r;
-                    R.rootRenderTarget.size.width = -1;   // RenderTarget.resize skips an unchanged size
-                }
-            }
-            R.resize(this._width, this._height);
-        };
-        Graphics._updateCanvas = function() {
-            const R = this._renderer, r = webgl(R) ? R.resolution : 1;
-            this._canvas.width = Math.round(this._width * r);
-            this._canvas.height = Math.round(this._height * r);
-            this._canvas.style.zIndex = 1;
-            this._centerElement(this._canvas);
-        };
-        // Filters keep their own resolution (default 1): a filtered container (map tone, picture
-        // or plugin filters) would be drawn offscreen at full game size again.
-        // (PIXI v4 does not export FilterManager: patch the prototype of the renderer's instance)
-        const patchFilters = R => {
-            const FM = R && R.filterManager && Object.getPrototypeOf(R.filterManager);
-            if (!FM || !FM.pushFilter || FM._pmzPatched) return;
-            FM._pmzPatched = true;
-            // the pool key of a returned render target is recomputed as size * resolution and
-            // truncated; with a resolution like 1/3 (1920x1080 game) 1024 / r * r = 1023.99… ->
-            // another key with no pool -> "reading 'push'" crash. Rounded here.
-            if (FM.freePotRenderTarget) FM.freePotRenderTarget = function(rt) {
-                const w = Math.round(rt.size.width * rt.resolution), h = Math.round(rt.size.height * rt.resolution);
-                const key = (w & 0xFFFF) << 16 | h & 0xFFFF;
-                (this.pool[key] || (this.pool[key] = [])).push(rt);
-            };
-            const _push = FM.pushFilter;
-            FM.pushFilter = function(target, filters) {
-                const r = this.renderer.resolution;
-                if (r < 1 && filters) for (let i = 0; i < filters.length; i++) {
-                    if (filters[i] && filters[i].resolution > r) filters[i].resolution = r;
-                }
-                return _push.apply(this, arguments);
-            };
-        };
-        // The window can reach its final (fullscreen) size after the last layout update; MV's
-        // scale then changes without the renderer following. Check twice a second.
-        const _render = Graphics.render;
-        let rsTick = 0;
-        Graphics.render = function(stage) {
-            if (++rsTick >= 30) {
-                rsTick = 0;
-                const R = this._renderer;
-                if (webgl(R) && this._realScale > 0 && R.resolution !== renderScale(this)) this._updateAllElements();
-            }
-            return _render.call(this, stage);
-        };
-        const _updRenderer = Graphics._updateRenderer;
-        Graphics._updateRenderer = function() {
-            patchFilters(this._renderer);
-            _updRenderer.call(this);
-        };
-    }
+            if (webgl(R) && (this._realScale > 0 || getScaleMode() !== "screen") && R.resolution !== renderScale(this)) this._updateAllElements();
+        }
+        return _render.call(this, stage);
+    };
 // --- module: patches/src/handheld-mv/20-img-scale.js ---
     // 6. Large images kept at screen resolution (same idea as PocketMZ_Handheld.js section 17).
     //    MV decodes an image when it is first used (Bitmap#decode) and draws from _image, making a

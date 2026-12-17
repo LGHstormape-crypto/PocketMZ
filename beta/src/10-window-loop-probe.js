@@ -104,10 +104,16 @@ function frameLoop() {
       if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
       nextTickAt += 1000 / 60;
       const dualActive = (typeof dualGameRegion === 'function' && !!dualGameRegion());
+      if (pp && typeof pp.setScalePass === 'function') {
+        const rsMode = globalThis.__pmzRenderScaleMode || proc.env.POCKETMZ_ES_RENDER_SCALE || proc.env.POCKETMZ_RENDER_SCALE || 'screen';
+        const wantPass = (rsMode === 'native' || rsMode === '0.75');
+        const sm = (typeof globalThis.PMZ_SMOOTH === 'boolean') ? globalThis.PMZ_SMOOTH : (proc.env.POCKETMZ_ES_SMOOTH !== '0' && proc.env.POCKETMZ_SMOOTH !== '0');
+        pp.setScalePass(wantPass, sm);
+      }
       const ppActive = !!(pp && pp.active);
       if (typeof dualApplyPendingMode === 'function') dualApplyPendingMode();
       if (mainGL && typeof mainGL.clearPendingLetterbox === 'function') {
-        if (dualActive && !ppActive) {
+        if (dualActive && (!ppActive || pp.mode === 'passthrough')) {
           mainGL._pendingLazyClear = (mainGL._clearFrames > 0);
         } else {
           mainGL._pendingLazyClear = false;
@@ -122,14 +128,22 @@ function frameLoop() {
       if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
-      try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+      if (!ppActive || dualActive) {
+        try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+      }
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && !ppActive && !menuPaused && !drew && !ovSwapped && frames.length > 0;
+      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
-      if ((drew || ovSwapped || dualDirty) && !suppressEmptyDualSwap) {
+      if ((drew || ovSwapped || dualDirty || (ppActive && !dualActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart))) && !suppressEmptyDualSwap) {
         if (ppActive) pp.present();
+        if (ppActive && !dualActive) {
+          const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
+          if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
+          try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+          if (mainGL) { mainGL._defaultFboId = savedDefFbo; }
+        }
         if (typeof dualPresent === 'function') dualPresent(drew || ovSwapped);
         if (shotPending) takeShot();
         pmz.swap();
