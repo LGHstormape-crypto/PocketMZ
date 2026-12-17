@@ -381,6 +381,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       }
       if (prevCull) pmz.enable(0x0B44);
       if (prevScissor) pmz.enable(0x0C11);
+      else if (reg) pmz.disable(0x0C11);
       if (prevBlend) pmz.enable(0x0BE2);
       if (prevDepth) pmz.enable(0x0B71);
       if (prevStencil) pmz.enable(0x0B90);

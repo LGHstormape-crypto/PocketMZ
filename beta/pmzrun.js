@@ -1760,11 +1760,11 @@ function ovDrawDirect(gl, layout) {
     const prevColorMask = Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : null;
 
     pmz.bindFramebuffer(0x8D40, 0);
-    if (prevScissor) pmz.disable(0x0C11);
-    if (prevDepth) pmz.disable(0x0B71);
-    if (prevStencil) pmz.disable(0x0B90);
-    if (prevCull) pmz.disable(0x0B44);
-    if (!prevBlend) pmz.enable(0x0BE2);
+    pmz.disable(0x0C11);
+    pmz.disable(0x0B71);
+    pmz.disable(0x0B90);
+    pmz.disable(0x0B44);
+    pmz.enable(0x0BE2);
     pmz.blendFunc(1, 0x0303);
     if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
 

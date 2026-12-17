@@ -438,7 +438,7 @@ function testPostPresentOverlayOrderAndFbo0() {
   const texUploads = [];
   pmz.texImageCv = (t, l, ifmt, f, ty, cv) => { texUploads.push([cv._tag, cv.width, cv.height]); return 2; };
   pmz.drawArrays = (m, f, c) => {
-    drawEvents.push({ fbo: curFbo, blend: !!pmz._caps[0x0BE2], vp: curVp.slice(), count: c });
+    drawEvents.push({ fbo: curFbo, blend: !!pmz._caps[0x0BE2], scissor: !!pmz._caps[0x0C11], vp: curVp.slice(), count: c });
     pmz.calls.push(['drawArrays', m, f, c]);
   };
 
@@ -504,6 +504,10 @@ function testPostPresentOverlayOrderAndFbo0() {
     assert.strictEqual(pp.present(), true, `${cfg.name}: pp.present() must run first`);
     const presentCount = drawEvents.length;
     assert.strictEqual(presentCount, 1, `${cfg.name}: pp.present() draws 1 fullscreen pass`);
+    assert.strictEqual(!!pmz._caps[0x0C11], !!gl.isEnabled(0x0C11), `${cfg.name}: pp.present() must not drift GL_SCISSOR_TEST`);
+
+    // Simulate worst-case drifted hardware SCISSOR_TEST=true while gl soft-state=false
+    pmz._caps[0x0C11] = true;
 
     // Now draw FPS / single-screen overlay after pp.present()
     const savedDefFbo = gl._defaultFboId;
@@ -518,6 +522,7 @@ function testPostPresentOverlayOrderAndFbo0() {
     for (const ev of ovEvents) {
       assert.strictEqual(ev.fbo, 0, `${cfg.name}: FPS/overlay must draw onto physical FBO 0, not _defaultFboId`);
       assert.strictEqual(ev.blend, true, `${cfg.name}: GL_BLEND must be enabled for FPS/overlay`);
+      assert.strictEqual(ev.scissor, false, `${cfg.name}: GL_SCISSOR_TEST must be disabled for FPS/overlay`);
       if (cfg.dual) {
         assert.deepStrictEqual(ev.vp, [0, 768, 1024, 768], `${cfg.name}: DS FPS viewport must target top panel (y=768)`);
       } else {
