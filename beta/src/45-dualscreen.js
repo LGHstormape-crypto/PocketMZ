@@ -10,6 +10,8 @@ const DUAL_TOP_REG = { x: 0, y: 0, width: DUAL_W, height: DUAL_PANEL_H, glY: DUA
 const DUAL_BOT_REG = { x: 0, y: DUAL_PANEL_H, width: DUAL_W, height: DUAL_PANEL_H, glY: 0 };
 
 const DUAL_BAR_Y = DUAL_PANEL_H - 124; // y=644..756 on 1024x768 bottom panel
+const DUAL_QUICK_Y = DUAL_BAR_Y - 78;
+const DUAL_QUICK_H = 64;
 const DUAL_BAR_H = 112;
 const DUAL_BTN_GAP = 14;
 const DUAL_BTN_PAD = 16;
@@ -668,6 +670,36 @@ function dualHitButtonA(x, y) {
   return -1;
 }
 
+function dualHitQuickA(x, y) {
+  if (y < DUAL_QUICK_Y || y > DUAL_QUICK_Y + DUAL_QUICK_H) return -1;
+  for (let i = 0; i < DUAL_BTN_COUNT; i++) {
+    const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
+    if (x >= bx && x <= bx + DUAL_BTN_W) return i;
+  }
+  return -1;
+}
+
+function dualTriggerQuickA(idx) {
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  if (!cheatsApi) return;
+  if (idx === 0) {
+    const cur = typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : 1;
+    const next = cur >= 4 ? 1 : cur + 1;
+    if (typeof cheatsApi.setSpeed === 'function') cheatsApi.setSpeed(next);
+    dualState.speed = next;
+  } else if (idx === 1 && cheatsApi.state) {
+    cheatsApi.state.fastForward = !cheatsApi.state.fastForward;
+  } else if (idx === 2 && cheatsApi.state) {
+    cheatsApi.state.godMode = !cheatsApi.state.godMode;
+  } else if (idx === 3 && cheatsApi.state) {
+    cheatsApi.state.noclip = !cheatsApi.state.noclip;
+  } else if (idx === 4 && cheatsApi.actions && typeof cheatsApi.actions.fullHeal === 'function') {
+    cheatsApi.actions.fullHeal();
+  }
+  dualState.dirty = true;
+  dualState.forceFrames = 2;
+}
+
 function dualHitCornerCapsule(x, y) {
   return x >= DUAL_W - 156 && x <= DUAL_W && y >= 0 && y <= 64;
 }
@@ -936,6 +968,13 @@ function dualHandleTouch(e) {
     }
 
     if (dualState.mode === 'A') {
+      const qbtn = dualHitQuickA(tx, ty);
+      if (qbtn >= 0) {
+        dualState.quickTouchBtn = qbtn;
+        dualState.dirty = true;
+        dualState.forceFrames = 2;
+        return;
+      }
       const btn = dualHitButtonA(tx, ty);
       if (btn >= 0) {
         dualState.touchBtn = btn;
@@ -944,7 +983,7 @@ function dualHandleTouch(e) {
         dualState.forceFrames = 2;
         return;
       }
-      if (ty >= DUAL_BAR_Y) {
+      if (ty >= DUAL_QUICK_Y) {
         dualState.swallowUntilUp = true;
         return;
       }
@@ -1042,6 +1081,14 @@ function dualHandleTouch(e) {
   }
 
   if (e.type === 'touchend') {
+    if (dualState.quickTouchBtn >= 0) {
+      const qbtn = dualState.quickTouchBtn;
+      dualState.quickTouchBtn = -1;
+      dualState.dirty = true;
+      dualState.forceFrames = 2;
+      if (dualHitQuickA(tx, ty) === qbtn) dualTriggerQuickA(qbtn);
+      return;
+    }
     if (dualState.touchBtn >= 0) {
       const btn = dualState.touchBtn;
       dualState.touchBtn = -1;
@@ -1383,7 +1430,7 @@ function dualRedrawCanvas() {
   ctx.fillStyle = '#0d1118';
   ctx.fillRect(0, 0, W, H);
 
-  const padX = 16, padY = 16, padW = W - 32, padH = DUAL_BAR_Y - 28;
+  const padX = 16, padY = 16, padW = W - 32, padH = DUAL_QUICK_Y - 28;
   ctx.fillStyle = '#141a24';
   ctx.fillRect(padX, padY, padW, padH);
   ctx.strokeStyle = '#2b3547';
@@ -1417,6 +1464,32 @@ function dualRedrawCanvas() {
     ctx.fillStyle = dualState.dragActive ? '#ffb040' : '#4f8cff';
     ctx.fill();
   }
+
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  const cState = cheatsApi && cheatsApi.state;
+  const cSpd = cheatsApi && typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : dualState.speed;
+  const qLabels = [
+    '倍速: ' + cSpd + 'x',
+    '快进: ' + (cState && cState.fastForward ? '开' : '关'),
+    '无敌: ' + (cState && cState.godMode ? '开' : '关'),
+    '穿墙: ' + (cState && cState.noclip ? '开' : '关'),
+    '满状态',
+  ];
+  const qActive = [cSpd > 1, !!(cState && cState.fastForward), !!(cState && cState.godMode), !!(cState && cState.noclip), false];
+  for (let i = 0; i < DUAL_BTN_COUNT; i++) {
+    const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
+    const on = qActive[i] || dualState.quickTouchBtn === i;
+    ctx.fillStyle = on ? '#284574' : '#18202c';
+    ctx.fillRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
+    ctx.strokeStyle = on ? '#5c9eff' : '#2b3547';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, DUAL_QUICK_Y, DUAL_BTN_W, DUAL_QUICK_H);
+    ctx.fillStyle = on ? '#ffffff' : '#cbd5e1';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(qLabels[i], bx + DUAL_BTN_W / 2, DUAL_QUICK_Y + DUAL_QUICK_H / 2 + 6);
+  }
+  ctx.textAlign = 'left';
 
   const labels = [
     '菜单',

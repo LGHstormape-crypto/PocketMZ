@@ -44,6 +44,11 @@
         cheats: "補助 / チート", cheatTab: "カテゴリ",
         cheatTabs: ["所持品・強化", "速度・補助", "戦闘・生存", "探索・救済"],
         customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
+        varEdit: "変数エディタ (独自通貨/好感度)", swEdit: "スイッチエディタ", itemEdit: "アイテム・装備を指定編集", actorEdit: "アクター能力値エディタ",
+        varTabCommon: "通貨・よく使う", varTabAll: "すべて (空除外)", swTabAll: "すべて (空除外)", swTabOn: "ON のみ",
+        itemCats: ["アイテム", "武器", "防具"], filterLabel: "表示", catLabel: "種別", pageLabel: "ページ", prevPage: "前のページ", nextPage: "次のページ", noMatch: "該当なし",
+        curVal: "現在値：", curQty: "所持数：", actorLv: "レベル",
+        params: ["最大HP", "最大MP", "攻撃力", "防御力", "魔法力", "魔法防御", "敏捷性", "運"],
         curGold: "現在の所持金：", numAdd: "増加 (+)", numSet: "設定 (=)", numBack: "戻る", numClear: "クリア", numCancel: "閉じる",
         num10k: "×1万", num100m: "×1億", goldAdded: v => "所持金 +" + v, goldSet: v => "所持金を設定: " + v,
         numKeys: "↑↓←→ 移動 · A 入力/決定 · B 戻る",
@@ -74,6 +79,11 @@
         cheats: "Assist / Cheats", cheatTab: "Category",
         cheatTabs: ["Resources", "Speed & Assist", "Battle & Survival", "Explore & Unstuck"],
         customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
+        varEdit: "Variable editor (custom currency)", swEdit: "Switch editor", itemEdit: "Item / Equip editor", actorEdit: "Actor stats editor",
+        varTabCommon: "Currency / Common", varTabAll: "All non-empty", swTabAll: "All non-empty", swTabOn: "ON only",
+        itemCats: ["Items", "Weapons", "Armors"], filterLabel: "Filter", catLabel: "Type", pageLabel: "Page", prevPage: "Prev page", nextPage: "Next page", noMatch: "No entries",
+        curVal: "Current: ", curQty: "Owned: ", actorLv: "Level",
+        params: ["Max HP", "Max MP", "ATK", "DEF", "MAT", "MDF", "AGI", "LUK"],
         curGold: "Current gold: ", numAdd: "Add (+)", numSet: "Set (=)", numBack: "Back", numClear: "Clear", numCancel: "Cancel",
         num10k: "×10K", num100m: "×100M", goldAdded: v => "Gold +" + v, goldSet: v => "Gold set to " + v,
         numKeys: "↑↓←→ Move · A Input/OK · B Back",
@@ -104,6 +114,11 @@
         cheats: "辅助 / 金手指", cheatTab: "分类",
         cheatTabs: ["资源修改", "速度与辅助", "战斗与生存", "探索与防卡关"],
         customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
+        varEdit: "变量编辑 (改自定义货币)", swEdit: "开关编辑", itemEdit: "指定道具 / 装备", actorEdit: "角色属性编辑",
+        varTabCommon: "货币/常用", varTabAll: "全部非空", swTabAll: "全部非空", swTabOn: "仅已开启",
+        itemCats: ["道具", "武器", "防具"], filterLabel: "视图", catLabel: "分类", pageLabel: "翻页", prevPage: "上一页", nextPage: "下一页", noMatch: "无匹配条目",
+        curVal: "当前值：", curQty: "持有数：", actorLv: "等级",
+        params: ["最大HP", "最大MP", "攻击力", "防御力", "魔法攻击", "魔法防御", "敏捷性", "幸运"],
         curGold: "当前金钱：", numAdd: "增加 (+)", numSet: "设为 (=)", numBack: "退格", numClear: "清空", numCancel: "取消",
         num10k: "×1万", num100m: "×1亿", goldAdded: v => "金钱已增加 " + v, goldSet: v => "金钱已设为 " + v,
         numKeys: "↑↓←→ 移动 · A 输入/确认 · B 返回",
@@ -673,9 +688,87 @@
         return n;
     };
 
+    const refreshMapAndWindows = () => {
+        try { if (window.$gameMap && typeof $gameMap.requestRefresh === "function") $gameMap.requestRefresh(); } catch (e) {}
+        refreshSceneWindows();
+    };
+    const setVariable = (id, val) => {
+        if (!window.$gameVariables || typeof $gameVariables.setValue !== "function") { toast(L.cheatNoDebug); return false; }
+        safePreCheat();
+        const next = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(val) || 0)));
+        $gameVariables.setValue(id, next);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addVariable = (id, delta) => {
+        if (!window.$gameVariables || typeof $gameVariables.value !== "function") { toast(L.cheatNoDebug); return false; }
+        const cur = Number($gameVariables.value(id)) || 0;
+        return setVariable(id, cur + (Number(delta) || 0));
+    };
+    const toggleSwitch = id => {
+        if (!window.$gameSwitches || typeof $gameSwitches.setValue !== "function") { toast(L.cheatNoDebug); return false; }
+        safePreCheat();
+        const cur = typeof $gameSwitches.value === "function" ? !!$gameSwitches.value(id) : false;
+        $gameSwitches.setValue(id, !cur);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const setItemCount = (item, qty) => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !item) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const maxQty = typeof $gameParty.maxItems === "function" ? (Number($gameParty.maxItems(item)) || 9999) : 9999;
+        const cap = Math.max(1, Math.min(999999, maxQty));
+        const cur = typeof $gameParty.numItems === "function" ? (Number($gameParty.numItems(item)) || 0) : 0;
+        const target = Math.max(0, Math.min(cap, Math.floor(Number(qty) || 0)));
+        const diff = target - cur;
+        if (diff !== 0) $gameParty.gainItem(item, diff, false);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addItemCount = (item, delta) => {
+        if (!window.$gameParty || !item) { toast(L.cheatNoParty); return false; }
+        const cur = typeof $gameParty.numItems === "function" ? (Number($gameParty.numItems(item)) || 0) : 0;
+        return setItemCount(item, cur + (Number(delta) || 0));
+    };
+    const setActorLevel = (actor, lv) => {
+        if (!actor || typeof actor.changeLevel !== "function") { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const maxLv = typeof actor.maxLevel === "function" ? (actor.maxLevel() | 0) : 99;
+        const next = Math.max(1, Math.min(maxLv > 0 ? maxLv : 99, Math.floor(Number(lv) || 1)));
+        actor.changeLevel(next, false);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const setActorParam = (actor, paramId, val) => {
+        if (!actor || typeof actor.addParam !== "function") { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const cur = typeof actor.param === "function" ? (Number(actor.param(paramId)) || 0) : 0;
+        const target = Math.max(paramId <= 1 ? 1 : 0, Math.min(9999999, Math.floor(Number(val) || 0)));
+        const diff = target - cur;
+        if (diff !== 0) actor.addParam(paramId, diff);
+        if (paramId === 0 && typeof actor.setHp === "function" && actor.hp > target) actor.setHp(target);
+        if (paramId === 1 && typeof actor.setMp === "function" && actor.mp > target) actor.setMp(target);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addActorParam = (actor, paramId, delta) => {
+        if (!actor) { toast(L.cheatNoParty); return false; }
+        const cur = typeof actor.param === "function" ? (Number(actor.param(paramId)) || 0) : 0;
+        return setActorParam(actor, paramId, cur + (Number(delta) || 0));
+    };
+
     window.PMZ_CHEATS = {
         state: cheats,
-        actions: { fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips },
+        actions: {
+            fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips,
+            setVariable, addVariable, toggleSwitch, setItemCount, addItemCount, setActorLevel, setActorParam, addActorParam,
+            getPartyMembers, refreshMapAndWindows,
+        },
         triggerPreCheatSnapshot,
         isPreCheatDone: () => preCheatSnapDone,
         setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },
@@ -909,37 +1002,62 @@
         writeGptk();
     };
 
-    // pages: main | cheats | numpad | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    // pages: main | cheats | numpad | vars | switches | items | actors | actorParams | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
     let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
-    let r1Held = false, numStr = "", numCur = 0;
+    let r1Held = false, numStr = "", numCur = 0, numCfg = null;
+    let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0;
+    const PAGE_SIZE = 8;
+    const COMMON_VAR_RE = /金|円|所持|マネー|money|gold|coin|point|pt|好感|親愛|信頼|愛|体力|スタミナ|hp|mp|lv|exp|経験/i;
     const NUM_KEYS = () => [
         { k: "1", t: "1" }, { k: "2", t: "2" }, { k: "3", t: "3" }, { k: "4", t: "4" }, { k: "5", t: "5" }, { k: "x10k", t: L.num10k, act: true },
         { k: "6", t: "6" }, { k: "7", t: "7" }, { k: "8", t: "8" }, { k: "9", t: "9" }, { k: "0", t: "0" }, { k: "00", t: "00" },
         { k: "x100m", t: L.num100m, act: true }, { k: "back", t: L.numBack, act: true }, { k: "clear", t: L.numClear, act: true },
         { k: "add", t: L.numAdd, act: true }, { k: "set", t: L.numSet, act: true }, { k: "cancel", t: L.numCancel, act: true },
     ];
+    const numMax = () => (numCfg && numCfg.maxVal > 0) ? numCfg.maxVal : GOLD_CAP;
     const numValue = () => {
         if (!numStr) return 0;
         const n = Number(numStr);
-        return isFinite(n) ? Math.min(GOLD_CAP, Math.max(0, Math.floor(n))) : GOLD_CAP;
+        const cap = numMax();
+        return isFinite(n) ? Math.min(cap, Math.max(0, Math.floor(n))) : cap;
+    };
+    const openNumpad = cfg => {
+        numCfg = cfg || null;
+        numStr = "";
+        numCur = 0;
+        page = "numpad";
     };
     const numPress = k => {
-        if (k === "cancel") { page = "cheats"; return; }
+        const back = (numCfg && numCfg.backPage) || "cheats";
+        const cap = numMax();
+        if (k === "cancel") { page = back; return; }
         if (k === "clear") { numStr = ""; return; }
         if (k === "back") { numStr = numStr.slice(0, -1); return; }
-        if (k === "add") { addGold(numValue()); page = "cheats"; return; }
-        if (k === "set") { setGold(numValue()); page = "cheats"; return; }
+        if (k === "add") {
+            const v = numValue();
+            if (numCfg && typeof numCfg.onAdd === "function") numCfg.onAdd(v);
+            else addGold(v);
+            page = back;
+            return;
+        }
+        if (k === "set") {
+            const v = numValue();
+            if (numCfg && typeof numCfg.onSet === "function") numCfg.onSet(v);
+            else setGold(v);
+            page = back;
+            return;
+        }
         if (k === "x10k" || k === "x100m") {
             const mul = k === "x10k" ? 10000 : 100000000;
             const cur = numValue();
-            const next = Math.min(GOLD_CAP, (cur > 0 ? cur : 1) * mul);
+            const next = Math.min(cap, (cur > 0 ? cur : 1) * mul);
             numStr = String(next);
             return;
         }
         const cand = (numStr === "0" ? "" : numStr) + k;
         if (cand.length <= 12) {
             const n = Number(cand);
-            numStr = n > GOLD_CAP ? String(GOLD_CAP) : cand.replace(/^0+(?=\d)/, "");
+            numStr = n > cap ? String(cap) : cand.replace(/^0+(?=\d)/, "");
         }
     };
     const items = () => [
@@ -968,6 +1086,10 @@
         if (cheatTab === 0) return [
             head,
             { k: "customGold", label: L.customGold, act: true },
+            { k: "varEdit", label: L.varEdit, act: true },
+            { k: "swEdit", label: L.swEdit, act: true },
+            { k: "itemEdit", label: L.itemEdit, act: true },
+            { k: "actorEdit", label: L.actorEdit, act: true },
             { k: "gold10k", label: L.gold10k, act: true },
             { k: "gold100k", label: L.gold100k, act: true },
             { k: "goldMax", label: L.goldMax, act: true },
@@ -975,7 +1097,6 @@
             { k: "lv5", label: L.lv5, act: true },
             { k: "items10", label: L.items10, act: true },
             { k: "equips1", label: L.equips1, act: true },
-            { k: "openDebug", label: L.varGoldHint, act: true },
         ];
         if (cheatTab === 1) return [
             head,
@@ -1011,6 +1132,109 @@
         { label: L.dpad, v: L.arrows },
         { label: L.select + " / " + L.start, v: L.f2Note }
     ];
+    const varEntries = () => {
+        const names = (window.$dataSystem && $dataSystem.variables) || [];
+        const all = [];
+        for (let i = 1; i < names.length; i++) {
+            const nm = String(names[i] || "").trim();
+            if (!nm) continue;
+            if (varFilter === "common" && !COMMON_VAR_RE.test(nm)) continue;
+            all.push({ id: i, name: nm });
+        }
+        return all;
+    };
+    const swEntries = () => {
+        const names = (window.$dataSystem && $dataSystem.switches) || [];
+        const all = [];
+        for (let i = 1; i < names.length; i++) {
+            const nm = String(names[i] || "").trim();
+            if (!nm) continue;
+            const on = window.$gameSwitches && typeof $gameSwitches.value === "function" ? !!$gameSwitches.value(i) : false;
+            if (swFilter === "on" && !on) continue;
+            all.push({ id: i, name: nm, on });
+        }
+        return all;
+    };
+    const itemEntries = () => {
+        const src = itemCat === 0 ? window.$dataItems : itemCat === 1 ? window.$dataWeapons : window.$dataArmors;
+        const all = [];
+        if (!Array.isArray(src)) return all;
+        for (let i = 1; i < src.length; i++) {
+            const it = src[i];
+            if (!it || !it.name || !String(it.name).trim()) continue;
+            all.push({ id: i, item: it, name: String(it.name).trim() });
+        }
+        return all;
+    };
+    const pagedMenuItems = () => {
+        if (page === "vars") {
+            const all = varEntries();
+            const totalPages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+            if (epage >= totalPages) epage = totalPages - 1;
+            if (epage < 0) epage = 0;
+            const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const rows = [
+                { k: "_filter", label: L.filterLabel, v: varFilter === "common" ? L.varTabCommon : L.varTabAll },
+                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+            ];
+            if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
+            for (const x of slice) {
+                const val = window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(x.id) : 0;
+                rows.push({ k: "var", id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: String(val), act: true });
+            }
+            return { rows, totalPages };
+        }
+        if (page === "switches") {
+            const all = swEntries();
+            const totalPages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+            if (epage >= totalPages) epage = totalPages - 1;
+            if (epage < 0) epage = 0;
+            const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const rows = [
+                { k: "_filter", label: L.filterLabel, v: swFilter === "all" ? L.swTabAll : L.swTabOn },
+                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+            ];
+            if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
+            for (const x of slice) {
+                rows.push({ k: "sw", id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: x.on ? L.on : L.off, act: true });
+            }
+            return { rows, totalPages };
+        }
+        if (page === "items") {
+            const all = itemEntries();
+            const totalPages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+            if (epage >= totalPages) epage = totalPages - 1;
+            if (epage < 0) epage = 0;
+            const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const rows = [
+                { k: "_cat", label: L.catLabel, v: L.itemCats[itemCat] },
+                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+            ];
+            if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
+            for (const x of slice) {
+                const qty = window.$gameParty && typeof $gameParty.numItems === "function" ? $gameParty.numItems(x.item) : 0;
+                rows.push({ k: "item", item: x.item, id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: "×" + qty, act: true });
+            }
+            return { rows, totalPages };
+        }
+        if (page === "actors") {
+            const mem = getPartyMembers();
+            const rows = mem.length
+                ? mem.map((a, i) => ({ k: "actor", idx: i, label: (typeof a.name === "function" ? a.name() : (a._name || ("Actor " + (i + 1)))), v: "Lv." + (a.level | 0), act: true }))
+                : [{ k: "_empty", label: L.cheatNoParty, dim: true }];
+            return { rows, totalPages: 1 };
+        }
+        // page === "actorParams"
+        const mem = getPartyMembers();
+        const a = mem[selActorIdx] || mem[0];
+        if (!a) return { rows: [{ k: "_empty", label: L.cheatNoParty, dim: true }], totalPages: 1 };
+        const rows = [{ k: "lv", label: L.actorLv, v: String(a.level | 0), act: true }];
+        for (let pid = 0; pid < 8; pid++) {
+            const pv = typeof a.param === "function" ? a.param(pid) : 0;
+            rows.push({ k: "param", pid, label: L.params[pid] || ("P" + pid), v: String(pv), act: true });
+        }
+        return { rows, totalPages: 1 };
+    };
     const row = (box, label, on, value, cls, idx) => {
         const r = document.createElement("div"); r.className = "row" + (on ? " sel" : "") + (cls ? " " + cls : "");
         if (idx !== undefined) {
@@ -1021,6 +1245,7 @@
                 if (!open) return;
                 if (page === "main") sel = idx;
                 else if (page === "cheats") csel = idx;
+                else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
@@ -1038,7 +1263,11 @@
         box.textContent = "";
         const h = document.createElement("h1");
         h.textContent = page === "prebuild" ? L.prebuild
-            : page === "numpad" ? L.customGold
+            : page === "numpad" ? ((numCfg && numCfg.title) || L.customGold)
+            : page === "vars" ? L.varEdit
+            : page === "switches" ? L.swEdit
+            : page === "items" ? L.itemEdit
+            : page === "actors" || page === "actorParams" ? L.actorEdit
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "askRestore" ? L.backups
             : page === "keymap" || page === "askReset" ? L.keymap
@@ -1060,7 +1289,9 @@
             backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
         } else if (page === "numpad") {
             const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
-            const cur = document.createElement("div"); cur.className = "numcur"; cur.textContent = L.curGold + formatComma(curG); box.appendChild(cur);
+            const cur = document.createElement("div"); cur.className = "numcur";
+            cur.textContent = (numCfg && numCfg.currentLabel) ? numCfg.currentLabel : (L.curGold + formatComma(curG));
+            box.appendChild(cur);
             const disp = document.createElement("div"); disp.className = "numdisp"; disp.textContent = formatComma(numValue()); box.appendChild(disp);
             const grid = document.createElement("div"); grid.className = "numgrid"; box.appendChild(grid);
             NUM_KEYS().forEach((nk, i) => {
@@ -1078,6 +1309,15 @@
                 };
                 grid.appendChild(btn);
             });
+        } else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") {
+            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
+            const { rows } = pagedMenuItems();
+            if (esel >= rows.length) esel = rows.length - 1;
+            if (esel < 0) esel = 0;
+            rows.forEach((it, i) => row(list, it.label, i === esel, it.v !== undefined ? (it.act ? it.v : "‹ " + it.v + " ›") : undefined, it.dim ? "dim" : undefined, i));
+            const s = list.querySelector(".row.sel");
+            if (esel === 0) list.scrollTop = 0;
+            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         } else if (page === "cheats") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             const clist = cheatItems();
@@ -1128,6 +1368,7 @@
                 if (!isFinite(idx)) return;
                 if (page === "main") sel = idx;
                 else if (page === "cheats") csel = idx;
+                else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
@@ -1172,7 +1413,14 @@
         else if (k === "noEncounter") cheats.noEncounter = !cheats.noEncounter;
         else if (isSubmit) {
             if (k === "fullHeal") fullHeal();
-            else if (k === "customGold") { numStr = ""; numCur = 0; page = "numpad"; }
+            else if (k === "customGold") {
+                const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
+                openNumpad({ title: L.customGold, currentLabel: L.curGold + formatComma(curG), maxVal: GOLD_CAP, backPage: "cheats", onAdd: v => addGold(v), onSet: v => setGold(v) });
+            }
+            else if (k === "varEdit") { epage = 0; esel = 0; page = "vars"; }
+            else if (k === "swEdit") { epage = 0; esel = 0; page = "switches"; }
+            else if (k === "itemEdit") { epage = 0; esel = 0; page = "items"; }
+            else if (k === "actorEdit") { epage = 0; esel = 0; page = "actors"; }
             else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
             else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
             else if (k === "gold10k") addGold(10000);
@@ -1248,8 +1496,63 @@
             else if (k === "ArrowRight") numCur = (numCur + 1) % keys.length;
             else if (k === "ArrowUp") numCur = (numCur + keys.length - 6) % keys.length;
             else if (k === "ArrowDown") numCur = (numCur + 6) % keys.length;
-            else if (k === "Escape") page = "cheats";
+            else if (k === "Escape") page = (numCfg && numCfg.backPage) || "cheats";
             else if (isOk(k)) numPress(keys[numCur].k);
+            draw(); return;
+        }
+        if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") {
+            const { rows, totalPages } = pagedMenuItems();
+            const actDir = d => {
+                const it = rows[esel];
+                if (!it) return;
+                if (it.k === "_filter") {
+                    if (page === "vars") varFilter = varFilter === "common" ? "all" : "common";
+                    else if (page === "switches") swFilter = swFilter === "all" ? "on" : "all";
+                    epage = 0;
+                } else if (it.k === "_cat") {
+                    itemCat = (itemCat + d + 3) % 3;
+                    epage = 0;
+                } else if (it.k === "_page") {
+                    epage = (epage + d + totalPages) % totalPages;
+                }
+            };
+            if (k === "ArrowUp") esel = (esel + rows.length - 1) % rows.length;
+            else if (k === "ArrowDown") esel = (esel + 1) % rows.length;
+            else if (k === "PageUp" || k === "PageDown") { epage = (epage + (k === "PageUp" ? totalPages - 1 : 1)) % totalPages; }
+            else if (k === "ArrowLeft" || k === "ArrowRight") actDir(k === "ArrowLeft" ? -1 : 1);
+            else if (k === "Escape") { page = page === "actorParams" ? "actors" : "cheats"; esel = 0; }
+            else if (isOk(k)) {
+                const it = rows[esel];
+                if (it) {
+                    if (it.k === "_filter" || it.k === "_cat" || it.k === "_page") actDir(1);
+                    else if (it.k === "var") {
+                        const cv = window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(it.id) : 0;
+                        openNumpad({ title: "#" + it.id + " " + it.name, currentLabel: L.curVal + formatComma(cv), maxVal: GOLD_CAP, allowZero: true, backPage: "vars", onAdd: v => addVariable(it.id, v), onSet: v => setVariable(it.id, v) });
+                    } else if (it.k === "sw") {
+                        toggleSwitch(it.id);
+                    } else if (it.k === "item") {
+                        const cq = window.$gameParty && typeof $gameParty.numItems === "function" ? $gameParty.numItems(it.item) : 0;
+                        const mx = window.$gameParty && typeof $gameParty.maxItems === "function" ? (Number($gameParty.maxItems(it.item)) || 9999) : 9999;
+                        openNumpad({ title: "#" + it.id + " " + it.name, currentLabel: L.curQty + formatComma(cq), maxVal: mx, allowZero: true, backPage: "items", onAdd: v => addItemCount(it.item, v), onSet: v => setItemCount(it.item, v) });
+                    } else if (it.k === "actor") {
+                        selActorIdx = it.idx; esel = 0; page = "actorParams";
+                    } else if (it.k === "lv") {
+                        const mem = getPartyMembers();
+                        const a = mem[selActorIdx] || mem[0];
+                        if (a) {
+                            const maxLv = typeof a.maxLevel === "function" ? (a.maxLevel() | 0) : 99;
+                            openNumpad({ title: L.actorLv, currentLabel: L.curVal + (a.level | 0), maxVal: maxLv > 0 ? maxLv : 99, allowZero: false, backPage: "actorParams", onAdd: v => setActorLevel(a, (a.level | 0) + v), onSet: v => setActorLevel(a, v) });
+                        }
+                    } else if (it.k === "param") {
+                        const mem = getPartyMembers();
+                        const a = mem[selActorIdx] || mem[0];
+                        if (a) {
+                            const pv = typeof a.param === "function" ? a.param(it.pid) : 0;
+                            openNumpad({ title: it.label, currentLabel: L.curVal + formatComma(pv), maxVal: 9999999, allowZero: it.pid > 1, backPage: "actorParams", onAdd: v => addActorParam(a, it.pid, v), onSet: v => setActorParam(a, it.pid, v) });
+                        }
+                    }
+                }
+            }
             draw(); return;
         }
         if (page === "cheats") {
@@ -1475,5 +1778,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, open: openNumpad, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, esel, epage, varFilter, swFilter, itemCat, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

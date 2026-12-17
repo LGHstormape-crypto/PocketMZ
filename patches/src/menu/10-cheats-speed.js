@@ -352,9 +352,87 @@
         return n;
     };
 
+    const refreshMapAndWindows = () => {
+        try { if (window.$gameMap && typeof $gameMap.requestRefresh === "function") $gameMap.requestRefresh(); } catch (e) {}
+        refreshSceneWindows();
+    };
+    const setVariable = (id, val) => {
+        if (!window.$gameVariables || typeof $gameVariables.setValue !== "function") { toast(L.cheatNoDebug); return false; }
+        safePreCheat();
+        const next = Math.max(0, Math.min(GOLD_CAP, Math.floor(Number(val) || 0)));
+        $gameVariables.setValue(id, next);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addVariable = (id, delta) => {
+        if (!window.$gameVariables || typeof $gameVariables.value !== "function") { toast(L.cheatNoDebug); return false; }
+        const cur = Number($gameVariables.value(id)) || 0;
+        return setVariable(id, cur + (Number(delta) || 0));
+    };
+    const toggleSwitch = id => {
+        if (!window.$gameSwitches || typeof $gameSwitches.setValue !== "function") { toast(L.cheatNoDebug); return false; }
+        safePreCheat();
+        const cur = typeof $gameSwitches.value === "function" ? !!$gameSwitches.value(id) : false;
+        $gameSwitches.setValue(id, !cur);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const setItemCount = (item, qty) => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !item) { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const maxQty = typeof $gameParty.maxItems === "function" ? (Number($gameParty.maxItems(item)) || 9999) : 9999;
+        const cap = Math.max(1, Math.min(999999, maxQty));
+        const cur = typeof $gameParty.numItems === "function" ? (Number($gameParty.numItems(item)) || 0) : 0;
+        const target = Math.max(0, Math.min(cap, Math.floor(Number(qty) || 0)));
+        const diff = target - cur;
+        if (diff !== 0) $gameParty.gainItem(item, diff, false);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addItemCount = (item, delta) => {
+        if (!window.$gameParty || !item) { toast(L.cheatNoParty); return false; }
+        const cur = typeof $gameParty.numItems === "function" ? (Number($gameParty.numItems(item)) || 0) : 0;
+        return setItemCount(item, cur + (Number(delta) || 0));
+    };
+    const setActorLevel = (actor, lv) => {
+        if (!actor || typeof actor.changeLevel !== "function") { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const maxLv = typeof actor.maxLevel === "function" ? (actor.maxLevel() | 0) : 99;
+        const next = Math.max(1, Math.min(maxLv > 0 ? maxLv : 99, Math.floor(Number(lv) || 1)));
+        actor.changeLevel(next, false);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const setActorParam = (actor, paramId, val) => {
+        if (!actor || typeof actor.addParam !== "function") { toast(L.cheatNoParty); return false; }
+        safePreCheat();
+        const cur = typeof actor.param === "function" ? (Number(actor.param(paramId)) || 0) : 0;
+        const target = Math.max(paramId <= 1 ? 1 : 0, Math.min(9999999, Math.floor(Number(val) || 0)));
+        const diff = target - cur;
+        if (diff !== 0) actor.addParam(paramId, diff);
+        if (paramId === 0 && typeof actor.setHp === "function" && actor.hp > target) actor.setHp(target);
+        if (paramId === 1 && typeof actor.setMp === "function" && actor.mp > target) actor.setMp(target);
+        refreshMapAndWindows();
+        toast(L.cheatDone);
+        return true;
+    };
+    const addActorParam = (actor, paramId, delta) => {
+        if (!actor) { toast(L.cheatNoParty); return false; }
+        const cur = typeof actor.param === "function" ? (Number(actor.param(paramId)) || 0) : 0;
+        return setActorParam(actor, paramId, cur + (Number(delta) || 0));
+    };
+
     window.PMZ_CHEATS = {
         state: cheats,
-        actions: { fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips },
+        actions: {
+            fullHeal, forceSave, openDebug, addGold, setGold, addPartyLevel, grantConsumables, grantEquips,
+            setVariable, addVariable, toggleSwitch, setItemCount, addItemCount, setActorLevel, setActorParam, addActorParam,
+            getPartyMembers, refreshMapAndWindows,
+        },
         triggerPreCheatSnapshot,
         isPreCheatDone: () => preCheatSnapDone,
         setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },

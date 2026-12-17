@@ -128,6 +128,24 @@ function createSandbox(opts) {
         isItemChoice() { return this._item; },
     };
 
+    let mapRefreshCount = 0;
+    const $gameMap = { requestRefresh() { mapRefreshCount++; } };
+    const varData = {};
+    const $gameVariables = {
+        value(id) { return varData[id] || 0; },
+        setValue(id, v) { varData[id] = v; },
+    };
+    const swData = {};
+    const $gameSwitches = {
+        value(id) { return !!swData[id]; },
+        setValue(id, v) { swData[id] = !!v; },
+    };
+    const $dataSystem = {
+        gameTitle: 'TestGame',
+        variables: [null, '所持金', '', '雑魚フラグ', '好感度'],
+        switches: [null, 'デバッグ', '', 'クリア済み'],
+    };
+
     function Game_Party() {}
     Game_Party.prototype.maxGold = function() { return 99999999; };
     Game_Party.prototype.members = function() { return this._members; };
@@ -135,15 +153,35 @@ function createSandbox(opts) {
     Game_Party.prototype.gold = function() { return this._gold; };
     Game_Party.prototype.gainGold = function(v) { this._gold = Math.max(0, Math.min(this.maxGold(), this._gold + v)); };
     Game_Party.prototype.inBattle = function() { return false; };
-    Game_Party.prototype.gainItem = function(it, qty) { this._gained.push({ id: it.id, name: it.name, qty }); };
+    Game_Party.prototype.maxItems = function() { return 9999; };
+    Game_Party.prototype.numItems = function(it) { return (this._counts && this._counts[it.id]) || 0; };
+    Game_Party.prototype.gainItem = function(it, qty) {
+        this._gained.push({ id: it.id, name: it.name, qty });
+        if (!this._counts) this._counts = {};
+        this._counts[it.id] = Math.max(0, (this._counts[it.id] || 0) + qty);
+    };
+
+    const mkActor = (name, lv) => ({
+        _name: name,
+        level: lv,
+        hp: 100,
+        mp: 20,
+        _params: [100, 20, 15, 10, 12, 10, 14, 8],
+        name() { return this._name; },
+        maxLevel() { return 99; },
+        changeLevel(newLv) { this.level = newLv; },
+        param(pid) { return this._params[pid] || 0; },
+        addParam(pid, delta) { this._params[pid] = (this._params[pid] || 0) + delta; },
+        setHp(v) { this.hp = v; },
+        setMp(v) { this.mp = v; },
+        recoverAll() { this._recovered = true; },
+    });
 
     const $gameParty = new Game_Party();
     $gameParty._gold = 100;
-    $gameParty._members = [
-        { level: 3, maxLevel() { return 99; }, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
-        { level: 5, maxLevel() { return 99; }, changeLevel(lv) { this.level = lv; }, recoverAll() { this._recovered = true; } },
-    ];
+    $gameParty._members = [mkActor('Hero', 3), mkActor('Mage', 5)];
     $gameParty._gained = [];
+    $gameParty._counts = {};
 
     const sandbox = {
         console,
@@ -184,8 +222,12 @@ function createSandbox(opts) {
         Window_Message,
         $gameMessage,
         $gameParty,
-        $gameSwitches: {},
-        $gameVariables: {},
+        $gameMap,
+        $gameSwitches,
+        $gameVariables,
+        $dataSystem,
+        getMapRefreshCount: () => mapRefreshCount,
+        resetMapRefreshCount: () => { mapRefreshCount = 0; },
         getRefreshCount: () => refreshCount,
         resetRefreshCount: () => { refreshCount = 0; },
         $dataItems: [
@@ -690,6 +732,126 @@ function testOverlayAndDualscreenNumpad() {
     }
 }
 
+function testPhase2EditorsAndDualQuickBar() {
+    const ctx = createSandbox({ isMZ: false });
+    try {
+        const { sandbox, listeners } = ctx;
+        const { PMZ_MENU, PMZ_CHEATS, $gameVariables, $gameSwitches, $gameParty, $dataItems } = sandbox;
+        const sendKey = k => {
+            for (const fn of (listeners.keydown || [])) {
+                fn({ key: k, type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} });
+            }
+        };
+
+        // 1. Variable editor: select "所持金" (#1), set to 500,000,000 via generic numpad + verify pre-cheat & map refresh
+        sandbox.resetMapRefreshCount();
+        PMZ_MENU.show();
+        sendKey('ArrowDown'); // cheats
+        sendKey('Enter');
+        sendKey('ArrowDown'); // customGold (1)
+        sendKey('ArrowDown'); // varEdit (2)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'vars');
+        assert.strictEqual(PMZ_MENU.state().varFilter, 'common');
+        sendKey('ArrowDown'); // _page (1)
+        sendKey('ArrowDown'); // #1 所持金 (2)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad');
+        PMZ_MENU.numpad.press('5');
+        PMZ_MENU.numpad.press('x100m');
+        PMZ_MENU.numpad.press('set');
+        assert.strictEqual($gameVariables.value(1), 500000000, 'variable #1 所持金 must be set to 500,000,000');
+        assert.ok(sandbox.getMapRefreshCount() >= 1, 'setVariable must call $gameMap.requestRefresh()');
+        assert.strictEqual(PMZ_MENU.state().page, 'vars');
+        sendKey('Escape'); // back to cheats
+
+        // 2. Switch editor: toggle #1 デバッグ ON, filter to "ON only"
+        sendKey('ArrowDown'); // swEdit (3)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'switches');
+        sendKey('ArrowDown'); // _page (1)
+        sendKey('ArrowDown'); // #1 デバッグ (2)
+        sendKey('Enter');
+        assert.strictEqual($gameSwitches.value(1), true, 'switch #1 must toggle ON');
+        sendKey('ArrowUp');
+        sendKey('ArrowUp'); // _filter (0)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().swFilter, 'on', 'switch filter must switch to ON only');
+        sendKey('Escape'); // back to cheats
+
+        // 3. Item editor: add 5 Potion (#1) then set to 0 to remove
+        sendKey('ArrowDown'); // itemEdit (4)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'items');
+        sendKey('ArrowDown'); // _page (1)
+        sendKey('ArrowDown'); // #1 Potion (2)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad');
+        PMZ_MENU.numpad.press('5');
+        PMZ_MENU.numpad.press('add');
+        assert.strictEqual($gameParty.numItems($dataItems[1]), 5, 'Potion count must be 5');
+        sendKey('Enter'); // re-open numpad for #1 Potion
+        PMZ_MENU.numpad.press('clear');
+        PMZ_MENU.numpad.press('set');
+        assert.strictEqual($gameParty.numItems($dataItems[1]), 0, 'setting item count to 0 must remove all items');
+        sendKey('Escape'); // back to cheats
+
+        // 4. Actor stats editor: set Hero level=50 & ATK=999 via addParam delta
+        sendKey('ArrowDown'); // actorEdit (5)
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'actors');
+        sendKey('Enter'); // Hero
+        assert.strictEqual(PMZ_MENU.state().page, 'actorParams');
+        sendKey('Enter'); // Level
+        PMZ_MENU.numpad.press('5');
+        PMZ_MENU.numpad.press('0');
+        PMZ_MENU.numpad.press('set');
+        assert.strictEqual($gameParty.allMembers()[0].level, 50);
+        sendKey('ArrowDown'); // MHP (1)
+        sendKey('ArrowDown'); // MMP (2)
+        sendKey('ArrowDown'); // ATK (3)
+        sendKey('Enter');
+        PMZ_MENU.numpad.press('9');
+        PMZ_MENU.numpad.press('9');
+        PMZ_MENU.numpad.press('9');
+        PMZ_MENU.numpad.press('set');
+        assert.strictEqual($gameParty.allMembers()[0].param(2), 999, 'ATK must be set to 999 via addParam delta');
+        PMZ_MENU.hide();
+
+        // 5. Dualscreen Mode A quick bar (45-dualscreen.js)
+        const dsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '45-dualscreen.js'), 'utf8');
+        const dsSandbox = {
+            DUAL_W: 1024, DUAL_PANEL_H: 768,
+            DUAL_BTN_COUNT: 5, DUAL_BTN_PAD: 16, DUAL_BTN_GAP: 12, DUAL_BTN_W: 190,
+            DUAL_BAR_Y: 768 - 124, DUAL_QUICK_Y: 768 - 124 - 78, DUAL_QUICK_H: 64,
+            PMZ_CHEATS,
+            dualState: { speed: 1, dirty: false, forceFrames: 0 },
+        };
+        const fnExtract = name => {
+            const re = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`);
+            const m = re.exec(dsSrc);
+            assert.ok(m, 'missing ' + name);
+            return m[0];
+        };
+        vm.createContext(dsSandbox);
+        vm.runInContext([fnExtract('dualHitQuickA'), fnExtract('dualTriggerQuickA')].join('\n'), dsSandbox);
+        assert.strictEqual(dsSandbox.dualHitQuickA(50, dsSandbox.DUAL_QUICK_Y + 20), 0);
+        dsSandbox.dualTriggerQuickA(0); // 1x -> 2x
+        assert.strictEqual(PMZ_CHEATS.getSpeed(), 2);
+        dsSandbox.dualTriggerQuickA(1); // fastForward on
+        assert.strictEqual(PMZ_CHEATS.state.fastForward, true);
+        dsSandbox.dualTriggerQuickA(2); // godMode on
+        assert.strictEqual(PMZ_CHEATS.state.godMode, true);
+        dsSandbox.dualTriggerQuickA(3); // noclip on
+        assert.strictEqual(PMZ_CHEATS.state.noclip, true);
+        $gameParty.allMembers()[0]._recovered = false;
+        dsSandbox.dualTriggerQuickA(4); // fullHeal
+        assert.strictEqual($gameParty.allMembers()[0]._recovered, true);
+    } finally {
+        ctx.cleanup();
+    }
+}
+
 (async function main() {
     testBattleExploreAndItems(false);
     testBattleExploreAndItems(true);
@@ -701,5 +863,6 @@ function testOverlayAndDualscreenNumpad() {
     testMenuCheatSubmenuNavigation();
     testLargeGoldAndWindowRefresh();
     testOverlayAndDualscreenNumpad();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, menu nav, numpad & overlay/Mode D)');
+    testPhase2EditorsAndDualQuickBar();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors & Mode A quick bar)');
 })();
