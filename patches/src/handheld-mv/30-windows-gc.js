@@ -131,14 +131,15 @@
     }
 
     // 8b. MV ImageManager.gkdTrimCache (for MEMGUARD image cache trimming on MV 1.4- & 1.5+).
-    const isBananaOrSwapless = () => {
+    const isLowMemOrSwapless = () => {
         try {
             const env = window.process && process.env;
             if (env && env.PMZ_DUAL_SCREEN === "1") return true;
             if (typeof require === "function") {
                 const fs = require("fs");
-                if (fs.existsSync("/etc/banana/board") || fs.existsSync("/run/banana")) return true;
                 const mi = fs.readFileSync("/proc/meminfo", "utf8");
+                const mTot = /^MemTotal:\s+(\d+)\s+kB/m.exec(mi);
+                if (mTot && Number(mTot[1]) <= 1280 * 1024) return true;
                 if (/^SwapTotal:\s+0\s+kB/m.test(mi)) return true;
             }
         } catch (e) {}
@@ -284,7 +285,6 @@
         const mvSweepOrphanTextures = (liveBitmaps, isUrlProtected) => {
             let orphanDropped = 0;
             try {
-                if (!isBananaOrSwapless()) return 0;
                 const tm = window.Graphics && Graphics._renderer && Graphics._renderer.textureManager;
                 const managed = tm && Array.isArray(tm._managedTextures) ? tm._managedTextures : null;
                 if (!managed || typeof tm.destroyTexture !== "function") return 0;
@@ -394,52 +394,54 @@
         };
     }
 
-    // 8c. Cap ImageCache.limit on BananaOS / swapless devices (e.g. Community_Basic cacheLimit=30 -> 10MPx).
+    // 8c. Unconditional PIXI cache cleanup on _truncateCache eviction + adaptive ImageCache.limit cap on low-memory/swapless devices.
     if (window.ImageCache) {
-        if (isBananaOrSwapless()) {
-            const rawMpx = window.process && process.env && process.env.POCKETMZ_MV_CACHE_LIMIT_MPX;
-            const parsedMpx = (rawMpx !== undefined && rawMpx !== "") ? parseFloat(rawMpx) : 10;
-            const maxLimitPx = (Number.isFinite(parsedMpx) && parsedMpx > 0) ? Math.round(parsedMpx * 1000 * 1000) : (10 * 1000 * 1000);
-            const clampImageCacheLimit = () => {
-                if ((Number(ImageCache.limit) || 0) > maxLimitPx || !ImageCache.limit) {
-                    ImageCache.limit = maxLimitPx;
-                }
-            };
-            clampImageCacheLimit();
-            if (ImageCache.prototype && typeof ImageCache.prototype._truncateCache === "function" && !ImageCache.prototype._truncateCache._pmzCapped) {
-                const _origTruncate = ImageCache.prototype._truncateCache;
-                const wrappedTruncate = function() {
-                    clampImageCacheLimit();
-                    const items = this && this._items;
-                    let before = null;
-                    if (items && typeof items === "object") {
-                        before = [];
-                        for (const k of Object.keys(items)) before.push([k, items[k]]);
-                    }
-                    const r = _origTruncate.apply(this, arguments);
-                    if (before && before.length > 0) {
-                        const evicted = [];
-                        for (let i = 0; i < before.length; i++) {
-                            const k = before[i][0], it = before[i][1];
-                            if (items[k] !== it) evicted.push([k, it]);
-                        }
-                        if (evicted.length > 0) {
-                            const liveBitmaps = mvSharedCollectLiveBitmaps ? mvSharedCollectLiveBitmaps() : null;
-                            for (let i = 0; i < evicted.length; i++) {
-                                const k = evicted[i][0], it = evicted[i][1];
-                                const b = it && it.bitmap;
-                                if (!b || (mvSharedIsBusy && mvSharedIsBusy(b)) || (liveBitmaps && liveBitmaps.has(b))) continue;
-                                const url = (typeof b._url === "string" && b._url) ? b._url : (typeof k === "string" ? k : "");
-                                if (url.indexOf("img/system/") === 0) continue;
-                                if (mvSharedEvictPixiCaches) mvSharedEvictPixiCaches(k, b);
-                            }
-                        }
-                    }
-                    return r;
-                };
-                wrappedTruncate._pmzCapped = true;
-                ImageCache.prototype._truncateCache = wrappedTruncate;
+        const lowMem = isLowMemOrSwapless();
+        const rawMpx = window.process && process.env && process.env.POCKETMZ_MV_CACHE_LIMIT_MPX;
+        const parsedMpx = (rawMpx !== undefined && rawMpx !== "") ? parseFloat(rawMpx) : 10;
+        const maxLimitPx = (Number.isFinite(parsedMpx) && parsedMpx > 0) ? Math.round(parsedMpx * 1000 * 1000) : (10 * 1000 * 1000);
+        const clampImageCacheLimit = () => {
+            if (!lowMem) return;
+            if ((Number(ImageCache.limit) || 0) > maxLimitPx || !ImageCache.limit) {
+                ImageCache.limit = maxLimitPx;
             }
+        };
+        clampImageCacheLimit();
+        if (ImageCache.prototype && typeof ImageCache.prototype._truncateCache === "function" && !ImageCache.prototype._truncateCache._pmzCapped) {
+            const _origTruncate = ImageCache.prototype._truncateCache;
+            const wrappedTruncate = function() {
+                clampImageCacheLimit();
+                const items = this && this._items;
+                let before = null;
+                if (items && typeof items === "object") {
+                    before = [];
+                    for (const k of Object.keys(items)) before.push([k, items[k]]);
+                }
+                const r = _origTruncate.apply(this, arguments);
+                if (before && before.length > 0) {
+                    const evicted = [];
+                    for (let i = 0; i < before.length; i++) {
+                        const k = before[i][0], it = before[i][1];
+                        if (items[k] !== it) evicted.push([k, it]);
+                    }
+                    if (evicted.length > 0) {
+                        const liveBitmaps = mvSharedCollectLiveBitmaps ? mvSharedCollectLiveBitmaps() : null;
+                        for (let i = 0; i < evicted.length; i++) {
+                            const k = evicted[i][0], it = evicted[i][1];
+                            const b = it && it.bitmap;
+                            if (!b || (mvSharedIsBusy && mvSharedIsBusy(b)) || (liveBitmaps && liveBitmaps.has(b))) continue;
+                            const url = (typeof b._url === "string" && b._url) ? b._url : (typeof k === "string" ? k : "");
+                            if (url.indexOf("img/system/") === 0) continue;
+                            if (mvSharedEvictPixiCaches) mvSharedEvictPixiCaches(k, b);
+                        }
+                    }
+                }
+                return r;
+            };
+            wrappedTruncate._pmzCapped = true;
+            ImageCache.prototype._truncateCache = wrappedTruncate;
+        }
+        if (lowMem) {
             if (window.PluginManager && typeof PluginManager.setup === "function" && !PluginManager.setup._pmzCapped) {
                 const _origPmSetup = PluginManager.setup;
                 const wrappedPmSetup = function() {

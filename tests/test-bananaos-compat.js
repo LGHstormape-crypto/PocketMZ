@@ -2541,4 +2541,117 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert(bmpHeld._image._pix !== null, '_image._pix must remain intact for external JS ref');
 }
 
+// 29. Adaptive gating across Port / GKD (1GB + ZRAM/Swap) vs 2GB+ devices
+{
+  const gcSrc = fs.readFileSync(path.join(__dirname, '..', 'patches', 'src', 'handheld-mv', '30-windows-gc.js'), 'utf8');
+  const runPlatform = (memTotalKB, swapTotalKB) => {
+    const destroyed = [];
+    let truncCalls = 0;
+    const btOrphan = {
+      id: 'bt-orphan',
+      imageUrl: 'img/pictures/orphan.png',
+      source: { tagName: 'IMG', complete: true, _src: 'img/pictures/orphan.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+    };
+    const btEvict = {
+      id: 'bt-evict',
+      imageUrl: 'img/pictures/evict.png',
+      source: { tagName: 'IMG', complete: true, _src: 'img/pictures/evict.png', width: 1024, height: 640, _pix: { data: new Uint8ClampedArray(16) } },
+    };
+    const bmpEvict = {
+      _url: 'img/pictures/evict.png',
+      width: 1600,
+      height: 1000,
+      isReady: () => true,
+      isReserved: () => false,
+      __baseTexture: btEvict,
+      _image: btEvict.source,
+    };
+    const managed = [btOrphan, btEvict];
+    function ImageCache29() {
+      this._items = { 'img/pictures/evict.png:0': { bitmap: bmpEvict } };
+    }
+    ImageCache29.limit = 30 * 1000 * 1000;
+    ImageCache29.prototype._truncateCache = function() {
+      truncCalls++;
+      delete this._items['img/pictures/evict.png:0'];
+    };
+    function Bitmap29() { this.width = 1600; this.height = 1000; }
+    Bitmap29.prototype._onLoad = function() {};
+    const ic = new ImageCache29();
+    const sb = {
+      process: { env: { POCKETMZ_WIN_SCALE: 'off', POCKETMZ_TILE_ATLAS: 'off' } },
+      require: (m) => {
+        if (m === 'fs') {
+          return {
+            readFileSync: () => `MemTotal:       ${memTotalKB} kB\nSwapTotal:      ${swapTotalKB} kB\n`,
+          };
+        }
+        throw new Error('unexpected require: ' + m);
+      },
+      ImageCache: ImageCache29,
+      ImageManager: { _imageCache: ic },
+      Bitmap: Bitmap29,
+      SceneManager: { _scene: { children: [] } },
+      Graphics: {
+        _renderer: {
+          textureManager: {
+            _managedTextures: managed,
+            destroyTexture: (bt) => {
+              destroyed.push(bt.id);
+              const idx = managed.indexOf(bt);
+              if (idx >= 0) managed.splice(idx, 1);
+            },
+          },
+        },
+      },
+      PIXI: { utils: { TextureCache: { 'img/pictures/evict.png': {} }, BaseTextureCache: { 'img/pictures/evict.png': {} } } },
+      Utils: { RPGMAKER_NAME: 'MV' },
+      console: { log: () => {}, warn: () => {} },
+    };
+    sb.window = sb;
+    vm.runInNewContext(gcSrc, sb);
+    new Bitmap29()._onLoad();
+    const truncAfterOnLoad = truncCalls;
+    if (truncCalls === 0) ic._truncateCache();
+    sb.ImageManager.gkdTrimCache(0);
+    return { limit: ImageCache29.limit, truncAfterOnLoad, orphanDrop: sb.ImageManager._pmzOrphanDrop, destroyed, managedLen: managed.length };
+  };
+
+  // 29a. 1GB GKD / PortMaster with ZRAM/Swap (no PMZ_DUAL_SCREEN): caps ImageCache.limit, runs _truncateCache on _onLoad, sweeps orphans
+  const res1G = runPlatform(1024000, 524288);
+  assert.strictEqual(res1G.limit, 10 * 1000 * 1000, '1GB device with swap must cap ImageCache.limit to 10MPx');
+  assert.strictEqual(res1G.truncAfterOnLoad, 1, '1GB device must trigger _truncateCache on _onLoad');
+  assert.strictEqual(res1G.orphanDrop, 1, '1GB device must sweep orphan textures');
+  assert.deepStrictEqual(res1G.destroyed.sort(), ['bt-evict', 'bt-orphan']);
+  assert.strictEqual(res1G.managedLen, 0);
+
+  // 29b. 2GB+ device with Swap: preserves 30MPx ImageCache.limit and skips _onLoad _truncateCache, still cleans PIXI/orphans
+  const res2G = runPlatform(2048000, 524288);
+  assert.strictEqual(res2G.limit, 30 * 1000 * 1000, '2GB+ device with swap must preserve original 30MPx limit');
+  assert.strictEqual(res2G.truncAfterOnLoad, 0, '2GB+ device must not force _truncateCache on _onLoad');
+  assert.strictEqual(res2G.orphanDrop, 1, '2GB+ device still sweeps orphan textures');
+  assert.deepStrictEqual(res2G.destroyed.sort(), ['bt-evict', 'bt-orphan']);
+  assert.strictEqual(res2G.managedLen, 0);
+
+  // 29c. memguard.js keeps ZRAM/Swap strategy intact when SwapTotal > 0 (no urgent-avail swapless trigger)
+  const mg = require(path.join(__dirname, '..', 'beta', 'pmzrt', 'memguard.js'));
+  const shrinks = [];
+  const guard = mg.createMemGuard({
+    softMB: 200,
+    hardMB: 120,
+    critMB: 80,
+    swapHardMB: 120,
+    shrinkCooldownMs: 25000,
+    readMemInfo: () => mg.parseMemInfo('MemAvailable: 95000 kB\nSwapTotal: 524288 kB\nSwapFree: 400000 kB\n'),
+    readProcSwapMB: () => 20,
+    onShrink: (ev) => shrinks.push(ev),
+    onTerminate: () => { throw new Error('must not terminate with plenty of swap'); },
+  });
+  const st = guard.tick();
+  assert.strictEqual(st, 'soft');
+  assert.strictEqual(shrinks.length, 1);
+  assert.strictEqual(shrinks[0].reason, 'avail', 'device with swap must use standard avail reason, not urgent-avail');
+  assert.strictEqual(shrinks[0].urgent, false);
+}
+
 console.log('test-bananaos-compat: ok');
