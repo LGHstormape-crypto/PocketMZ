@@ -85,6 +85,7 @@ const TARGETS = [
     parts: [
       'patches/src/menu/00-header.js',
       'patches/src/menu/10-cheats-speed.js',
+      'patches/src/menu/15-save-guard.js',
       'patches/src/menu/20-menu-ui.js',
     ],
   },

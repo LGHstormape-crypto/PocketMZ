@@ -467,6 +467,7 @@ function patchStorage() {
       try { memguard.atomicWriteFileSync(fs, this.localFilePath(id), LZString.compressToBase64(json)); }
       finally { activeSaveWrites--; }
     };
+    S.saveToLocalFile._pmzAtomic = true;
     const rd = f => fs.existsSync(f) ? fs.readFileSync(f, { encoding: 'utf8' }) : null;
     S.loadFromLocalFile = function (id) { return LZString.decompressFromBase64(rd(this.localFilePath(id))); };
     S.loadFromLocalBackupFile = function (id) { return LZString.decompressFromBase64(rd(this.localFilePath(id) + '.bak')); };
@@ -487,6 +488,7 @@ function patchStorage() {
     try { memguard.atomicWriteFileSync(fs, p, d); }
     finally { activeSaveWrites--; }
   };
+  S.fsWriteFile._pmzAtomic = true;
   S.localFileExists = n => fs.existsSync(S.filePath(n));
   const so = S.saveObject;
   S.saveObject = function () { pendingSaves++; return so.apply(this, arguments).finally(() => { pendingSaves--; }); };

@@ -43,11 +43,36 @@ function readProcessSwapMB(fsMod) {
 }
 
 function atomicWriteFileSync(fsMod, filePath, data, encoding) {
+  if (data === null || data === undefined || (typeof data === 'string' && data.length === 0) || (Buffer.isBuffer(data) && data.length === 0)) {
+    let hasNonEmpty = false;
+    try {
+      if (fsMod.existsSync(filePath) && fsMod.statSync(filePath).size > 0) hasNonEmpty = true;
+    } catch (_) {}
+    if (hasNonEmpty) {
+      throw new Error('atomicWriteFileSync: refused to overwrite non-empty file with empty data: ' + filePath);
+    }
+  }
   const tmp = filePath + '.pmz.tmp';
+  let fd = null;
   try {
-    fsMod.writeFileSync(tmp, data, encoding);
+    if (typeof fsMod.openSync === 'function' && typeof fsMod.writeSync === 'function' && typeof fsMod.closeSync === 'function') {
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), encoding || 'utf8');
+      fd = fsMod.openSync(tmp, 'w');
+      let off = 0;
+      while (off < buf.length) {
+        off += fsMod.writeSync(fd, buf, off, buf.length - off);
+      }
+      if (typeof fsMod.fsyncSync === 'function') fsMod.fsyncSync(fd);
+      fsMod.closeSync(fd);
+      fd = null;
+    } else {
+      fsMod.writeFileSync(tmp, data, encoding);
+    }
     fsMod.renameSync(tmp, filePath);
   } catch (err) {
+    if (fd !== null) {
+      try { fsMod.closeSync(fd); } catch (_) {}
+    }
     try {
       if (fsMod.existsSync(tmp)) fsMod.unlinkSync(tmp);
     } catch (_) {}
