@@ -191,6 +191,8 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
   }
   SDL_SetHint("SDL_VIDEO_WAYLAND_WMCLASS", "pmzrt");
   SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+  SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
+  SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) return throw_sdl(env, "SDL_Init");
   const char *gcdb = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
   if (gcdb && gcdb[0]) SDL_GameControllerAddMappingsFromFile(gcdb);
@@ -403,9 +405,11 @@ static napi_value PollEvents(napi_env env, napi_callback_info info) {
       if (c) SDL_GameControllerClose(c);
       break; }
     case SDL_MOUSEMOTION:
+      if (e.motion.which == SDL_TOUCH_MOUSEID) continue;
       set_str(env, o, "type", "mousemove");
       set_int(env, o, "x", e.motion.x); set_int(env, o, "y", e.motion.y); break;
     case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
+      if (e.button.which == SDL_TOUCH_MOUSEID) continue;
       set_str(env, o, "type", e.type == SDL_MOUSEBUTTONDOWN ? "mousedown" : "mouseup");
       set_int(env, o, "button", e.button.button);
       set_int(env, o, "x", e.button.x); set_int(env, o, "y", e.button.y); break;

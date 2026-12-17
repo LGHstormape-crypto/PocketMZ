@@ -757,7 +757,11 @@ class DualLauncher:
 
     def _init_sdl(self):
         os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+        os.environ.setdefault("SDL_TOUCH_MOUSE_EVENTS", "0")
+        os.environ.setdefault("SDL_MOUSE_TOUCH_EVENTS", "0")
         sdl2.SDL_SetHint(b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", b"1")
+        sdl2.SDL_SetHint(b"SDL_TOUCH_MOUSE_EVENTS", b"0")
+        sdl2.SDL_SetHint(b"SDL_MOUSE_TOUCH_EVENTS", b"0")
         sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_EVENTS)
         ttf.TTF_Init()
         if sdlimg:

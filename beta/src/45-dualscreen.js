@@ -46,6 +46,7 @@ const dualState = {
   anchorX: 0,
   anchorY: 0,
   deadzoneBroken: false,
+  moved: false,
   totalDist: 0,
   lastTapAt: 0,
   dragActive: false,
@@ -1065,7 +1066,14 @@ function dualHandleTouch(e) {
   }
 
   if (dualState.swallowUntilUp) {
-    if (e.type === 'touchend') dualState.swallowUntilUp = false;
+    if (e.type === 'touchend') {
+      dualState.swallowUntilUp = false;
+      dualState.downAt = 0;
+      dualState.moved = false;
+      dualState.deadzoneBroken = false;
+      dualState.totalDist = 0;
+      dualState.lastTapAt = 0;
+    }
     return;
   }
 
@@ -1114,6 +1122,7 @@ function dualHandleTouch(e) {
       dualState.anchorX = tx;
       dualState.anchorY = ty;
       dualState.deadzoneBroken = false;
+      dualState.moved = false;
       dualState.totalDist = 0;
       dualState.twoFingerSeen = !!e.twoFinger;
       dualState.twoFingerDownAt = e.twoFinger ? now : 0;
@@ -1122,9 +1131,10 @@ function dualHandleTouch(e) {
       if (!e.twoFinger && dualState.lastTapAt > 0 && (now - dualState.lastTapAt) <= DUAL_DBL_TAP_MS) {
         dualState.dragActive = true;
         dualState.lastTapAt = 0;
-        mousePress('dualtouch:drag', 'left');
+        try { mousePress('dualtouch:drag', 'left'); } catch (err) {}
       } else {
         dualState.dragActive = false;
+        dualState.lastTapAt = 0;
       }
       dualSyncCursorIndicator();
       dualState.dirty = true;
@@ -1172,6 +1182,7 @@ function dualHandleTouch(e) {
         const anchorDist = Math.hypot(tx - dualState.anchorX, ty - dualState.anchorY);
         if (anchorDist <= DUAL_TOUCH_DEADZONE_PX) return;
         dualState.deadzoneBroken = true;
+        dualState.moved = true;
         dualState.lastX = dualState.anchorX;
         dualState.lastY = dualState.anchorY;
       }
@@ -1252,8 +1263,9 @@ function dualHandleTouch(e) {
     if (dualState.mode === 'A') {
       if (dualState.dragActive) {
         dualState.dragActive = false;
-        mouseRelease('dualtouch:drag', 'left');
-      } else if (dualState.downAt > 0 && (now - dualState.downAt) <= DUAL_TAP_MS && dualState.totalDist <= DUAL_TAP_DIST) {
+        dualState.lastTapAt = 0;
+        try { mouseRelease('dualtouch:drag', 'left'); } catch (err) {}
+      } else if (!dualState.moved && dualState.downAt > 0 && (now - dualState.downAt) <= DUAL_TAP_MS && dualState.totalDist <= DUAL_TAP_DIST) {
         ensureMousePos();
         if (dualState.pendingTapWhich) {
           mouseRelease('dualtouch:tap:' + dualState.pendingTapWhich, dualState.pendingTapWhich);
@@ -1262,8 +1274,13 @@ function dualHandleTouch(e) {
         dualState.pendingTapReleaseAt = now + 35;
         dualState.lastTapAt = now;
         mousePress('dualtouch:tap:left', 'left');
+      } else {
+        dualState.lastTapAt = 0;
       }
       dualState.downAt = 0;
+      dualState.moved = false;
+      dualState.deadzoneBroken = false;
+      dualState.totalDist = 0;
       dualState.dirty = true;
       dualState.forceFrames = 2;
       return;

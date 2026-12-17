@@ -278,7 +278,7 @@ if [ "${PMZ_BANANA_DUAL:-1}" != 0 ] && [ -d /sys/class/drm/card0-DSI-1 ] && [ -d
   rm -f /run/banana/panel-off 2>/dev/null || true
   [ -n "$_pmz_bot_bl" ] && [ -w "$_pmz_bot_bl/bl_power" ] && echo 0 > "$_pmz_bot_bl/bl_power" 2>/dev/null || true
   [ -n "$_pmz_top_bl" ] && [ -w "$_pmz_top_bl/bl_power" ] && echo 0 > "$_pmz_top_bl/bl_power" 2>/dev/null || true
-  export PMZ_DUAL_SCREEN=1 SDL_VIDEODRIVER=offscreen SDL_BANANA_PANELS=stack SDL_BANANA_TOP="${BANANA_TOP:-DSI-2}" SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1
+  export PMZ_DUAL_SCREEN=1 SDL_VIDEODRIVER=offscreen SDL_BANANA_PANELS=stack SDL_BANANA_TOP="${BANANA_TOP:-DSI-2}" SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 SDL_TOUCH_MOUSE_EVENTS=0 SDL_MOUSE_TOUCH_EVENTS=0
 fi
 "$RZ/pocketmz-menu.sh"
 RC=$?

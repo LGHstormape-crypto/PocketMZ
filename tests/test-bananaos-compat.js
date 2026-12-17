@@ -2751,11 +2751,92 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   throwSb.dualHandleTouch({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
   tNow += 100;
   throwSb.dualHandleTouch({ type: 'touchmove', x: 280, y: 240, activeCount: 1, twoFinger: 0 });
+  assert(vm.runInContext('dualState.totalDist', throwSb) > 20, 'totalDist must accumulate even if moveMouseTo throws');
   tNow += 150;
   throwSb.dualHandleTouch({ type: 'touchend', x: 280, y: 240, activeCount: 0, twoFinger: 0 });
   tNow += 50; throwSb.dualStepTimers(tNow);
-  assert(vm.runInContext('dualState.totalDist', throwSb) > 20, 'totalDist must accumulate even if moveMouseTo throws');
   assert.strictEqual(throwPresses.length, 0, 'slide after moveMouseTo throw must not misfire click on touchend');
+}
+
+// 32. SDL_TOUCH_MOUSE_EVENTS=0 / SDL_MOUSE_TOUCH_EVENTS=0 + Mode A consecutive fast slides + wrapStringTimer game sandbox
+{
+  const portSh = fs.readFileSync(path.join(REPO, 'scripts', 'ports', 'PocketMZ.sh'), 'utf8');
+  assert(portSh.includes('SDL_TOUCH_MOUSE_EVENTS=0') && portSh.includes('SDL_MOUSE_TOUCH_EVENTS=0'), 'PocketMZ.sh must export SDL_TOUCH_MOUSE_EVENTS=0 & SDL_MOUSE_TOUCH_EVENTS=0');
+
+  const dsPy = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-launcher-ds.py'), 'utf8');
+  assert(dsPy.includes('SDL_SetHint(b"SDL_TOUCH_MOUSE_EVENTS", b"0")') && dsPy.includes('SDL_SetHint(b"SDL_MOUSE_TOUCH_EVENTS", b"0")'), 'pocketmz-launcher-ds.py must set touch/mouse hints to 0');
+
+  const runPmzSh = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
+  assert(runPmzSh.includes('SDL_TOUCH_MOUSE_EVENTS="${SDL_TOUCH_MOUSE_EVENTS:-0}"') && runPmzSh.includes('SDL_MOUSE_TOUCH_EVENTS="${SDL_MOUSE_TOUCH_EVENTS:-0}"'), 'run-pmzrun.sh must default touch/mouse hints to 0');
+  assert(runPmzSh.includes('${SDL_TOUCH_MOUSE_EVENTS:+SDL_TOUCH_MOUSE_EVENTS=$SDL_TOUCH_MOUSE_EVENTS}') && runPmzSh.includes('${SDL_MOUSE_TOUCH_EVENTS:+SDL_MOUSE_TOUCH_EVENTS=$SDL_MOUSE_TOUCH_EVENTS}'), 'run-pmzrun.sh must pass touch/mouse hints into chroot');
+
+  const pmzrtC = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt.c'), 'utf8');
+  assert(pmzrtC.includes('SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0")') && pmzrtC.includes('SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0")'), 'pmzrt.c must set touch/mouse hints to 0 before SDL_Init');
+  assert(pmzrtC.includes('SDL_TOUCH_MOUSEID'), 'pmzrt.c must filter SDL_TOUCH_MOUSEID synthetic mouse events');
+
+  // 32b. Two consecutive fast slides (100ms gap, >30px each) in Mode A must emit 0 clicks/drags
+  const fastClicks = [];
+  const fastSb = {
+    proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+    fs,
+    nowMs: () => tNow,
+    log: () => {},
+    isMenuOpen: () => false,
+    doc: { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+    vmouse: { x: 512, y: 384, left: false, right: false },
+    mainGL: glCtx,
+    mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+    ensureMousePos: () => {},
+    moveMouseTo: (nx, ny) => { fastSb.vmouse.x = nx; fastSb.vmouse.y = ny; },
+    mousePress: (src, which) => fastClicks.push(['press', src, which]),
+    mouseRelease: (src, which) => fastClicks.push(['release', src, which]),
+  };
+  vm.runInNewContext(dualSrc, fastSb);
+  // Slide 1: 40px in 80ms
+  fastSb.dualHandleTouch({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
+  tNow += 40;
+  fastSb.dualHandleTouch({ type: 'touchmove', x: 240, y: 200, activeCount: 1, twoFinger: 0 });
+  tNow += 40;
+  fastSb.dualHandleTouch({ type: 'touchend', x: 240, y: 200, activeCount: 0, twoFinger: 0 });
+  // Slide 2: 100ms later, 45px in 80ms
+  tNow += 100;
+  fastSb.dualHandleTouch({ type: 'touchstart', x: 300, y: 200, activeCount: 1, twoFinger: 0 });
+  tNow += 40;
+  fastSb.dualHandleTouch({ type: 'touchmove', x: 345, y: 200, activeCount: 1, twoFinger: 0 });
+  tNow += 40;
+  fastSb.dualHandleTouch({ type: 'touchend', x: 345, y: 200, activeCount: 0, twoFinger: 0 });
+  tNow += 50; fastSb.dualStepTimers(tNow);
+  assert.strictEqual(fastClicks.length, 0, 'two consecutive fast slides must emit 0 mousePress/mouseRelease');
+
+  // Single pure tap (<220ms, <=12px) emits 1 click
+  tNow += 500;
+  fastSb.dualHandleTouch({ type: 'touchstart', x: 300, y: 300, activeCount: 1, twoFinger: 0 });
+  tNow += 60;
+  fastSb.dualHandleTouch({ type: 'touchend', x: 303, y: 302, activeCount: 0, twoFinger: 0 });
+  tNow += 50; fastSb.dualStepTimers(tNow);
+  assert.strictEqual(fastClicks.filter(c => c[0] === 'press').length, 1, 'pure single tap must emit 1 press');
+  assert.strictEqual(fastClicks.filter(c => c[0] === 'release').length, 1, 'pure single tap must emit 1 release');
+
+  // 32c. wrapStringTimer in real vm.runInThisContext sandbox hits TouchInput._endRequest('ok')
+  const globalsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '30-scripts-globals.js'), 'utf8');
+  const timerMatch = globalsSrc.match(/const _origSetTimeout = globalThis\.setTimeout;[\s\S]*?def\('setInterval', wrapStringTimer\(_origSetInterval\)\);/);
+  assert(timerMatch);
+  const gameCtx = {
+    TouchInput: { got: null, _endRequest(v) { this.got = v; } },
+    log: () => {},
+  };
+  gameCtx.vm = { runInThisContext: (c, opts) => vm.runInContext(c, gameCtx, opts) };
+  gameCtx.globalThis = gameCtx;
+  let capturedCb = null;
+  gameCtx.setTimeout = (fn) => { capturedCb = fn; return 1; };
+  gameCtx.setInterval = () => 2;
+  gameCtx.def = (k, v) => { gameCtx[k] = v; };
+  vm.createContext(gameCtx);
+  vm.runInContext(timerMatch[0], gameCtx);
+  gameCtx.setTimeout("TouchInput._endRequest('ok')", 10);
+  assert.strictEqual(typeof capturedCb, 'function');
+  capturedCb();
+  assert.strictEqual(gameCtx.TouchInput.got, 'ok', 'string setTimeout must resolve TouchInput inside game vm context');
 }
 
 console.log('test-bananaos-compat: ok');
