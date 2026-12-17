@@ -1147,9 +1147,9 @@ function dualHandleTouch(e) {
     dualState.anchorY = ty;
     dualState.deadzoneBroken = false;
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, false, true, true);
+    try { moveMouseTo(pt.gx, pt.gy, now, false, true, true); } catch (err) {}
     dualState.touchDown = true;
-    mousePress('dualtouch:left', 'left', true);
+    try { mousePress('dualtouch:left', 'left', true); } catch (err) {}
     return;
   }
 
@@ -1181,7 +1181,7 @@ function dualHandleTouch(e) {
       dualState.lastX = tx;
       dualState.lastY = ty;
       ensureMousePos();
-      moveMouseTo(vmouse.x + dx, vmouse.y + dy, now, false);
+      try { moveMouseTo(vmouse.x + dx, vmouse.y + dy, now, false); } catch (err) {}
       dualSyncCursorIndicator();
       dualState.dirty = true;
       return;
@@ -1194,7 +1194,7 @@ function dualHandleTouch(e) {
       dualState.deadzoneBroken = true;
     }
     const pt = dualMapDirectToGame(tx, ty);
-    moveMouseTo(pt.gx, pt.gy, now, false, true);
+    try { moveMouseTo(pt.gx, pt.gy, now, false, true); } catch (err) {}
     return;
   }
 

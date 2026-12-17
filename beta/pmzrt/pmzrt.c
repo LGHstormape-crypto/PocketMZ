@@ -190,6 +190,7 @@ static napi_value Init_(napi_env env, napi_callback_info info) {
     if (has) { napi_value t; size_t n; napi_get_named_property(env, opts, "title", &t); napi_get_value_string_utf8(env, t, title, sizeof title, &n); }
   }
   SDL_SetHint("SDL_VIDEO_WAYLAND_WMCLASS", "pmzrt");
+  SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) return throw_sdl(env, "SDL_Init");
   const char *gcdb = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
   if (gcdb && gcdb[0]) SDL_GameControllerAddMappingsFromFile(gcdb);

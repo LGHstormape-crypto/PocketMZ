@@ -160,6 +160,22 @@ const rafPending = new Map(); let rafSeq = 0;
 def('requestAnimationFrame', f => { const id = ++rafSeq; rafPending.set(id, f); return id; }); def('cancelAnimationFrame', id => { rafPending.delete(id); });
 def('WebGLRenderingContext', webgl.WebGLRenderingContext);
 def('requestIdleCallback', f => setTimeout(() => f({ timeRemaining: () => 10 }), 1));
+const _origSetTimeout = globalThis.setTimeout;
+const _origSetInterval = globalThis.setInterval;
+function wrapStringTimer(origFn) {
+  return function (cb, delay, ...args) {
+    if (typeof cb === 'string') {
+      const code = cb;
+      cb = () => {
+        try { vm.runInThisContext(code, { filename: 'pmz-timer-eval.js' }); }
+        catch (e) { if (typeof log === 'function') log('TIMER EVAL ERR ' + (e && e.message)); }
+      };
+    }
+    return origFn(cb, delay, ...args);
+  };
+}
+def('setTimeout', wrapStringTimer(_origSetTimeout));
+def('setInterval', wrapStringTimer(_origSetInterval));
 const webcompat = require(path.join(PMZRT_DIR, 'webcompat.js'));
 const PMZWorker = webcompat.createWorkerClass({ baseDir: GAME, blobUrls: blobs, maxWorkers: Number(proc.env.PMZ_MAX_WORKERS) || 2 });
 def('HTMLElement', FakeElement); def('HTMLCanvasElement', c2d.HTMLCanvasElement); def('CanvasRenderingContext2D', c2d.CanvasRenderingContext2D); def('ImageData', c2d.ImageData); def('CanvasGradient', c2d.CanvasGradient); def('CanvasPattern', c2d.CanvasPattern); def('HTMLImageElement', FakeImage); def('Image', FakeImage); def('XMLDocument', webcompat.XMLDocument); def('DOMParser', webcompat.DOMParser); def('Worker', PMZWorker);

@@ -2690,4 +2690,72 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert(cfgMemSrc.includes('pmz.mallocTrim()'), '00-config-mem.js must call pmz.mallocTrim() after global.gc()');
 }
 
+// 31. BananaOS 0.8 SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 + string setTimeout/setInterval + touchpad throw guard
+{
+  const portSh = fs.readFileSync(path.join(REPO, 'scripts', 'ports', 'PocketMZ.sh'), 'utf8');
+  assert(portSh.includes('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1'), 'PocketMZ.sh must export SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1');
+
+  const dsPy = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-launcher-ds.py'), 'utf8');
+  assert(dsPy.includes('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS'), 'pocketmz-launcher-ds.py must set SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS');
+  assert(dsPy.includes('SDL_SetHint(b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", b"1")'), 'pocketmz-launcher-ds.py must call SDL_SetHint');
+
+  const runPmzSh = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
+  assert(runPmzSh.includes('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS="${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:-1}"'), 'run-pmzrun.sh must default SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 on DS/BananaOS');
+  assert(runPmzSh.includes('${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:+SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=$SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS}'), 'run-pmzrun.sh must pass SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS into chroot');
+
+  const pmzrtC = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt.c'), 'utf8');
+  assert(pmzrtC.includes('SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")'), 'pmzrt.c must set SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS hint before SDL_Init');
+
+  // 31b. Sandbox string setTimeout / setInterval
+  const globalsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '30-scripts-globals.js'), 'utf8');
+  const timerMatch = globalsSrc.match(/const _origSetTimeout = globalThis\.setTimeout;[\s\S]*?def\('setInterval', wrapStringTimer\(_origSetInterval\)\);/);
+  assert(timerMatch, '30-scripts-globals.js must define wrapStringTimer for setTimeout/setInterval');
+  const timerDefs = {};
+  let scheduled = [];
+  const timerSb = {
+    globalThis: { setTimeout: (fn, ms) => { scheduled.push(['to', fn, ms]); return 1; }, setInterval: (fn, ms) => { scheduled.push(['iv', fn, ms]); return 2; } },
+    vm: { runInThisContext: (code) => { if (code === '__ok1__') timerDefs.ranTo = true; else if (code === '__ok2__') timerDefs.ranIv = true; else throw new SyntaxError('bad'); } },
+    def: (k, v) => { timerDefs[k] = v; },
+    log: () => {},
+  };
+  vm.createContext(timerSb);
+  vm.runInContext(timerMatch[0], timerSb);
+  assert.strictEqual(typeof timerDefs.setTimeout, 'function');
+  assert.strictEqual(typeof timerDefs.setInterval, 'function');
+  timerDefs.setTimeout('__ok1__', 10);
+  timerDefs.setInterval('__ok2__', 20);
+  timerDefs.setTimeout('__syntax_err__', 5);
+  assert.strictEqual(scheduled.length, 3);
+  scheduled.forEach(s => s[1]());
+  assert.strictEqual(timerDefs.ranTo, true, 'string setTimeout callback must execute without ERR_INVALID_ARG_TYPE');
+  assert.strictEqual(timerDefs.ranIv, true, 'string setInterval callback must execute without ERR_INVALID_ARG_TYPE');
+
+  // 31c. dualHandleTouch isolates moveMouseTo throw so totalDist accumulates and touchend does not misfire click
+  const throwPresses = [];
+  const throwSb = {
+    proc: { env: { PMZ_DUAL_SCREEN: '1', PMZ_WIN_W: '1024', PMZ_WIN_H: '1536' } },
+    fs,
+    nowMs: () => tNow,
+    log: () => {},
+    isMenuOpen: () => false,
+    doc: { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+    vmouse: { x: 512, y: 384, left: false, right: false },
+    mainGL: glCtx,
+    mouseBounds: () => ({ left: 0, top: 0, right: 1024, bottom: 768, width: 1024, height: 768 }),
+    ensureMousePos: () => {},
+    moveMouseTo: () => { throw new TypeError('ERR_INVALID_ARG_TYPE'); },
+    mousePress: (src, which) => throwPresses.push(['press', which]),
+    mouseRelease: (src, which) => throwPresses.push(['release', which]),
+  };
+  vm.runInNewContext(dualSrc, throwSb);
+  throwSb.dualHandleTouch({ type: 'touchstart', x: 200, y: 200, activeCount: 1, twoFinger: 0 });
+  tNow += 100;
+  throwSb.dualHandleTouch({ type: 'touchmove', x: 280, y: 240, activeCount: 1, twoFinger: 0 });
+  tNow += 150;
+  throwSb.dualHandleTouch({ type: 'touchend', x: 280, y: 240, activeCount: 0, twoFinger: 0 });
+  tNow += 50; throwSb.dualStepTimers(tNow);
+  assert(vm.runInContext('dualState.totalDist', throwSb) > 20, 'totalDist must accumulate even if moveMouseTo throws');
+  assert.strictEqual(throwPresses.length, 0, 'slide after moveMouseTo throw must not misfire click on touchend');
+}
+
 console.log('test-bananaos-compat: ok');
