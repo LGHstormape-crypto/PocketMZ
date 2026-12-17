@@ -66,10 +66,11 @@ fi
 EOF
 fi
 
-echo "[sync-bananaos] Uploading beta/ and patches/..."
+echo "[sync-bananaos] Uploading beta/, patches/, and core scripts..."
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/overlay.js" "$REPO/beta/run-pmzrun.sh" "$REMOTE:$REMOTE_DATA/beta/"
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrt/"*.js "$REPO/beta/pmzrt/pmzrt.node" "$REMOTE:$REMOTE_DATA/beta/pmzrt/"
 scp -O "${SSH_OPTS[@]}" "$REPO/patches/PocketMZ_"*.js "$REMOTE:$REMOTE_DATA/patches/"
+scp -O "${SSH_OPTS[@]}" "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-maint.sh" "$REMOTE:$REMOTE_DATA/"
 
 echo "[sync-bananaos] Verifying MD5 parity..."
 LOCAL_MANIFEST=""
@@ -86,6 +87,8 @@ FILES_TO_CHECK=(
   "beta/overlay.js"
   "beta/run-pmzrun.sh"
   "beta/pmzrt/pmzrt.node"
+  "scripts/pocketmz-run.sh"
+  "scripts/pocketmz-maint.sh"
 )
 for f in "$REPO/beta/pmzrt/"*.js; do
   FILES_TO_CHECK+=("beta/pmzrt/$(basename "$f")")
@@ -106,7 +109,7 @@ REMOTE_MANIFEST="$(rsh <<EOF
 python3 - <<'PY'
 import hashlib, os
 root = "$REMOTE_DATA"
-files = ["beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node"]
+files = ["beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node", "pocketmz-run.sh", "pocketmz-maint.sh"]
 for fn in sorted(os.listdir(root + "/beta/pmzrt")):
     if fn.endswith(".js"): files.append("beta/pmzrt/" + fn)
 for fn in sorted(os.listdir(root + "/patches")):
@@ -115,13 +118,14 @@ if $WITH_SQFS == 1:
     files.insert(0, "beta-runtime.sqfs")
 for rel in files:
     p = os.path.join(root, rel)
+    out_rel = "scripts/" + rel if rel in ("pocketmz-run.sh", "pocketmz-maint.sh") else rel
     h = hashlib.md5()
     with open(p, "rb") as f:
         while True:
             c = f.read(1048576)
             if not c: break
             h.update(c)
-    print(f"{h.hexdigest()}  {rel}")
+    print(f"{h.hexdigest()}  {out_rel}")
 PY
 EOF
 )"

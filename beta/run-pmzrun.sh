@@ -237,7 +237,7 @@ start_beta_watchdog() {
         echo "$_diag"
         printf '%s\n' "$_diag" > "${_wd_marker}.tmp" && mv -f "${_wd_marker}.tmp" "$_wd_marker"
         kill -TERM "$_wd_pid" 2>/dev/null || true
-        for _i in 1 2; do
+        for _i in 1 2 3; do
           kill -0 "$_wd_pid" 2>/dev/null || break
           sleep 1
         done

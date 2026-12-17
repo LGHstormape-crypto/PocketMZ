@@ -77,8 +77,8 @@
         writeGptk();
     };
 
-    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
-    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
+    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | backupDetail | keymap | askQuit | askRestore | askDelete | askReset | msg | prebuild
+    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, bpage = 0, bdsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
     let r1Held = false, numStr = "", numCur = 0, numCfg = null;
     let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0, actorBackPage = "actors";
     const PAGE_SIZE = 8;
@@ -553,7 +553,8 @@
                 else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
-                else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                else if (page === "backupDetail") bdsel = idx;
+                else if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") askYes = idx === 1;
                 if (opts && opts.isPageRow) { openJumpPageNumpad(); return; }
                 onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
             };
@@ -589,14 +590,49 @@
             : page === "favs" ? L.favs
             : page === "actors" || page === "actorParams" ? L.actorEdit
             : page === "cheats" ? L.cheats
-            : page === "backups" || page === "askRestore" ? L.backups
+            : page === "backups" || page === "backupDetail" || page === "askRestore" || page === "askDelete" ? L.backups
             : page === "keymap" || page === "askReset" ? L.keymap
             : L.title;
         box.appendChild(h);
-        if (page === "askQuit" || page === "askRestore" || page === "askReset") {
-            say(box, page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk) : page === "askReset" ? L.resetAsk : L.restoreAsk(pick.label));
+        const snapTagOf = b => {
+            const base = b.type === "manual" ? L.snapTagManual
+                : b.type === "pre-cheat" ? L.snapTagPreCheat
+                : b.type === "before-restore" ? L.snapTagBeforeRestore
+                : L.snapTagAuto;
+            return base + (b.locked ? L.snapTagLock : "");
+        };
+        const backupRows = () => {
+            const rows = [{ k: "_create", label: L.snapCreate, act: true }];
+            const totalPages = Math.max(1, Math.ceil(backups.length / 8));
+            if (bpage >= totalPages) bpage = totalPages - 1;
+            if (bpage < 0) bpage = 0;
+            if (totalPages > 1) {
+                rows.push({ k: "_bpage", label: L.pageLabel, v: (bpage + 1) + "/" + totalPages });
+            }
+            const slice = backups.slice(bpage * 8, (bpage + 1) * 8);
+            slice.forEach(b => {
+                rows.push({
+                    k: "backup",
+                    label: snapTagOf(b) + " " + b.label,
+                    v: b.summary || L.files(b.files),
+                    act: true,
+                    backup: b,
+                });
+            });
+            return { rows, totalPages };
+        };
+        if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
+            const prompt = page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk)
+                : page === "askReset" ? L.resetAsk
+                : page === "askDelete" ? L.snapDelAsk(pick ? pick.label : "")
+                : L.restoreAsk(pick ? pick.label : "");
+            const yesLabel = page === "askQuit" ? L.yes
+                : page === "askReset" ? L.resetYes
+                : page === "askDelete" ? L.snapDelYes
+                : L.restore;
+            say(box, prompt);
             row(box, L.no, !askYes, undefined, undefined, 0);
-            row(box, page === "askQuit" ? L.yes : page === "askReset" ? L.resetYes : L.restore, askYes, undefined, undefined, 1);
+            row(box, yesLabel, askYes, undefined, undefined, 1);
         } else if (page === "msg") {
             say(box, message);
             row(box, L.ok, true, undefined, undefined, 0);
@@ -605,8 +641,17 @@
             say(box, prebuild.text);
             if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
-            if (!backups.length) say(box, L.noBackups);
-            backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
+            const { rows } = backupRows();
+            if (bsel >= rows.length) bsel = rows.length - 1;
+            if (bsel < 0) bsel = 0;
+            rows.forEach((it, i) => row(box, it.label, i === bsel, it.v, undefined, i));
+            if (!backups.length) say(box, L.noBackups, "note");
+        } else if (page === "backupDetail") {
+            const infoText = pick ? (snapTagOf(pick) + " " + pick.label + " · " + (pick.summary || L.files(pick.files))) : "";
+            say(box, infoText);
+            row(box, L.snapDetailRestore, bdsel === 0, undefined, undefined, 0);
+            row(box, pick && pick.locked ? L.snapDetailUnlock : L.snapDetailLock, bdsel === 1, undefined, undefined, 1);
+            row(box, L.snapDetailDelete, bdsel === 2, undefined, pick && pick.locked ? "dim" : undefined, 2);
         } else if (page === "numpad") {
             const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
             const cur = document.createElement("div"); cur.className = "numcur";
@@ -706,7 +751,7 @@
                 if (e.target === layer) {
                     if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                     if (page === "main") hide();
-                    else { page = page === "numpad" ? "cheats" : page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    else { page = page === "numpad" ? "cheats" : (page === "askRestore" || page === "askDelete") ? "backupDetail" : page === "backupDetail" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
                     return;
                 }
                 const nbtn = e.target && e.target.closest ? e.target.closest(".numbtn") : null;
@@ -724,7 +769,8 @@
                 else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
-                else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                else if (page === "backupDetail") bdsel = idx;
+                else if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") askYes = idx === 1;
                 onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
             });
             document.body.appendChild(layer);
@@ -813,16 +859,28 @@
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.type !== "keydown") return;
         if (f2Held) return;   // guard against gptokeyb sending Enter when F2 is released right after F2 + F1
-        if (page === "askQuit" || page === "askRestore" || page === "askReset") {
-            const back = page === "askQuit" ? "main" : page === "askReset" ? "keymap" : "backups";
+        if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
+            const back = page === "askQuit" ? "main" : page === "askReset" ? "keymap" : "backupDetail";
             if (k.startsWith("Arrow")) askYes = !askYes;
             else if (k === "Escape") page = back;
             else if (isOk(k)) {
                 if (!askYes) page = back;
                 else if (page === "askQuit") { quitGame(); }
                 else if (page === "askReset") { resetGptk(); page = "keymap"; }
-                else {
-                    try { restoreBackup(pick); message = L.restored; pick = "restored"; }
+                else if (page === "askDelete") {
+                    try {
+                        deleteBackup(pick);
+                        backups = listBackups();
+                        bpage = 0;
+                        bsel = 0;
+                        message = L.snapDeleted;
+                    } catch (err) {
+                        message = L.failed + ((err && err.message) || err);
+                    }
+                    pick = null;
+                    page = "msg";
+                } else {
+                    try { restoreBackup(pick); backups = listBackups(); message = L.restored; pick = "restored"; }
                     catch (err) { message = L.failed + ((err && err.message) || err); pick = null; }
                     page = "msg";
                 }
@@ -840,15 +898,79 @@
             if (prebuild.done && (isOk(k) || k === "Escape")) page = "main";
             draw(); return;
         }
+        if (page === "backupDetail") {
+            if (k === "ArrowUp") bdsel = (bdsel + 2) % 3;
+            else if (k === "ArrowDown") bdsel = (bdsel + 1) % 3;
+            else if (k === "Escape") page = "backups";
+            else if (isOk(k) && pick) {
+                if (bdsel === 0) { page = "askRestore"; askYes = false; }
+                else if (bdsel === 1) {
+                    try {
+                        setBackupLocked(pick, !pick.locked);
+                        backups = listBackups();
+                        const updated = backups.find(x => x.name === pick.name);
+                        if (updated) pick = updated;
+                        toast(pick.locked ? L.snapLockedMsg : L.snapUnlockedMsg);
+                    } catch (err) {
+                        message = L.failed + ((err && err.message) || err);
+                        page = "msg";
+                    }
+                } else if (bdsel === 2) {
+                    if (pick.locked) {
+                        toast(L.snapLockedNoDel);
+                    } else {
+                        page = "askDelete";
+                        askYes = false;
+                    }
+                }
+            }
+            draw(); return;
+        }
         if (page === "backups") {
-            const n = Math.min(backups.length, 7);
-            if (k === "ArrowUp" && n) bsel = (bsel + n - 1) % n;
-            else if (k === "ArrowDown" && n) bsel = (bsel + 1) % n;
+            const totalPages = Math.max(1, Math.ceil(backups.length / 8));
+            if (bpage >= totalPages) bpage = totalPages - 1;
+            const rowsLen = 1 + (totalPages > 1 ? 1 : 0) + backups.slice(bpage * 8, (bpage + 1) * 8).length;
+            if (k === "ArrowUp" && rowsLen) bsel = (bsel + rowsLen - 1) % rowsLen;
+            else if (k === "ArrowDown" && rowsLen) bsel = (bsel + 1) % rowsLen;
+            else if (isPagePrevKey(k) || isPageNextKey(k)) {
+                if (totalPages > 1) {
+                    bpage = (bpage + (isPagePrevKey(k) ? totalPages - 1 : 1)) % totalPages;
+                    bsel = Math.min(bsel, 1);
+                }
+            }
+            else if (k === "ArrowLeft" || k === "ArrowRight") {
+                if (totalPages > 1 && bsel === 1) {
+                    bpage = (bpage + (k === "ArrowLeft" ? totalPages - 1 : 1)) % totalPages;
+                }
+            }
             else if (k === "Escape") {
                 if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
                 page = "main";
             }
-            else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
+            else if (isOk(k)) {
+                if (bsel === 0) {
+                    try {
+                        createBackupSnapshot("manual", true);
+                        backups = listBackups();
+                        bpage = 0;
+                        bsel = Math.min(totalPages > 1 ? 2 : 1, Math.max(0, backups.length ? (backups.length > 8 ? 2 : 1) : 0));
+                        toast(L.snapCreated);
+                    } catch (err) {
+                        message = L.failed + ((err && err.message) || err);
+                        page = "msg";
+                    }
+                } else if (totalPages > 1 && bsel === 1) {
+                    bpage = (bpage + 1) % totalPages;
+                } else {
+                    const offset = bsel - (totalPages > 1 ? 2 : 1);
+                    const slice = backups.slice(bpage * 8, (bpage + 1) * 8);
+                    if (offset >= 0 && offset < slice.length) {
+                        pick = slice[offset];
+                        bdsel = 0;
+                        page = "backupDetail";
+                    }
+                }
+            }
             draw(); return;
         }
         if (page === "numpad") {
@@ -987,7 +1109,7 @@
             else if (it === "cheats") { csel = 0; page = "cheats"; if (IS_DS && set.showCheats && set.dsLiveSplit) { liveSplitActive = true; liveSplitFocus = "cheat"; } syncLiveSplit(); }
             else if (it === "keymap") { ksel = 0; page = "keymap"; }
             else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
-            else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bsel = 0; page = "backups"; }
+            else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bpage = 0; bsel = 0; page = "backups"; }
             else change(it, 1);
         }
         draw();

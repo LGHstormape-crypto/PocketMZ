@@ -259,9 +259,9 @@ function guardFail(reason) {
   reason = String(reason).replace(/\s+/g, ' ').slice(0, 300);
   console.log('GUARD FAIL (exit 3): ' + reason);
   const f = proc.env.PMZ_FAIL_FILE; if (f) { try { fs.writeFileSync(f, reason + '\n'); } catch (e) {} }
-  const t0 = Date.now(), done = () => { try { pmz.shutdown(); } catch (e) {} proc.exit(3); };
+  const t0 = Date.now(), done = () => { try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {} try { pmz.shutdown(); } catch (e) {} proc.exit(3); };
   // a save in flight (async pako + write) is finished first, as on a normal quit
-  const wait = () => { let n = 0; try { n = pendingSaves; } catch (e) {} if (n > 0 && Date.now() - t0 < 5000) setTimeout(wait, 50); else done(); };
+  const wait = () => { let n = 0; try { n = (pendingSaves || 0) + (activeSaveWrites || 0); } catch (e) {} if (n > 0 && Date.now() - t0 < 5000) setTimeout(wait, 50); else done(); };
   wait();
 }
 // Save directory (NW style: <game>/save/). Tests default to a temp dir and never touch the real one; SAVE_DIR overrides in both modes.
@@ -545,6 +545,7 @@ const memGuard = memguard.createMemGuard({
     } catch (e) {}
     const killTimer = setTimeout(() => proc.kill(proc.pid, 'SIGKILL'), 1500);
     if (killTimer.unref) killTimer.unref();
+    try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
     try { pmz.shutdown(); } catch (e) {}
     proc.exit(137);
   },

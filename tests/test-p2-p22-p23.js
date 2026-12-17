@@ -205,9 +205,11 @@ function testMvMenuBackupAndToggles() {
     assert.strictEqual(pj.shader, 'sharp');
     assert.strictEqual(pj.compatMode, true);
 
-    // Navigate to backups -> select first backup -> confirm restore
+    // Navigate to backups -> select first backup -> backupDetail -> confirm restore
     for (let i = 0; i < 5; i++) sendKey('ArrowDown');
     sendKey('Enter'); // backups page
+    sendKey('ArrowDown'); // skip create-manual row, select first backup
+    sendKey('Enter'); // backupDetail page (row 0 = restore)
     sendKey('Enter'); // askRestore page
     sendKey('ArrowDown'); // yes
     sendKey('Enter'); // restore

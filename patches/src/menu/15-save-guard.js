@@ -33,6 +33,24 @@
                 fs.writeFileSync(tmp, data, encoding || "utf8");
             }
             fs.renameSync(tmp, filePath);
+            if (typeof fs.openSync === "function" && typeof fs.fsyncSync === "function" && typeof fs.closeSync === "function") {
+                let dfd = null;
+                try {
+                    dfd = fs.openSync(dir, "r");
+                    fs.fsyncSync(dfd);
+                } catch (_) {
+                } finally {
+                    if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} }
+                }
+            }
+            const expectedNonEmpty = data !== null && data !== undefined &&
+                ((typeof data === "string" && data.length > 0) || (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length > 0));
+            if (expectedNonEmpty && typeof fs.statSync === "function") {
+                const st = fs.statSync(filePath);
+                if (!st || st.size === 0) {
+                    throw new Error("PMZ_SAVE_GUARD: post-write verification failed (0-byte save): " + filePath);
+                }
+            }
             return true;
         } catch (err) {
             if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} }

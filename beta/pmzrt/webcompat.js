@@ -5,11 +5,14 @@ const { Worker: NodeWorker } = require('worker_threads');
 
 function createStorage(filePath, opts = {}) {
   const store = Object.create(null);
-  const debounceMs = opts.debounceMs != null ? opts.debounceMs : 400;
+  const debounceMs = opts.debounceMs != null ? opts.debounceMs : 150;
   let timer = null;
   let dirty = false;
+  let clearedExplicitly = false;
 
-  if (filePath) {
+  function loadFromDisk() {
+    for (const k of Object.keys(store)) delete store[k];
+    if (!filePath) return false;
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed = JSON.parse(raw);
@@ -18,19 +21,71 @@ function createStorage(filePath, opts = {}) {
           if (parsed[k] != null) store[k] = String(parsed[k]);
         }
       }
-    } catch (_) {}
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  loadFromDisk();
+
+  function fsyncDirSafe(dirPath) {
+    let dfd = null;
+    try {
+      dfd = fs.openSync(dirPath, 'r');
+      fs.fsyncSync(dfd);
+    } catch (_) {
+    } finally {
+      if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} }
+    }
   }
 
   function flush() {
     if (timer) { clearTimeout(timer); timer = null; }
-    if (!filePath || !dirty) return;
-    dirty = false;
+    if (!filePath || !dirty) return true;
+    const keys = Object.keys(store);
+    if (keys.length === 0 && !clearedExplicitly) {
+      try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).size > 2) {
+          console.error('[pmz-storage] refused to overwrite non-empty storage with empty object:', filePath);
+          return false;
+        }
+      } catch (_) {}
+    }
+    const tmp = filePath + '.tmp.' + (typeof process !== 'undefined' && process && process.pid ? process.pid : 0);
+    let fd = null;
     try {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      const tmp = filePath + '.tmp.' + (typeof process !== 'undefined' && process && process.pid ? process.pid : 0);
-      fs.writeFileSync(tmp, JSON.stringify(store), 'utf8');
+      const dir = path.dirname(filePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = JSON.stringify(store);
+      const buf = Buffer.from(payload, 'utf8');
+      fd = fs.openSync(tmp, 'w');
+      let off = 0;
+      while (off < buf.length) {
+        off += fs.writeSync(fd, buf, off, buf.length - off);
+      }
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
       fs.renameSync(tmp, filePath);
-    } catch (_) {}
+      fsyncDirSafe(dir);
+      dirty = false;
+      clearedExplicitly = false;
+      return true;
+    } catch (err) {
+      dirty = true;
+      if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+      console.error('[pmz-storage] flush failed:', err && err.message ? err.message : err);
+      return false;
+    }
+  }
+
+  function reload() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    dirty = false;
+    clearedExplicitly = false;
+    return loadFromDisk();
   }
 
   function schedule() {
@@ -49,14 +104,20 @@ function createStorage(filePath, opts = {}) {
     setItem(k, v) {
       const key = String(k);
       const val = String(v);
+      clearedExplicitly = false;
       if (store[key] !== val) { store[key] = val; schedule(); }
     },
     removeItem(k) {
       const key = String(k);
-      if (Object.prototype.hasOwnProperty.call(store, key)) { delete store[key]; schedule(); }
+      if (Object.prototype.hasOwnProperty.call(store, key)) {
+        delete store[key];
+        clearedExplicitly = false;
+        schedule();
+      }
     },
     clear() {
       const keys = Object.keys(store);
+      clearedExplicitly = true;
       if (keys.length === 0) return;
       for (const k of keys) delete store[k];
       schedule();
@@ -66,6 +127,7 @@ function createStorage(filePath, opts = {}) {
       return i >= 0 && i < keys.length ? keys[i] : null;
     },
     flush,
+    reload,
   };
 
   return new Proxy(methods, {

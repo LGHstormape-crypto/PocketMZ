@@ -438,13 +438,24 @@ function handleInput(e) {
 }
 // play mode: leave after Select+Start / window close; saves in flight (async pako + file write) are finished first
 let pendingSaves = 0, activeSaveWrites = 0, quitting = false;
-async function requestQuit(why) {
+async function requestQuit(why, opts) {
   if (quitting) return; quitting = true; log('QUIT requested: ' + why);
-  const t0 = Date.now(); while (pendingSaves > 0 && Date.now() - t0 < 8000) await sleep(50);
-  if (pendingSaves > 0) log('QUIT: ' + pendingSaves + ' save(s) still pending after 8 s');
+  const maxWaitMs = (opts && typeof opts.maxWaitMs === 'number') ? opts.maxWaitMs : 8000;
+  const exitCode = (opts && opts.exitCode !== undefined) ? opts.exitCode : 0;
+  try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
+  const t0 = Date.now(); while ((pendingSaves + activeSaveWrites) > 0 && Date.now() - t0 < maxWaitMs) await sleep(50);
+  if ((pendingSaves + activeSaveWrites) > 0) log('QUIT: ' + (pendingSaves + activeSaveWrites) + ' save(s) still pending after ' + maxWaitMs + ' ms');
   try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
   try { if (globalThis.Worker && globalThis.Worker.terminateAll) await globalThis.Worker.terminateAll(); } catch (_) {}
-  finish(0);
+  finish(exitCode);
+}
+if (PLAY) {
+  const onTermSignal = sig => {
+    log('SIGNAL received: ' + sig);
+    requestQuit('signal:' + sig, { maxWaitMs: 2500, exitCode: 0 });
+  };
+  try { proc.on('SIGTERM', () => onTermSignal('SIGTERM')); } catch (_) {}
+  try { proc.on('SIGINT', () => onTermSignal('SIGINT')); } catch (_) {}
 }
 // NW.js stand-ins for the PocketMZ_* patches (see runScript): `nw` (__dirname = the thin copy, App.quit = leave like F2+Start), a `process` that
 // adds process.mainModule.filename (the page file, as in NW.js: patches take its dirname as the thin copy), and the window that carries them.

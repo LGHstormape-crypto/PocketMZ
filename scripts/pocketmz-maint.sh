@@ -88,6 +88,10 @@ case "$1" in
       id=$(basename -- "$(dirname -- "$s")")
       t=$(safe_title "$(title_of "$id")")
       mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
+      bk="$(dirname -- "$s")/save-backups"
+      if [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ]; then
+        mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
+      fi
     done
     for g in "$RZ"/games/*/game; do
       id=$(basename -- "$(dirname -- "$g")")

@@ -32,9 +32,19 @@
         scaleOff: "ゲーム本来", scaleAuto: "画面に合わせる", dispMode: "画面表示", dispFit: "フィット", dispCover: "引き伸ばし", dispInteger: "整数倍", smooth: "画面の平滑化", compatMode: "互換モード", shader: "画面シェーダー", shaderOff: "オフ", autosave: "オートセーブ/ロード", runtime: "実行環境", rtAuto: "自動（β 優先）", rtNow: "現在：", rtNext: "次回ゲーム起動から有効", rtNoBeta: "β 未インストール：NW.js を使います", stopEs: "起動中は ES を閉じる", next: "（次回起動から）", quit: "ゲームを終了", quitAsk: "ゲームを終了しますか？（セーブしていない進行は失われます）", quitAskAuto: "ゲームを終了しますか？（現在の進行を自動保存します）", autoLoaded: "セーブを自動読み込みしました",
         yes: "終了", no: "戻る", on: "オン", off: "オフ", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ メニュー" : "Select + X：PocketMZ メニュー",
         keys: "↑↓ 選択 · ←→ 変更 · A 決定 · B 戻る",
-        backups: "セーブのバックアップ", noBackups: "バックアップはまだありません（ゲーム起動時に自動で作られます）",
-        files: n => n + " ファイル", restoreAsk: t => t + " のセーブに戻しますか？（今のセーブも先にバックアップします）",
-        restore: "戻す", restored: "セーブを戻しました。タイトル画面に戻ります。", failed: "失敗しました：", ok: "OK",
+        backups: "セーブスナップショット", noBackups: "スナップショットはありません（起動時や手動で作成されます）",
+        files: n => n + " ファイル", restoreAsk: t => t + " に戻しますか？（現在のセーブは先に自動保存してから安全に復元します）",
+        restore: "復元", restored: "スナップショットを復元しました。タイトルに戻ります。", failed: "失敗：", ok: "OK",
+        snapCreate: "[+ 手動スナップショット作成]", snapCreated: "手動スナップショットを作成しました",
+        snapEmptySave: "セーブデータが空のため作成できません",
+        snapDetailRestore: "このスナップショットを復元", snapDetailLock: "ロック（自動削除を防止）", snapDetailUnlock: "ロック解除",
+        snapDetailDelete: "このスナップショットを削除", snapDelAsk: t => t + " を削除しますか？（元に戻せません）",
+        snapDelYes: "削除", snapDeleted: "スナップショットを削除しました",
+        snapLockedNoDel: "ロック中のため削除できません（先にロック解除してください）",
+        snapLockedMsg: "ロックしました", snapUnlockedMsg: "ロックを解除しました",
+        snapEmptyOrCorrupt: "有効なセーブファイルが見つかりません",
+        snapTagManual: "[手動]", snapTagPreCheat: "[チート前]", snapTagBeforeRestore: "[復元前]", snapTagAuto: "[自動]",
+        snapTagLock: "・鍵", snapSlotPrefix: "槽",
         prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
         keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
         stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
@@ -76,9 +86,19 @@
         scaleOff: "Game size", scaleAuto: "Screen size", dispMode: "Display mode", dispFit: "Fit", dispCover: "Cover", dispInteger: "Integer", smooth: "Smooth scaling", compatMode: "Compatibility mode", shader: "Screen shader", shaderOff: "Off", autosave: "Auto save / load", runtime: "Runtime", rtAuto: "Auto (β default)", rtNow: "Now: ", rtNext: "Takes effect at the next game start", rtNoBeta: "β is not installed: NW.js will be used", stopEs: "Close ES while playing", next: " (next start)", quit: "Quit game", quitAsk: "Quit the game? (Unsaved progress is lost)", quitAskAuto: "Quit the game? (Current progress will be auto-saved)", autoLoaded: "Auto-loaded save",
         yes: "Quit", no: "Back", on: "On", off: "Off", hint: HANDHELD_HOTKEYS ? "F2 + F1: PocketMZ menu" : "Select + X: PocketMZ menu",
         keys: "↑↓ Select · ←→ Change · A OK · B Back",
-        backups: "Save backups", noBackups: "No backups yet (made automatically when the game starts)",
-        files: n => n + " files", restoreAsk: t => "Restore the saves from " + t + "? (The current saves are backed up first)",
-        restore: "Restore", restored: "Saves restored. Back to the title screen.", failed: "Failed: ", ok: "OK",
+        backups: "Save snapshots", noBackups: "No snapshots yet (created automatically on launch or manually)",
+        files: n => n + " files", restoreAsk: t => "Restore " + t + "? (Current saves are backed up first before atomic restore)",
+        restore: "Restore", restored: "Snapshot restored. Returning to title.", failed: "Failed: ", ok: "OK",
+        snapCreate: "[+ Create Manual Snapshot]", snapCreated: "Manual snapshot created",
+        snapEmptySave: "Cannot create snapshot: save folder is empty",
+        snapDetailRestore: "Restore this snapshot", snapDetailLock: "Lock (protect from cleanup)", snapDetailUnlock: "Unlock",
+        snapDetailDelete: "Delete this snapshot", snapDelAsk: t => "Delete snapshot " + t + "? (Cannot be undone)",
+        snapDelYes: "Delete", snapDeleted: "Snapshot deleted",
+        snapLockedNoDel: "Snapshot is locked (unlock it before deleting)",
+        snapLockedMsg: "Snapshot locked", snapUnlockedMsg: "Snapshot unlocked",
+        snapEmptyOrCorrupt: "Snapshot has no valid non-empty save files",
+        snapTagManual: "[Manual]", snapTagPreCheat: "[PreCheat]", snapTagBeforeRestore: "[PreRestore]", snapTagAuto: "[Auto]",
+        snapTagLock: "·Lock", snapSlotPrefix: "Slot",
         prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
         keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
         stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
@@ -120,9 +140,19 @@
         scaleOff: "游戏原始", scaleAuto: "按屏幕", dispMode: "画面显示", dispFit: "适应", dispCover: "覆盖", dispInteger: "整数倍", smooth: "平滑画面", compatMode: "兼容模式", shader: "画面滤镜", shaderOff: "关", autosave: "自动保存/加载", runtime: "运行时", rtAuto: "自动（默认 β）", rtNow: "当前：", rtNext: "下次启动游戏生效", rtNoBeta: "β 未安装，将使用 NW.js", stopEs: "运行时关闭 ES（省内存）", next: "（下次启动生效）", quit: "退出游戏", quitAsk: "退出游戏？（没存档的进度会丢失）", quitAskAuto: "退出游戏？（将自动保存当前进度）", autoLoaded: "已自动加载存档",
         yes: "退出", no: "返回", on: "开", off: "关", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ 菜单" : "Select + X：PocketMZ 菜单",
         keys: "↑↓ 选择 · ←→ 调整 · A 确定 · B 返回",
-        backups: "存档备份", noBackups: "还没有备份（每次启动游戏时自动备份）",
-        files: n => n + " 个文件", restoreAsk: t => "恢复到 " + t + " 的存档？（当前存档会先另存一份）",
-        restore: "恢复", restored: "存档已恢复，回到标题画面。", failed: "失败：", ok: "好",
+        backups: "存档快照管理", noBackups: "还没有快照（启动游戏时自动创建，也可在此手动创建）",
+        files: n => n + " 个文件", restoreAsk: t => "确认恢复到 " + t + "？（将先自动备份当前存档，再安全恢复）",
+        restore: "恢复", restored: "已安全恢复存档，请重新读档或返回标题。", failed: "失败：", ok: "好",
+        snapCreate: "[+ 立即创建手动快照]", snapCreated: "已创建手动快照（默认已锁定）",
+        snapEmptySave: "当前存档目录为空，无法创建快照",
+        snapDetailRestore: "恢复此快照", snapDetailLock: "锁定（防自动清理）", snapDetailUnlock: "解锁（允许删除或清理）",
+        snapDetailDelete: "删除此快照", snapDelAsk: t => "确认永久删除快照 " + t + "？",
+        snapDelYes: "删除", snapDeleted: "快照已删除",
+        snapLockedNoDel: "该快照已锁定，请先解锁后再删除",
+        snapLockedMsg: "已锁定快照", snapUnlockedMsg: "已解锁快照",
+        snapEmptyOrCorrupt: "快照为空或无有效存档文件，已拒绝恢复",
+        snapTagManual: "[手动]", snapTagPreCheat: "[改前]", snapTagBeforeRestore: "[还原前]", snapTagAuto: "[自动]",
+        snapTagLock: "·锁", snapSlotPrefix: "槽",
         prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
         keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
         stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
@@ -278,9 +308,8 @@
         };
     })();
 
-    // save backups: <thin copy>/save-backups/<YYYYmmdd-HHMMSS>/ (pocketmz-run.sh makes one at each
-    // start when the saves changed, keeps 5); restoring backs up the current saves first
-    const BKDIR = fs && APPDIR ? path.join(APPDIR, "save-backups") : null;
+    // save backups: POCKETMZ_BACKUP_DIR > <thin copy>/save-backups/<YYYYmmdd-HHMMSS[-type]>/
+    const BKDIR = (penv.POCKETMZ_BACKUP_DIR && String(penv.POCKETMZ_BACKUP_DIR)) || (fs && APPDIR ? path.join(APPDIR, "save-backups") : null);
     const saveDir = () => {
         try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
     };
@@ -288,30 +317,259 @@
         const d = new Date(), p = n => String(n).padStart(2, "0");
         return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
     };
-    const listBackups = () => {
-        if (!BKDIR || !fs.existsSync(BKDIR)) return [];
-        return fs.readdirSync(BKDIR).filter(n => /^\d{8}-\d{6}/.test(n)).sort().reverse().map(n => {
-            let files = 0;
-            try { files = fs.readdirSync(path.join(BKDIR, n)).length; } catch (e) {}
-            const t = n.slice(0, 4) + "-" + n.slice(4, 6) + "-" + n.slice(6, 8) + " " + n.slice(9, 11) + ":" + n.slice(11, 13);
-            return { name: n, label: t, files };
-        });
+    const isTempSaveFile = name => /\.(pmz\.tmp|tmp)(\.\d+)?$/i.test(name) || name === ".DS_Store";
+    const fsyncDirSafe = dirPath => {
+        if (!fs || typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function" || typeof fs.closeSync !== "function") return;
+        let dfd = null;
+        try { dfd = fs.openSync(dirPath, "r"); fs.fsyncSync(dfd); } catch (_) {}
+        finally { if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} } }
     };
-    const copyDir = (from, to) => {
+    const writeFileAtomic = (filePath, data, allowEmpty) => {
+        const dir = path.dirname(filePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const buf = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
+            : (typeof Buffer !== "undefined" ? Buffer.from(String(data), "utf8") : String(data));
+        const isEmpty = (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) ? buf.length === 0 : String(buf).length === 0;
+        if (isEmpty && !allowEmpty) {
+            try {
+                if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
+                    throw new Error("PMZ_SAVE_GUARD: refused empty overwrite: " + filePath);
+                }
+            } catch (e) { if (e && String(e.message).includes("PMZ_SAVE_GUARD")) throw e; }
+        }
+        const tmp = filePath + ".pmz.tmp";
+        let fd = null;
+        try {
+            if (typeof fs.openSync === "function" && typeof fs.writeSync === "function" && typeof fs.closeSync === "function") {
+                fd = fs.openSync(tmp, "w");
+                if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
+                    let off = 0;
+                    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+                } else {
+                    fs.writeSync(fd, buf);
+                }
+                if (typeof fs.fsyncSync === "function") fs.fsyncSync(fd);
+                fs.closeSync(fd);
+                fd = null;
+            } else {
+                fs.writeFileSync(tmp, buf);
+            }
+            fs.renameSync(tmp, filePath);
+            fsyncDirSafe(dir);
+        } catch (err) {
+            if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+            throw err;
+        }
+    };
+    const rmDirSafe = target => {
+        if (!fs || !fs.existsSync(target)) return;
+        if (typeof fs.rmSync === "function") { fs.rmSync(target, { recursive: true, force: true }); return; }
+        for (const name of fs.readdirSync(target)) {
+            const p1 = path.join(target, name);
+            if (fs.statSync(p1).isDirectory()) rmDirSafe(p1);
+            else fs.unlinkSync(p1);
+        }
+        fs.rmdirSync(target);
+    };
+    const scanSaveTree = (rootDir, skipMeta) => {
+        const files = [];
+        let totalBytes = 0;
+        const walkTree = (curDir, relPrefix) => {
+            if (!fs.existsSync(curDir)) return;
+            for (const name of fs.readdirSync(curDir)) {
+                if (isTempSaveFile(name)) continue;
+                if (skipMeta && !relPrefix && name === "snapshot.json") continue;
+                const full = path.join(curDir, name);
+                const rel = relPrefix ? (relPrefix + "/" + name) : name;
+                const st = fs.statSync(full);
+                if (st.isDirectory()) walkTree(full, rel);
+                else if (st.isFile()) {
+                    files.push({ rel, full, size: st.size || 0 });
+                    totalBytes += st.size || 0;
+                }
+            }
+        };
+        walkTree(rootDir, "");
+        return { files, fileCount: files.length, totalBytes };
+    };
+    const copyDir = (from, to, opts) => {
+        const o = opts || {};
         fs.mkdirSync(to, { recursive: true });
         for (const f of fs.readdirSync(from)) {
+            if (isTempSaveFile(f)) continue;
+            if (o.skipMeta && f === "snapshot.json") continue;
             const s1 = path.join(from, f);
-            if (fs.statSync(s1).isFile()) fs.copyFileSync(s1, path.join(to, f));
+            const d1 = path.join(to, f);
+            const st = fs.statSync(s1);
+            if (st.isDirectory()) {
+                copyDir(s1, d1, { skipMeta: false, useAtomic: o.useAtomic });
+            } else if (st.isFile()) {
+                if (o.useAtomic) writeFileAtomic(d1, fs.readFileSync(s1), st.size === 0);
+                else fs.copyFileSync(s1, d1);
+            }
         }
+    };
+    const inferSnapType = name => {
+        if (name.endsWith("-manual")) return { type: "manual", locked: false };
+        if (name.endsWith("-pre-cheat")) return { type: "pre-cheat", locked: true };
+        if (name.endsWith("-before-restore")) return { type: "before-restore", locked: false };
+        return { type: "auto", locked: false };
+    };
+    const readSnapshotMeta = name => {
+        const inferred = inferSnapType(name);
+        const metaPath = path.join(BKDIR, name, "snapshot.json");
+        try {
+            if (fs.existsSync(metaPath)) {
+                const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+                if (raw && typeof raw === "object") {
+                    return Object.assign({ version: 1 }, inferred, raw, {
+                        type: raw.type || inferred.type,
+                        locked: typeof raw.locked === "boolean" ? raw.locked : inferred.locked,
+                    });
+                }
+            }
+        } catch (_) {}
+        return Object.assign({ version: 1 }, inferred);
+    };
+    const writeSnapshotMeta = (dirPath, meta) => {
+        writeFileAtomic(path.join(dirPath, "snapshot.json"), JSON.stringify(meta, null, 2), false);
+    };
+    const detectLatestSlotInfo = files => {
+        let latestSlot = 0;
+        let bestMtime = -1;
+        for (const f of files) {
+            const m = /^file(\d+)\.(rmmzsave|rpgsave)$/i.exec(f.rel);
+            if (m && f.size > 0) {
+                const id = parseInt(m[1], 10);
+                let mt = 0;
+                try { mt = fs.statSync(f.full).mtimeMs || 0; } catch (_) {}
+                if (mt > bestMtime || (mt === bestMtime && id > latestSlot)) {
+                    bestMtime = mt;
+                    latestSlot = id;
+                }
+            }
+        }
+        return latestSlot;
+    };
+    const formatSizeKB = bytes => {
+        if (!bytes || bytes <= 0) return "0KB";
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + "KB";
+        return (bytes / (1024 * 1024)).toFixed(1) + "MB";
+    };
+    const buildSnapSummary = (fileCount, totalBytes, latestSlot) => {
+        const parts = [];
+        if (latestSlot > 0) parts.push(L.snapSlotPrefix + latestSlot);
+        parts.push(L.files(fileCount));
+        parts.push(formatSizeKB(totalBytes));
+        return parts.join(" · ");
+    };
+    const createBackupSnapshot = (type, locked) => {
+        if (!fs || !BKDIR) throw new Error("no backup folder");
+        const dir = saveDir();
+        if (!dir || !fs.existsSync(dir)) throw new Error(L.snapEmptySave);
+        const scan = scanSaveTree(dir, true);
+        if (!scan.files.some(f => f.size > 0)) throw new Error(L.snapEmptySave);
+        const baseName = stamp() + (type && type !== "auto" ? "-" + type : "");
+        let name = baseName;
+        let seq = 1;
+        while (fs.existsSync(path.join(BKDIR, name))) { name = baseName + "_" + (seq++); }
+        const dst = path.join(BKDIR, name);
+        copyDir(dir, dst, { skipMeta: true, useAtomic: true });
+        const dstScan = scanSaveTree(dst, true);
+        const latestSlot = detectLatestSlotInfo(dstScan.files);
+        const meta = {
+            version: 1,
+            type: type || "manual",
+            locked: !!locked,
+            createdAt: Date.now(),
+            engine: IS_MZ ? "MZ" : "MV",
+            fileCount: dstScan.fileCount,
+            totalBytes: dstScan.totalBytes,
+            latestSlot,
+            summary: buildSnapSummary(dstScan.fileCount, dstScan.totalBytes, latestSlot),
+        };
+        writeSnapshotMeta(dst, meta);
+        return { name, label: name.slice(4, 6) + "-" + name.slice(6, 8) + " " + name.slice(9, 11) + ":" + name.slice(11, 13), files: dstScan.fileCount, totalBytes: dstScan.totalBytes, type: meta.type, locked: meta.locked, latestSlot, summary: meta.summary, meta };
+    };
+    const setBackupLocked = (b, locked) => {
+        if (!fs || !BKDIR || !b || !b.name) return;
+        const dirPath = path.join(BKDIR, b.name);
+        const meta = readSnapshotMeta(b.name);
+        meta.locked = !!locked;
+        if (!meta.fileCount) {
+            const sc = scanSaveTree(dirPath, true);
+            meta.fileCount = sc.fileCount;
+            meta.totalBytes = sc.totalBytes;
+            meta.latestSlot = detectLatestSlotInfo(sc.files);
+            meta.summary = buildSnapSummary(sc.fileCount, sc.totalBytes, meta.latestSlot);
+        }
+        writeSnapshotMeta(dirPath, meta);
+        b.locked = meta.locked;
+        b.meta = meta;
+    };
+    const deleteBackup = b => {
+        if (!fs || !BKDIR || !b || !b.name) return;
+        const meta = readSnapshotMeta(b.name);
+        if (meta.locked) throw new Error(L.snapLockedNoDel);
+        rmDirSafe(path.join(BKDIR, b.name));
+    };
+    const listBackups = () => {
+        if (!BKDIR || !fs.existsSync(BKDIR)) return [];
+        return fs.readdirSync(BKDIR).filter(n => {
+            if (!/^\d{8}-\d{6}/.test(n)) return false;
+            try { return fs.statSync(path.join(BKDIR, n)).isDirectory(); } catch (_) { return false; }
+        }).sort().reverse().map(n => {
+            const dirPath = path.join(BKDIR, n);
+            const meta = readSnapshotMeta(n);
+            let files = meta.fileCount || 0;
+            let totalBytes = meta.totalBytes || 0;
+            let latestSlot = meta.latestSlot || 0;
+            if (!files) {
+                try {
+                    const sc = scanSaveTree(dirPath, true);
+                    files = sc.fileCount;
+                    totalBytes = sc.totalBytes;
+                    latestSlot = detectLatestSlotInfo(sc.files);
+                } catch (_) {}
+            }
+            const t = n.slice(4, 6) + "-" + n.slice(6, 8) + " " + n.slice(9, 11) + ":" + n.slice(11, 13);
+            const summary = meta.summary || buildSnapSummary(files, totalBytes, latestSlot);
+            return { name: n, label: t, files, totalBytes, type: meta.type, locked: !!meta.locked, latestSlot, summary, meta };
+        });
     };
     const restoreBackup = b => {
         const dir = saveDir();
         if (!dir) throw new Error("no save folder");
-        if (fs.existsSync(dir) && fs.readdirSync(dir).length) copyDir(dir, path.join(BKDIR, stamp() + "-before-restore"));
+        const srcDir = path.join(BKDIR, b.name);
+        if (!fs.existsSync(srcDir)) throw new Error(L.snapEmptyOrCorrupt);
+        const srcScan = scanSaveTree(srcDir, true);
+        if (!srcScan.files.some(f => f.size > 0)) throw new Error(L.snapEmptyOrCorrupt);
+        if (fs.existsSync(dir)) {
+            const curScan = scanSaveTree(dir, true);
+            if (curScan.files.some(f => f.size > 0)) {
+                createBackupSnapshot("before-restore", false);
+            }
+        }
         fs.mkdirSync(dir, { recursive: true });
-        for (const f of fs.readdirSync(dir)) { const p1 = path.join(dir, f); if (fs.statSync(p1).isFile()) fs.unlinkSync(p1); }
-        copyDir(path.join(BKDIR, b.name), dir);
-        if (IS_MZ && DataManager.loadGlobalInfo) DataManager.loadGlobalInfo();
+        copyDir(srcDir, dir, { skipMeta: true, useAtomic: true });
+        const keepSet = new Set(srcScan.files.map(f => f.rel));
+        const curAfter = scanSaveTree(dir, false);
+        for (const f of curAfter.files) {
+            if (!keepSet.has(f.rel)) {
+                try { fs.unlinkSync(f.full); } catch (_) {}
+            }
+        }
+        try {
+            if (globalThis.localStorage && typeof globalThis.localStorage.reload === "function") {
+                globalThis.localStorage.reload();
+            }
+        } catch (_) {}
+        if (window.DataManager) {
+            if (!IS_MZ) DataManager._globalInfo = null;
+            if (typeof DataManager.loadGlobalInfo === "function") DataManager.loadGlobalInfo();
+        }
     };
     let preCheatSnapDone = false;
     const triggerPreCheatSnapshot = () => {
@@ -328,18 +586,23 @@
         setTimeout(() => {
             try {
                 if (!fs.existsSync(dir)) { notify(); return; }
-                const files = fs.readdirSync(dir).filter(f => {
-                    try { return fs.statSync(path.join(dir, f)).isFile(); } catch (e) { return false; }
+                const sc = scanSaveTree(dir, true);
+                if (!sc.files.some(f => f.size > 0)) { notify(); return; }
+                copyDir(dir, dst, { skipMeta: true, useAtomic: false });
+                const dstSc = scanSaveTree(dst, true);
+                const latestSlot = detectLatestSlotInfo(dstSc.files);
+                writeSnapshotMeta(dst, {
+                    version: 1,
+                    type: "pre-cheat",
+                    locked: true,
+                    createdAt: Date.now(),
+                    engine: IS_MZ ? "MZ" : "MV",
+                    fileCount: dstSc.fileCount,
+                    totalBytes: dstSc.totalBytes,
+                    latestSlot,
+                    summary: buildSnapSummary(dstSc.fileCount, dstSc.totalBytes, latestSlot),
                 });
-                if (!files.length) { notify(); return; }
-                if (fs.promises && typeof fs.promises.mkdir === "function" && typeof fs.promises.copyFile === "function") {
-                    fs.promises.mkdir(dst, { recursive: true }).then(() =>
-                        Promise.all(files.map(f => fs.promises.copyFile(path.join(dir, f), path.join(dst, f))))
-                    ).then(notify, e => { console.warn("PocketMZ pre-cheat snapshot", e); notify(); });
-                } else {
-                    copyDir(dir, dst);
-                    notify();
-                }
+                notify();
             } catch (e) {
                 console.warn("PocketMZ pre-cheat snapshot", e);
                 notify();

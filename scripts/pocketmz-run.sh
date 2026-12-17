@@ -324,18 +324,75 @@ if [ -z "$MENU" ]; then
   export POCKETMZ_CACHE_DIR="$CACHEDIR"
   [ -f "$PMZ/pocketmz-cache-trim.py" ] && python3 "$PMZ/pocketmz-cache-trim.py" "$CACHE_BASE" "${POCKETMZ_CACHE_MAX_MB:-512}" 2>/dev/null || true
 
-  if [ -d "$SAVEDIR" ] && [ -n "$(ls -A "$SAVEDIR" 2>/dev/null)" ]; then
-    LASTBK=$(ls -1d "$BKDIR"/2* 2>/dev/null | tail -1)
-    if [ -z "$LASTBK" ] || ! diff -r "$SAVEDIR" "$LASTBK" >/dev/null 2>&1; then
+  if [ -d "$SAVEDIR" ] && [ -n "$(find "$SAVEDIR" -type f -size +0c ! -name '*.tmp' ! -name '*.pmz.tmp' 2>/dev/null | head -n1)" ]; then
+    LASTBK=$(python3 - "$BKDIR" <<'PY' 2>/dev/null || true
+import os, re, sys
+bk = sys.argv[1]
+pat = re.compile(r'^\d{8}-\d{6}(?:_\d+)?$')
+cands = sorted([d for d in os.listdir(bk) if pat.match(d) and os.path.isdir(os.path.join(bk, d))])
+print(os.path.join(bk, cands[-1]) if cands else "")
+PY
+)
+    if [ -z "$LASTBK" ] || ! diff -r -x 'snapshot.json' -x '*.pmz.tmp' -x '*.tmp' "$SAVEDIR" "$LASTBK" >/dev/null 2>&1; then
       NEWBK="$BKDIR/$(date +%Y%m%d-%H%M%S)"
       mkdir -p "$NEWBK" && cp -r "$SAVEDIR/." "$NEWBK/" && echo "save backup: $NEWBK"
+      python3 - "$NEWBK" <<'PY' 2>/dev/null || true
+import json, os, sys, time
+d = sys.argv[1]
+fc, tb = 0, 0
+for root, _, files in os.walk(d):
+    for fn in files:
+        if fn == "snapshot.json" or fn.endswith((".tmp", ".pmz.tmp")): continue
+        p = os.path.join(root, fn)
+        fc += 1
+        try: tb += os.path.getsize(p)
+        except OSError: pass
+tmp = os.path.join(d, "snapshot.json.pmz.tmp")
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"version": 1, "type": "auto", "locked": False, "createdAt": int(time.time() * 1000), "fileCount": fc, "totalBytes": tb}, f, indent=2)
+os.replace(tmp, os.path.join(d, "snapshot.json"))
+PY
     fi
-    NBK=$(ls -1d "$BKDIR"/2* 2>/dev/null | wc -l)
-    if [ "$NBK" -gt 5 ]; then
-      ls -1d "$BKDIR"/2* | head -n $((NBK - 5)) | while read -r OLDBK; do
-        case "$OLDBK" in "$BKDIR"/2*) rm -rf "$OLDBK" ;; esac
-      done
-    fi
+    python3 - "$BKDIR" <<'PY' 2>/dev/null || true
+import json, os, re, shutil, sys
+bk = sys.argv[1]
+pat = re.compile(r'^\d{8}-\d{6}')
+groups = {"auto": [], "pre-cheat": [], "before-restore": []}
+for d in sorted(os.listdir(bk)):
+    full = os.path.join(bk, d)
+    if not pat.match(d) or not os.path.isdir(full):
+        continue
+    if d.endswith("-manual"):
+        stype, locked = "manual", False
+    elif d.endswith("-pre-cheat"):
+        stype, locked = "pre-cheat", True
+    elif d.endswith("-before-restore"):
+        stype, locked = "before-restore", False
+    else:
+        stype, locked = "auto", False
+    meta_path = os.path.join(full, "snapshot.json")
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if isinstance(meta, dict):
+                if isinstance(meta.get("type"), str) and meta["type"]:
+                    stype = meta["type"]
+                if isinstance(meta.get("locked"), bool):
+                    locked = meta["locked"]
+        except Exception:
+            pass
+    if locked or stype == "manual":
+        continue
+    if stype in groups:
+        groups[stype].append(full)
+limits = {"auto": 5, "pre-cheat": 3, "before-restore": 3}
+for stype, items in groups.items():
+    lim = limits[stype]
+    if len(items) > lim:
+        for old in items[:-lim]:
+            shutil.rmtree(old, ignore_errors=True)
+PY
   fi
 fi
 

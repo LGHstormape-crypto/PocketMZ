@@ -132,6 +132,8 @@ function testAtomicWriteMVAndRefuseEmpty() {
             ['open', 'file1.rpgsave.pmz.tmp'],
             ['fsync'],
             ['rename', 'file1.rpgsave.pmz.tmp', 'file1.rpgsave'],
+            ['open', 'save'],
+            ['fsync'],
         ]);
 
         // Empty write must NOT truncate existing non-empty file

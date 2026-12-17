@@ -69,6 +69,24 @@ function atomicWriteFileSync(fsMod, filePath, data, encoding) {
       fsMod.writeFileSync(tmp, data, encoding);
     }
     fsMod.renameSync(tmp, filePath);
+    if (typeof fsMod.openSync === 'function' && typeof fsMod.fsyncSync === 'function' && typeof fsMod.closeSync === 'function') {
+      let dfd = null;
+      try {
+        dfd = fsMod.openSync(require('path').dirname(filePath), 'r');
+        fsMod.fsyncSync(dfd);
+      } catch (_) {
+      } finally {
+        if (dfd !== null) { try { fsMod.closeSync(dfd); } catch (_) {} }
+      }
+    }
+    const expectedNonEmpty = data !== null && data !== undefined &&
+      ((typeof data === 'string' && data.length > 0) || (Buffer.isBuffer(data) && data.length > 0));
+    if (expectedNonEmpty && typeof fsMod.statSync === 'function') {
+      const st = fsMod.statSync(filePath);
+      if (!st || st.size === 0) {
+        throw new Error('atomicWriteFileSync: post-write verification failed (0-byte file): ' + filePath);
+      }
+    }
   } catch (err) {
     if (fd !== null) {
       try { fsMod.closeSync(fd); } catch (_) {}
