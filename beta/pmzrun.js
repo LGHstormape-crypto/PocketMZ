@@ -3142,11 +3142,18 @@ function dualParseMenuDom() {
       } else if (cls.includes('row')) {
         const ch = el.children || [];
         const lab = (ch[0] ? dualReadDomText(ch[0]) : dualReadDomText(el)).trim();
-        const val = (ch[1] ? dualReadDomText(ch[1]) : '').trim();
+        let val = '';
+        if (ch[1]) {
+          const c1Cls = String((ch[1].className != null ? ch[1].className : (ch[1]._attrs && ch[1]._attrs.class)) || '');
+          if (!c1Cls.includes('fav-btn')) val = dualReadDomText(ch[1]).trim();
+        }
         const sel = cls.includes('sel');
         const dim = cls.includes('dim');
+        const ds = el.dataset || {};
+        const isPageRow = ds.pageRow === '1';
+        const fav = ds.fav === '1' ? true : (ds.fav === '0' ? false : null);
         if (sel) res.selIdx = res.rows.length;
-        res.rows.push({ lab, val, sel, dim });
+        res.rows.push({ lab, val, sel, dim, isPageRow, fav });
       } else if (cls.includes('ask') || cls.includes('note')) {
         const t = dualReadDomText(el).trim();
         if (t) res.notes.push(t);
@@ -3161,7 +3168,7 @@ function dualParseMenuDom() {
   res.liveFocus = (ls && ls.focus) || 'cheat';
   res.focusBanner = (ls && ls.focusBanner) || '';
   res.closeLabel = (ls && ls.closeLabel) || '关闭同显';
-  res.sig = (res.liveSplit ? 'LS:' + res.liveFocus + '|' : '') + res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
+  res.sig = (res.liveSplit ? 'LS:' + res.liveFocus + '|' : '') + res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + (r.fav === true ? '★' : r.fav === false ? '☆' : '') + r.lab + '=' + r.val).join('|');
   return res;
 }
 
@@ -3191,6 +3198,27 @@ function dualHandleMenuTouch(e) {
     dualState.menuAnchorY = ty;
     dualState.menuDeadzoneBroken = false;
     dualState.menuDownAt = now;
+    dualState.menuPageHolding = false;
+    const parsed = dualParseMenuDom();
+    if (parsed.numbtns.length === 0) {
+      const lay = dualGetMenuLayout(parsed);
+      if (ty >= lay.listY0 && ty < lay.listBottom) {
+        const first = Math.floor(dualState.menuScroll);
+        const hitIdx = first + Math.floor((ty - lay.listY0) / lay.rowH);
+        const row = parsed.rows[hitIdx];
+        if (row && row.isPageRow && (hitIdx - first) < lay.maxVis) {
+          const valRight = (row.fav !== null) ? (DUAL_W - 104) : (DUAL_W - 44);
+          const valLeft = valRight - 260;
+          if (tx >= valLeft && tx < valLeft + 68) {
+            const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+            if (m && typeof m.startPageRepeat === 'function') { m.startPageRepeat(-1, 'touch:page'); dualState.menuPageHolding = true; dualState.dirty = true; dualState.forceFrames = 3; }
+          } else if (tx > valRight - 68 && tx <= valRight) {
+            const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+            if (m && typeof m.startPageRepeat === 'function') { m.startPageRepeat(1, 'touch:page'); dualState.menuPageHolding = true; dualState.dirty = true; dualState.forceFrames = 3; }
+          }
+        }
+      }
+    }
     return;
   }
   if (e.type === 'touchmove' && dualState.menuDragActive) {
@@ -3198,6 +3226,11 @@ function dualHandleMenuTouch(e) {
       if (Math.abs(ty - dualState.menuAnchorY) <= DUAL_TOUCH_DEADZONE_PX) return;
       dualState.menuDeadzoneBroken = true;
       dualState.menuDragLastY = dualState.menuAnchorY;
+      if (dualState.menuPageHolding) {
+        dualState.menuPageHolding = false;
+        const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+        if (m && typeof m.stopPageRepeat === 'function') m.stopPageRepeat();
+      }
     }
     const dy = ty - dualState.menuDragLastY;
     dualState.menuDragMoved += Math.abs(dy);
@@ -3211,9 +3244,17 @@ function dualHandleMenuTouch(e) {
     }
     return;
   }
-  if (e.type === 'touchend' && dualState.menuDragActive) {
+  if ((e.type === 'touchend' || e.type === 'touchcancel') && dualState.menuDragActive) {
     dualState.menuDragActive = false;
-    if (dualState.menuDragMoved > 18 || (now - dualState.menuDownAt) > 450) return;
+    if (dualState.menuPageHolding) {
+      dualState.menuPageHolding = false;
+      const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+      if (m && typeof m.stopPageRepeat === 'function') m.stopPageRepeat();
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
+    if (e.type === 'touchcancel' || dualState.menuDragMoved > 18 || (now - dualState.menuDownAt) > 450) return;
     const hitY = dualState.menuDeadzoneBroken ? ty : dualState.menuAnchorY;
     if (isDualLiveSplitActive() && hitY < 64) {
       const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
@@ -3270,8 +3311,25 @@ function dualHandleMenuTouch(e) {
       const first = Math.floor(dualState.menuScroll);
       const hitIdx = first + Math.floor((hitY - listY0) / rowH);
       if (hitIdx >= 0 && hitIdx < parsed.rows.length && (hitIdx - first) < lay.maxVis) {
+        const row = parsed.rows[hitIdx];
+        const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+        if (row && row.fav !== null && tx >= DUAL_W - 96) {
+          if (m && typeof m.toggleRowFav === 'function') {
+            m.toggleRowFav(hitIdx);
+            dualState.dirty = true;
+            dualState.forceFrames = 3;
+            return;
+          }
+        }
+        if (row && row.isPageRow) {
+          if (m && typeof m.openJumpPage === 'function') {
+            m.openJumpPage();
+            dualState.dirty = true;
+            dualState.forceFrames = 3;
+            return;
+          }
+        }
         if (parsed.liveSplit && parsed.liveFocus === 'game') {
-          const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
           if (m && typeof m.touchRowInGameFocus === 'function') {
             m.touchRowInGameFocus(hitIdx);
             dualState.dirty = true;
@@ -3284,9 +3342,10 @@ function dualHandleMenuTouch(e) {
         if (diff > 0) for (let i = 0; i < diff; i++) dualMenuTapKey(40);
         else if (diff < 0) for (let i = 0; i < -diff; i++) dualMenuTapKey(38);
 
-        const row = parsed.rows[hitIdx];
-        if (row && row.val && tx >= DUAL_W - 300) {
-          dualMenuTapKey(tx < DUAL_W - 160 ? 37 : 39);
+        const valRight = (row && row.fav !== null) ? (DUAL_W - 104) : (DUAL_W - 44);
+        const valLeft = valRight - 260;
+        if (row && row.val && tx >= valLeft && tx <= valRight) {
+          dualMenuTapKey(tx < (valLeft + valRight) / 2 ? 37 : 39);
         } else if (hitIdx === curIdx || !row.val) {
           dualMenuTapKey(13);
         }
@@ -3775,12 +3834,23 @@ function dualRedrawCanvas() {
         ctx.font = 'bold 21px sans-serif';
         ctx.fillText(r.lab, 42, ry + Math.round(rowH * 0.62));
         if (r.val) {
+          const valW = 260;
+          const valX = (r.fav !== null && r.fav !== undefined) ? (W - 104 - valW) : (W - 44 - valW);
           ctx.fillStyle = r.sel ? '#1e2430' : '#283142';
-          ctx.fillRect(W - 304, ry + 8, 260, rowH - 16);
+          ctx.fillRect(valX, ry + 8, valW, rowH - 16);
           ctx.fillStyle = r.sel ? '#f2bd38' : '#e8eef7';
           ctx.font = 'bold 19px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('<  ' + r.val + '  >', W - 174, ry + Math.round(rowH * 0.62));
+          ctx.fillText(r.isPageRow ? ('‹  ' + r.val + '  ›') : ('<  ' + r.val + '  >'), valX + valW / 2, ry + Math.round(rowH * 0.62));
+          ctx.textAlign = 'left';
+        }
+        if (r.fav !== null && r.fav !== undefined) {
+          ctx.fillStyle = r.fav ? '#3e3315' : '#283142';
+          ctx.fillRect(W - 96, ry + 8, 58, rowH - 16);
+          ctx.fillStyle = r.fav ? '#ffd24d' : '#8b99b0';
+          ctx.font = 'bold 24px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(r.fav ? '★' : '☆', W - 67, ry + Math.round(rowH * 0.66));
           ctx.textAlign = 'left';
         }
       }

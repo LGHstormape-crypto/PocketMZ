@@ -55,6 +55,12 @@
         curGold: "現在の所持金：", numAdd: "増加 (+)", numSet: "設定 (=)", numBack: "戻る", numClear: "クリア", numCancel: "閉じる",
         num10k: "×1万", num100m: "×1億", goldAdded: v => "所持金 +" + v, goldSet: v => "所持金を設定: " + v,
         numKeys: "↑↓←→ 移動 · A 入力/決定 · B 戻る",
+        favs: "★ お気に入り", favEmpty: "お気に入りはありません（項目やページ行で Y / ☆ を押して追加）",
+        favAdded: "お気に入りに追加しました", favRemoved: "お気に入りから削除しました",
+        jumpPageTitle: t => "ページ移動 (1~" + t + ")", curPageLabel: (p, t) => "現在: " + p + " / " + t + " ページ",
+        pageJumpHint: (p, t) => "第 " + p + "/" + t + " ページ · 移動",
+        pagedKeys: "↑↓ 選択 · L/R長押し快翻 · X ページ指定 · Y お気に入り · B 戻る",
+        favsKeys: "↑↓ 選択 · A 実行/移動 · X ページ指定 · Y 削除 · B 戻る",
         fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
         dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
         noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
@@ -93,6 +99,12 @@
         curGold: "Current gold: ", numAdd: "Add (+)", numSet: "Set (=)", numBack: "Back", numClear: "Clear", numCancel: "Cancel",
         num10k: "×10K", num100m: "×100M", goldAdded: v => "Gold +" + v, goldSet: v => "Gold set to " + v,
         numKeys: "↑↓←→ Move · A Input/OK · B Back",
+        favs: "★ Favorites", favEmpty: "No favorites yet (press Y or ☆ on items/pages)",
+        favAdded: "Added to favorites", favRemoved: "Removed from favorites",
+        jumpPageTitle: t => "Jump to page (1~" + t + ")", curPageLabel: (p, t) => "Current: Page " + p + " / " + t,
+        pageJumpHint: (p, t) => "Page " + p + "/" + t + " · Jump",
+        pagedKeys: "↑↓ Select · Hold L/R Fast Page · X Jump · Y Fav · B Back",
+        favsKeys: "↑↓ Select · A Go/Edit · X Jump · Y Remove · B Back",
         fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
         dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
         noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
@@ -131,6 +143,12 @@
         curGold: "当前金钱：", numAdd: "增加 (+)", numSet: "设为 (=)", numBack: "退格", numClear: "清空", numCancel: "取消",
         num10k: "×1万", num100m: "×1亿", goldAdded: v => "金钱已增加 " + v, goldSet: v => "金钱已设为 " + v,
         numKeys: "↑↓←→ 移动 · A 输入/确认 · B 返回",
+        favs: "★ 收藏夹", favEmpty: "暂无收藏（在数据项或分页行按 Y 或点 ☆ 添加）",
+        favAdded: "已加入收藏", favRemoved: "已取消收藏",
+        jumpPageTitle: t => "跳转到页码 (1~" + t + ")", curPageLabel: (p, t) => "当前第 " + p + " / " + t + " 页",
+        pageJumpHint: (p, t) => "第 " + p + "/" + t + " 页 · 跳页",
+        pagedKeys: "↑↓ 选择 · L/R长按快翻 · X跳页 · Y收藏 · B返回",
+        favsKeys: "↑↓ 选择 · A 直改/跳转 · X跳页 · Y移除 · B返回",
         fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
         dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
         noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
@@ -146,7 +164,7 @@
     const diskSet = {};
     try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false }, diskSet);
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, favorites: {} }, diskSet);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
     const dispLabel = v => (DISP_LABELS[v] ? DISP_LABELS[v]() : L.dispFit);
@@ -187,7 +205,7 @@
     };
 
     let open = false, liveSplitActive = false, liveSplitFocus = "cheat";
-    const isLiveSplitPage = p => p === "cheats" || p === "numpad" || p === "vars" || p === "switches" || p === "items" || p === "actors" || p === "actorParams";
+    const isLiveSplitPage = p => p === "cheats" || p === "numpad" || p === "vars" || p === "switches" || p === "items" || p === "actors" || p === "actorParams" || p === "favs";
     const isLiveSplitActive = () => !!(open && liveSplitActive && set.showCheats && set.dsLiveSplit && IS_DS && isLiveSplitPage(page));
     const isMenuBlocking = () => !!(open && !isLiveSplitActive());
     let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;

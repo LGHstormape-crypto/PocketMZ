@@ -248,11 +248,32 @@ function create(opts) {
       } else if (it.k === 'row') {
         const a = it.dim ? 0.45 : 1;
         if (it.sel) rrect(x0, yy, w0, it.h, 5, color('#4f8cff', a));
-        const ch = it.el.children, lab = ch[0] ? text(ch[0]) : text(it.el), val = ch[1] ? text(ch[1]) : '';
+        const ch = it.el.children || [];
+        const lab = ch[0] ? text(ch[0]) : text(it.el);
+        const favBtn = ch.find(c => cls(c).includes('fav-btn')) || null;
+        const valEl = (ch[1] && ch[1] !== favBtn) ? ch[1] : null;
+        const val = valEl ? text(valEl) : '';
+        const isPageRow = !!(it.el.dataset && it.el.dataset.pageRow === '1');
         const cy = yy + it.h / 2;
         str(lab, x0 + 10, cy, it.fs, color(it.sel ? '#ffffff' : '#e8eaf0', a));
-        if (val) str(val, x0 + w0 - 10, cy, it.fs, color(it.sel ? '#ffffff' : '#9aa3b5', a), 'right');
-        if (hits && isClickable(it.el)) hits.push({ el: it.el, x: x0, y: yy, w: w0, h: it.h });
+        const valRight = favBtn ? (x0 + w0 - 34) : (x0 + w0 - 10);
+        if (val) str(val, valRight, cy, it.fs, color(it.sel ? '#ffffff' : '#9aa3b5', a), 'right');
+        if (favBtn) {
+          const isOn = cls(favBtn).includes('on') || text(favBtn) === '★';
+          str(isOn ? '★' : '☆', x0 + w0 - 16, cy, it.fs + 1, color(isOn ? '#ffd24d' : '#9aa3b5', a), 'center');
+        }
+        if (hits && isClickable(it.el)) {
+          hits.push({ el: it.el, x: x0, y: yy, w: w0, h: it.h });
+          if (isPageRow) {
+            const m = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+            if (m && typeof m.stepPage === 'function') {
+              const pgW = Math.min(180, w0 * 0.45);
+              hits.push({ el: { className: 'pg-btn', onclick: () => m.stepPage(-1) }, x: valRight - pgW, y: yy, w: 36, h: it.h });
+              hits.push({ el: { className: 'pg-btn', onclick: () => m.stepPage(1) }, x: valRight - 36, y: yy, w: 36, h: it.h });
+            }
+          }
+          if (favBtn && isClickable(favBtn)) hits.push({ el: favBtn, x: x0 + w0 - 28, y: yy, w: 28, h: it.h });
+        }
       } else if (it.k === 'text') it.lines.forEach((l, i) => str(l, x0 + (it.note ? 0 : 10), yy + 6 + i * it.lh + it.lh / 2, it.fs, color(it.note ? '#9aa3b5' : '#e8eaf0')));
       else if (it.k === 'keys') it.lines.forEach((l, i) => str(l, x0, yy + 8 + i * 17 + 8, 12, color('#9aa3b5')));
     };

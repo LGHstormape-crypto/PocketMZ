@@ -755,7 +755,8 @@ function testPhase2EditorsAndDualQuickBar() {
         sendKey('ArrowDown'); // cheats
         sendKey('Enter');
         sendKey('ArrowDown'); // customGold (1)
-        sendKey('ArrowDown'); // varEdit (2)
+        sendKey('ArrowDown'); // favs (2)
+        sendKey('ArrowDown'); // varEdit (3)
         sendKey('Enter');
         assert.strictEqual(PMZ_MENU.state().page, 'vars');
         assert.strictEqual(PMZ_MENU.state().varFilter, 'common');
@@ -938,7 +939,7 @@ function testShowCheatsAndDsLiveSplit() {
         assert.strictEqual(defPrev, false, 'game focus must pass keys through to game');
 
         // Instant touch on bottom menu in 'game' focus executes action & keeps focus='game'
-        s2.PMZ_MENU.touchRowInGameFocus(6); // gold10k in Tab 0
+        s2.PMZ_MENU.touchRowInGameFocus(7); // gold10k in Tab 0
         assert.strictEqual(s2.$gameParty.gold(), 10100);
         assert.strictEqual(s2.PMZ_MENU.state().liveSplitFocus, 'game', 'instant touch must keep game focus');
 
@@ -970,8 +971,8 @@ function testViewportLayoutZeroClipping() {
     try {
         const { sandbox, listeners } = ctx;
         const { PMZ_MENU, $dataItems, $dataSystem, $gameParty } = sandbox;
-        // Ensure >= 10 items, variables, switches so paged lists render full PAGE_SIZE=7 data rows + 2 header rows = 9 rows
-        for (let i = 2; i <= 10; i++) {
+        // Ensure >= 26 items, variables, switches so paged lists render full PAGE_SIZE=8 data rows + 2 header rows = 10 rows (4 pages)
+        for (let i = 2; i <= 26; i++) {
             if (!$dataItems[i]) $dataItems[i] = { id: i, name: 'TestItem' + i, iconIndex: 0 };
             if (!$dataSystem.variables[i]) $dataSystem.variables[i] = 'Var' + i;
             if (!$dataSystem.switches[i]) $dataSystem.switches[i] = 'Sw' + i;
@@ -1097,39 +1098,151 @@ function testViewportLayoutZeroClipping() {
         dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: 200, y: lastRowCy });
         assert.strictEqual($gameParty.numItems($dataItems[1]), beforePotion + 10, 'tapping 10th row on DS bottom must trigger items10');
 
-        // 2. Variable editor (vars: 2 header + 7 data = 9 rows)
+        // 2. Variable editor (vars: 2 header + 8 data = 10 rows)
         PMZ_MENU.show();
         sendKey('ArrowDown'); sendKey('Enter'); // cheats
-        sendKey('ArrowDown'); sendKey('ArrowDown'); sendKey('Enter'); // varEdit (2)
+        sendKey('ArrowDown'); sendKey('ArrowDown'); sendKey('ArrowDown'); sendKey('Enter'); // varEdit (3)
         assert.strictEqual(PMZ_MENU.state().page, 'vars');
-        verifyBothViewports('vars page', 9);
+        verifyBothViewports('vars page', 10);
         sendKey('Escape');
 
-        // 3. Switch editor (switches: 2 header + 7 data = 9 rows)
-        sendKey('ArrowDown'); sendKey('Enter'); // swEdit (3)
+        // 3. Switch editor (switches: 2 header + 8 data = 10 rows)
+        sendKey('ArrowDown'); sendKey('Enter'); // swEdit (4)
         assert.strictEqual(PMZ_MENU.state().page, 'switches');
-        verifyBothViewports('switches page', 9);
+        verifyBothViewports('switches page', 10);
         sendKey('Escape');
 
-        // 4. Item editor (items: 2 header + 7 data = 9 rows) & tap 9th row (index 8)
-        sendKey('ArrowDown'); sendKey('Enter'); // itemEdit (4)
+        // 4. Item editor (items: 2 header + 8 data = 10 rows) & tap 10th row (index 9 = 8th data item)
+        sendKey('ArrowDown'); sendKey('Enter'); // itemEdit (5)
         assert.strictEqual(PMZ_MENU.state().page, 'items');
-        verifyBothViewports('items page', 9);
+        verifyBothViewports('items page', 10);
         const layItems = dsSandbox.dualGetMenuLayout(dsSandbox.dualParseMenuDom());
-        const item9Cy = layItems.listY0 + 8 * layItems.rowH + 26;
-        dsSandbox.dualHandleMenuTouch({ type: 'touchstart', x: 200, y: item9Cy });
-        dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: 200, y: item9Cy });
-        assert.strictEqual(PMZ_MENU.state().page, 'numpad', 'tapping 9th row (7th data item) must open numpad');
+        const item10Cy = layItems.listY0 + 9 * layItems.rowH + 26;
+        dsSandbox.dualHandleMenuTouch({ type: 'touchstart', x: 200, y: item10Cy });
+        dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: 200, y: item10Cy });
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad', 'tapping 10th row (8th data item) must open numpad');
         PMZ_MENU.numpad.press('cancel');
         sendKey('Escape');
 
         // 5. Actor params editor (actorParams: 9 rows)
-        sendKey('ArrowDown'); sendKey('Enter'); // actorEdit (5) -> actors
+        sendKey('ArrowDown'); sendKey('Enter'); // actorEdit (6) -> actors
         sendKey('Enter'); // Hero -> actorParams
         assert.strictEqual(PMZ_MENU.state().page, 'actorParams');
         verifyBothViewports('actorParams page', 9);
     } finally {
         ctx.cleanup();
+    }
+}
+
+async function testFavoritesLongPressAndJumpPage() {
+    const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-fav-test-'));
+    try {
+        // 1. Game A: add variable, switch, and page bookmark favorites
+        const ctxA = createSandbox({ isMZ: false, isDS: true, tmpApp: sharedDir, preSettings: { showCheats: true, dsLiveSplit: true } });
+        const sA = ctxA.sandbox, lA = ctxA.listeners;
+        sA.$dataSystem.gameTitle = 'GameA_Title';
+        for (let i = 2; i <= 26; i++) {
+            sA.$dataSystem.variables[i] = 'Var' + i;
+            sA.$dataSystem.switches[i] = 'Sw' + i;
+            sA.$dataItems[i] = { id: i, name: 'Item' + i, iconIndex: 0 };
+        }
+        const sendKeyA = (k, type = 'keydown', repeat = false) => {
+            for (const fn of (lA[type] || [])) {
+                fn({ key: k, type, repeat, preventDefault() {}, stopImmediatePropagation() {} });
+            }
+        };
+
+        sA.PMZ_MENU.show();
+        sendKeyA('ArrowDown'); sendKeyA('Enter'); // cheats
+        sendKeyA('ArrowDown'); sendKeyA('ArrowDown'); sendKeyA('ArrowDown'); sendKeyA('Enter'); // varEdit (3)
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'vars');
+
+        // Favorite variable #1 via Y key (cursor on row index 2)
+        sendKeyA('ArrowDown'); sendKeyA('ArrowDown');
+        sendKeyA('y');
+        assert.strictEqual(sA.PMZ_MENU.state().favCount, 1, 'Y key must favorite var #1');
+
+        // Long-press R1 (PageDown) -> immediate + repeat pages, stops cleanly on keyup
+        const pageBeforeHold = sA.PMZ_MENU.state().epage;
+        sendKeyA('PageDown', 'keydown', false);
+        assert.strictEqual(sA.PMZ_MENU.state().epage, (pageBeforeHold + 1) % 4, 'PageDown press must flip 1 page immediately');
+        await new Promise(r => setTimeout(r, 620));
+        sendKeyA('PageDown', 'keyup', false);
+        const pageAfterRelease = sA.PMZ_MENU.state().epage;
+        assert.ok(pageAfterRelease !== (pageBeforeHold + 1) % 4, 'holding PageDown >350ms must auto-repeat pages');
+        await new Promise(r => setTimeout(r, 250));
+        assert.strictEqual(sA.PMZ_MENU.state().epage, pageAfterRelease, 'releasing PageDown must stop page repeat immediately');
+
+        // Direct page jump via X key + clamp overflow (9 -> 4)
+        sendKeyA('x');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'numpad', 'X key on paged list must open jump page numpad');
+        sA.PMZ_MENU.numpad.press('9');
+        sA.PMZ_MENU.numpad.press('set');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'vars');
+        assert.strictEqual(sA.PMZ_MENU.state().epage, 3, 'jumping to 9 on 4-page list must clamp to page 4 (index 3)');
+
+        // Touch/API openJumpPage -> jump to page 2 (index 1)
+        sA.PMZ_MENU.openJumpPage();
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'numpad');
+        sA.PMZ_MENU.numpad.press('2');
+        sA.PMZ_MENU.numpad.press('set');
+        assert.strictEqual(sA.PMZ_MENU.state().epage, 1, 'openJumpPage must jump to page 2 (index 1)');
+
+        // Favorite current page bookmark in items (page 2)
+        sendKeyA('Escape');
+        sendKeyA('ArrowDown'); sendKeyA('ArrowDown'); sendKeyA('Enter'); // itemEdit (5)
+        sendKeyA('PageDown', 'keydown', false); sendKeyA('PageDown', 'keyup', false); // page 2 (epage=1)
+        assert.strictEqual(sA.PMZ_MENU.state().epage, 1);
+        sendKeyA('ArrowDown'); // _page row (index 1)
+        sendKeyA('y'); // bookmark items page 2
+        assert.strictEqual(sA.PMZ_MENU.state().favCount, 2, 'Y on _page row must bookmark page');
+
+        // Favorite switch #1 via toggleRowFav (touch star button)
+        sendKeyA('Escape');
+        sendKeyA('ArrowUp'); sendKeyA('Enter'); // swEdit (4)
+        sA.PMZ_MENU.toggleRowFav(2);
+        assert.strictEqual(sA.PMZ_MENU.state().favCount, 3, 'toggleRowFav must add switch #1');
+
+        // Open Favorites (index 2 in Tab 0) and verify execution + Y removal
+        sendKeyA('Escape');
+        sendKeyA('ArrowUp'); sendKeyA('ArrowUp'); // favs (2)
+        sendKeyA('Enter');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'favs');
+
+        // Row 1 is var #1 -> click opens numpad, set 777
+        sendKeyA('ArrowDown');
+        sendKeyA('Enter');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'numpad');
+        sA.PMZ_MENU.numpad.press('7'); sA.PMZ_MENU.numpad.press('7'); sA.PMZ_MENU.numpad.press('7');
+        sA.PMZ_MENU.numpad.press('set');
+        assert.strictEqual(sA.$gameVariables.value(1), 777, 'clicking var favorite must edit variable directly');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'favs');
+
+        // Row 2 is items page 2 bookmark -> click jumps straight to items page 2
+        sendKeyA('ArrowDown');
+        sendKeyA('Enter');
+        assert.strictEqual(sA.PMZ_MENU.state().page, 'items');
+        assert.strictEqual(sA.PMZ_MENU.state().epage, 1, 'clicking page bookmark must jump to items page 2');
+
+        // Back to favs and remove switch #1 (row 3) via Y key
+        sendKeyA('Escape');
+        sendKeyA('ArrowUp'); sendKeyA('ArrowUp'); sendKeyA('ArrowUp'); sendKeyA('Enter'); // favs
+        sendKeyA('ArrowDown'); sendKeyA('ArrowDown'); sendKeyA('ArrowDown'); // row 3
+        sendKeyA('y');
+        assert.strictEqual(sA.PMZ_MENU.state().favCount, 2, 'Y key in favs must remove selected favorite');
+        sA.PMZ_MENU.hide();
+
+        // 2. Game B sharing same pocketmz.json must have isolated empty favorites
+        const ctxB = createSandbox({ isMZ: false, isDS: true, tmpApp: sharedDir, preSettings: { showCheats: true } });
+        ctxB.sandbox.$dataSystem.gameTitle = 'GameB_Different';
+        assert.strictEqual(ctxB.sandbox.PMZ_MENU.state().favCount, 0, 'favorites must be isolated per gameKey');
+
+        // 3. Reload Game A and confirm 2 favorites persisted
+        const ctxA2 = createSandbox({ isMZ: false, isDS: true, tmpApp: sharedDir, preSettings: { showCheats: true } });
+        ctxA2.sandbox.$dataSystem.gameTitle = 'GameA_Title';
+        assert.strictEqual(ctxA2.sandbox.PMZ_MENU.state().favCount, 2, 'Game A favorites must persist across reload');
+    } finally {
+        fs.rmSync(sharedDir, { recursive: true, force: true });
     }
 }
 
@@ -1147,5 +1260,6 @@ function testViewportLayoutZeroClipping() {
     testPhase2EditorsAndDualQuickBar();
     testShowCheatsAndDsLiveSplit();
     testViewportLayoutZeroClipping();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors, showCheats, DS live split & viewport layout)');
+    await testFavoritesLongPressAndJumpPage();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, Phase 2 editors, showCheats, DS live split, viewport layout, favorites, long-press & jump page)');
 })();

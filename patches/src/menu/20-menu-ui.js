@@ -77,12 +77,71 @@
         writeGptk();
     };
 
-    // pages: main | cheats | numpad | vars | switches | items | actors | actorParams | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
     let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
     let r1Held = false, numStr = "", numCur = 0, numCfg = null;
-    let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0;
-    const PAGE_SIZE = 7;
+    let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0, actorBackPage = "actors";
+    const PAGE_SIZE = 8;
     const COMMON_VAR_RE = /金|円|所持|マネー|money|gold|coin|point|pt|好感|親愛|信頼|愛|体力|スタミナ|hp|mp|lv|exp|経験/i;
+
+    const getGameKey = () => {
+        const dir = APPDIR ? (path ? path.basename(APPDIR) : String(APPDIR).split(/[\\/]/).filter(Boolean).pop() || "") : (penv.POCKETMZ_GAME_DIR || "");
+        const title = (window.$dataSystem && $dataSystem.gameTitle) ? String($dataSystem.gameTitle) : "";
+        const raw = dir + "|" + title;
+        if (!raw || raw === "|") return "default";
+        let h = 2166136261;
+        for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+        return (dir || "game") + "#" + (h >>> 0).toString(36);
+    };
+    const getGameFavs = () => {
+        if (!set.favorites || typeof set.favorites !== "object" || Array.isArray(set.favorites)) set.favorites = {};
+        const gk = getGameKey();
+        if (!Array.isArray(set.favorites[gk])) set.favorites[gk] = [];
+        return set.favorites[gk];
+    };
+    const saveFavs = () => { save("favorites"); };
+    const favEntryKey = f => {
+        if (!f) return "";
+        if (f.type === "var") return "v:" + f.id;
+        if (f.type === "sw") return "s:" + f.id;
+        if (f.type === "item") return "i:" + (f.cat | 0) + ":" + f.id;
+        if (f.type === "actor") return "a:" + f.id;
+        if (f.type === "page") return "p:" + f.editor + ":" + (f.cat | 0) + ":" + (f.view || "") + ":" + (f.page | 0);
+        return "";
+    };
+    const isFaved = f => {
+        const fk = favEntryKey(f);
+        return !!fk && getGameFavs().some(x => favEntryKey(x) === fk);
+    };
+    const toggleFavObj = f => {
+        const fk = favEntryKey(f);
+        if (!fk) return false;
+        const arr = getGameFavs();
+        const idx = arr.findIndex(x => favEntryKey(x) === fk);
+        if (idx >= 0) {
+            arr.splice(idx, 1);
+            saveFavs();
+            toast(L.favRemoved);
+            return false;
+        }
+        arr.push(f);
+        saveFavs();
+        toast(L.favAdded);
+        return true;
+    };
+
+    const isPagePrevKey = k => k === "PageUp" || (gmap.l1 && gmap.l1 !== "nothing" && String(k).toLowerCase() === domKey(gmap.l1));
+    const isPageNextKey = k => k === "PageDown" || (gmap.r1 && gmap.r1 !== "nothing" && String(k).toLowerCase() === domKey(gmap.r1));
+    const isXKey = k => String(k).toLowerCase() === "x" || (gmap.x && gmap.x !== "nothing" && String(k).toLowerCase() === domKey(gmap.x));
+    const isYKey = k => String(k).toLowerCase() === "y" || (gmap.y && gmap.y !== "nothing" && String(k).toLowerCase() === domKey(gmap.y));
+
+    let pageRepTimer = null, pageRepInterval = null, pageRepFastTimer = null, pageRepDir = 0, pageRepKey = "";
+    const stopPageRepeat = () => {
+        if (pageRepTimer) { clearTimeout(pageRepTimer); pageRepTimer = null; }
+        if (pageRepInterval) { clearInterval(pageRepInterval); pageRepInterval = null; }
+        if (pageRepFastTimer) { clearTimeout(pageRepFastTimer); pageRepFastTimer = null; }
+        pageRepDir = 0; pageRepKey = "";
+    };
     const NUM_KEYS = () => [
         { k: "1", t: "1" }, { k: "2", t: "2" }, { k: "3", t: "3" }, { k: "4", t: "4" }, { k: "5", t: "5" }, { k: "x10k", t: L.num10k, act: true },
         { k: "6", t: "6" }, { k: "7", t: "7" }, { k: "8", t: "8" }, { k: "9", t: "9" }, { k: "0", t: "0" }, { k: "00", t: "00" },
@@ -97,6 +156,7 @@
         return isFinite(n) ? Math.min(cap, Math.max(0, Math.floor(n))) : cap;
     };
     const openNumpad = cfg => {
+        stopPageRepeat();
         numCfg = cfg || null;
         numStr = "";
         numCur = 0;
@@ -166,12 +226,12 @@
         if (cheatTab === 0) return [
             head,
             { k: "customGold", label: L.customGold, act: true },
+            { k: "favs", label: L.favs + " (" + getGameFavs().length + ")", act: true },
             { k: "varEdit", label: L.varEdit, act: true },
             { k: "swEdit", label: L.swEdit, act: true },
             { k: "itemEdit", label: L.itemEdit, act: true },
             { k: "actorEdit", label: L.actorEdit, act: true },
             { k: "gold10k", label: L.gold10k, act: true },
-            { k: "gold100k", label: L.gold100k, act: true },
             { k: "lv1", label: L.lv1, act: true },
             { k: "items10", label: L.items10, act: true },
         ];
@@ -243,6 +303,31 @@
         }
         return all;
     };
+    const currentPageBookmark = totalPages => {
+        if (page === "vars") {
+            const vTag = varFilter === "common" ? L.varTabCommon : L.varTabAll;
+            return { type: "page", editor: "vars", view: varFilter, page: epage + 1, label: L.varEdit.split(" ")[0] + " (" + vTag + ") · P" + (epage + 1) };
+        }
+        if (page === "switches") {
+            const sTag = swFilter === "all" ? L.swTabAll : L.swTabOn;
+            return { type: "page", editor: "switches", view: swFilter, page: epage + 1, label: L.swEdit + " (" + sTag + ") · P" + (epage + 1) };
+        }
+        if (page === "items") {
+            const cTag = L.itemCats[itemCat] || "";
+            return { type: "page", editor: "items", cat: itemCat, page: epage + 1, label: cTag + " · P" + (epage + 1) };
+        }
+        return null;
+    };
+    const rowToFavObj = (it, totalPages) => {
+        if (!it) return null;
+        if (it.k === "var") return { type: "var", id: it.id, label: "#" + it.id + " " + it.name };
+        if (it.k === "sw") return { type: "sw", id: it.id, label: "#" + it.id + " " + it.name };
+        if (it.k === "item") return { type: "item", id: it.id, cat: itemCat, label: (L.itemCats[itemCat] || "") + " #" + it.id + " " + it.name };
+        if (it.k === "actor") return { type: "actor", id: it.actorId || (it.idx + 1), idx: it.idx, label: it.rawLabel || it.label };
+        if (it.k === "_filter" || it.k === "_cat" || it.k === "_page") return currentPageBookmark(totalPages);
+        if (it.k === "fav" && it.favObj) return it.favObj;
+        return null;
+    };
     const pagedMenuItems = () => {
         if (page === "vars") {
             const all = varEntries();
@@ -250,14 +335,16 @@
             if (epage >= totalPages) epage = totalPages - 1;
             if (epage < 0) epage = 0;
             const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const bmFav = isFaved(currentPageBookmark(totalPages));
             const rows = [
                 { k: "_filter", label: L.filterLabel, v: varFilter === "common" ? L.varTabCommon : L.varTabAll },
-                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+                { k: "_page", label: (bmFav ? "★ " : "") + L.pageLabel, v: L.pageJumpHint(epage + 1, totalPages), isPageRow: true, fav: bmFav },
             ];
             if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
             for (const x of slice) {
                 const val = window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(x.id) : 0;
-                rows.push({ k: "var", id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: String(val), act: true });
+                const fv = isFaved({ type: "var", id: x.id });
+                rows.push({ k: "var", id: x.id, name: x.name, label: (fv ? "★ " : "") + "#" + x.id + " " + x.name, v: String(val), act: true, fav: fv });
             }
             return { rows, totalPages };
         }
@@ -267,13 +354,15 @@
             if (epage >= totalPages) epage = totalPages - 1;
             if (epage < 0) epage = 0;
             const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const bmFav = isFaved(currentPageBookmark(totalPages));
             const rows = [
                 { k: "_filter", label: L.filterLabel, v: swFilter === "all" ? L.swTabAll : L.swTabOn },
-                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+                { k: "_page", label: (bmFav ? "★ " : "") + L.pageLabel, v: L.pageJumpHint(epage + 1, totalPages), isPageRow: true, fav: bmFav },
             ];
             if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
             for (const x of slice) {
-                rows.push({ k: "sw", id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: x.on ? L.on : L.off, act: true });
+                const fv = isFaved({ type: "sw", id: x.id });
+                rows.push({ k: "sw", id: x.id, name: x.name, label: (fv ? "★ " : "") + "#" + x.id + " " + x.name, v: x.on ? L.on : L.off, act: true, fav: fv });
             }
             return { rows, totalPages };
         }
@@ -283,21 +372,60 @@
             if (epage >= totalPages) epage = totalPages - 1;
             if (epage < 0) epage = 0;
             const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const bmFav = isFaved(currentPageBookmark(totalPages));
             const rows = [
                 { k: "_cat", label: L.catLabel, v: L.itemCats[itemCat] },
-                { k: "_page", label: L.pageLabel, v: (epage + 1) + " / " + totalPages },
+                { k: "_page", label: (bmFav ? "★ " : "") + L.pageLabel, v: L.pageJumpHint(epage + 1, totalPages), isPageRow: true, fav: bmFav },
             ];
             if (!slice.length) rows.push({ k: "_empty", label: L.noMatch, dim: true });
             for (const x of slice) {
                 const qty = window.$gameParty && typeof $gameParty.numItems === "function" ? $gameParty.numItems(x.item) : 0;
-                rows.push({ k: "item", item: x.item, id: x.id, name: x.name, label: "#" + x.id + " " + x.name, v: "×" + qty, act: true });
+                const fv = isFaved({ type: "item", id: x.id, cat: itemCat });
+                rows.push({ k: "item", item: x.item, id: x.id, name: x.name, label: (fv ? "★ " : "") + "#" + x.id + " " + x.name, v: "×" + qty, act: true, fav: fv });
+            }
+            return { rows, totalPages };
+        }
+        if (page === "favs") {
+            const all = getGameFavs();
+            const totalPages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
+            if (epage >= totalPages) epage = totalPages - 1;
+            if (epage < 0) epage = 0;
+            const slice = all.slice(epage * PAGE_SIZE, (epage + 1) * PAGE_SIZE);
+            const rows = [
+                { k: "_page", label: L.pageLabel, v: L.pageJumpHint(epage + 1, totalPages), isPageRow: true },
+            ];
+            if (!slice.length) rows.push({ k: "_empty", label: L.favEmpty, dim: true });
+            for (const f of slice) {
+                let vText = "";
+                if (f.type === "var") {
+                    vText = String(window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(f.id) : 0);
+                } else if (f.type === "sw") {
+                    vText = (window.$gameSwitches && typeof $gameSwitches.value === "function" && $gameSwitches.value(f.id)) ? L.on : L.off;
+                } else if (f.type === "item") {
+                    const src = f.cat === 1 ? window.$dataWeapons : f.cat === 2 ? window.$dataArmors : window.$dataItems;
+                    const itemObj = Array.isArray(src) ? src[f.id] : null;
+                    const qty = itemObj && window.$gameParty && typeof $gameParty.numItems === "function" ? $gameParty.numItems(itemObj) : 0;
+                    vText = "×" + qty;
+                } else if (f.type === "actor") {
+                    const mem = getPartyMembers();
+                    const a = mem.find(m => (typeof m.actorId === "function" ? m.actorId() : m._actorId) === f.id) || mem[f.idx || 0];
+                    vText = a ? ("Lv." + (a.level | 0)) : "-";
+                } else if (f.type === "page") {
+                    vText = "P" + f.page;
+                }
+                rows.push({ k: "fav", favObj: f, label: "★ " + f.label, v: vText, act: true, fav: true });
             }
             return { rows, totalPages };
         }
         if (page === "actors") {
             const mem = getPartyMembers();
             const rows = mem.length
-                ? mem.map((a, i) => ({ k: "actor", idx: i, label: (typeof a.name === "function" ? a.name() : (a._name || ("Actor " + (i + 1)))), v: "Lv." + (a.level | 0), act: true }))
+                ? mem.map((a, i) => {
+                    const aid = typeof a.actorId === "function" ? a.actorId() : (a._actorId || (i + 1));
+                    const rawName = typeof a.name === "function" ? a.name() : (a._name || ("Actor " + (i + 1)));
+                    const fv = isFaved({ type: "actor", id: aid });
+                    return { k: "actor", idx: i, actorId: aid, rawLabel: rawName, label: (fv ? "★ " : "") + rawName, v: "Lv." + (a.level | 0), act: true, fav: fv };
+                })
                 : [{ k: "_empty", label: L.cheatNoParty, dim: true }];
             return { rows, totalPages: 1 };
         }
@@ -312,25 +440,139 @@
         }
         return { rows, totalPages: 1 };
     };
-    const row = (box, label, on, value, cls, idx) => {
+    const isPagedView = () => page === "vars" || page === "switches" || page === "items" || page === "favs";
+    const openJumpPageNumpad = () => {
+        if (!isPagedView()) return false;
+        const { totalPages } = pagedMenuItems();
+        openNumpad({
+            title: L.jumpPageTitle(totalPages),
+            currentLabel: L.curPageLabel(epage + 1, totalPages),
+            maxVal: totalPages,
+            allowZero: false,
+            backPage: page,
+            onAdd: v => { epage = Math.max(1, Math.min(totalPages, v | 0)) - 1; },
+            onSet: v => { epage = Math.max(1, Math.min(totalPages, v | 0)) - 1; },
+        });
+        draw();
+        return true;
+    };
+    const toggleRowFav = idx => {
+        if (page !== "vars" && page !== "switches" && page !== "items" && page !== "actors" && page !== "favs") return false;
+        const { rows, totalPages } = pagedMenuItems();
+        const it = rows[idx];
+        const obj = rowToFavObj(it, totalPages);
+        if (!obj) return false;
+        toggleFavObj(obj);
+        draw();
+        return true;
+    };
+    const stepPage = d => {
+        if (isPagedView()) {
+            const { totalPages } = pagedMenuItems();
+            epage = (epage + d + totalPages) % totalPages;
+            draw();
+            return true;
+        }
+        if (page === "cheats") {
+            cheatTab = (cheatTab + (d < 0 ? 3 : 1)) % 4;
+            csel = 0;
+            draw();
+            return true;
+        }
+        stopPageRepeat();
+        return false;
+    };
+    const startPageRepeat = (dir, keyTag) => {
+        const tag = keyTag || "";
+        if (pageRepDir === dir && pageRepKey === tag && (pageRepTimer || pageRepInterval)) return false;
+        stopPageRepeat();
+        if (!stepPage(dir)) return false;
+        pageRepDir = dir;
+        pageRepKey = tag;
+        pageRepTimer = setTimeout(() => {
+            pageRepTimer = null;
+            pageRepInterval = setInterval(() => {
+                if (!open || (isLiveSplitActive() && liveSplitFocus === "game")) { stopPageRepeat(); return; }
+                stepPage(dir);
+            }, 110);
+            pageRepFastTimer = setTimeout(() => {
+                pageRepFastTimer = null;
+                if (!pageRepInterval) return;
+                clearInterval(pageRepInterval);
+                pageRepInterval = setInterval(() => {
+                    if (!open || (isLiveSplitActive() && liveSplitFocus === "game")) { stopPageRepeat(); return; }
+                    stepPage(dir);
+                }, 60);
+            }, 850);
+        }, 350);
+        return true;
+    };
+    const executeFav = f => {
+        if (!f) return;
+        if (f.type === "var") {
+            const names = (window.$dataSystem && $dataSystem.variables) || [];
+            const nm = String(names[f.id] || f.label || ("#" + f.id));
+            const cv = window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(f.id) : 0;
+            openNumpad({ title: "#" + f.id + " " + nm, currentLabel: L.curVal + formatComma(cv), maxVal: GOLD_CAP, allowZero: true, backPage: "favs", onAdd: v => addVariable(f.id, v), onSet: v => setVariable(f.id, v) });
+        } else if (f.type === "sw") {
+            toggleSwitch(f.id);
+        } else if (f.type === "item") {
+            const src = f.cat === 1 ? window.$dataWeapons : f.cat === 2 ? window.$dataArmors : window.$dataItems;
+            const itemObj = Array.isArray(src) ? src[f.id] : null;
+            if (!itemObj) return;
+            const cq = window.$gameParty && typeof $gameParty.numItems === "function" ? $gameParty.numItems(itemObj) : 0;
+            const mx = window.$gameParty && typeof $gameParty.maxItems === "function" ? (Number($gameParty.maxItems(itemObj)) || 9999) : 9999;
+            openNumpad({ title: "#" + f.id + " " + (itemObj.name || f.label), currentLabel: L.curQty + formatComma(cq), maxVal: mx, allowZero: true, backPage: "favs", onAdd: v => addItemCount(itemObj, v), onSet: v => setItemCount(itemObj, v) });
+        } else if (f.type === "actor") {
+            const mem = getPartyMembers();
+            const found = mem.findIndex(m => (typeof m.actorId === "function" ? m.actorId() : m._actorId) === f.id);
+            selActorIdx = found >= 0 ? found : Math.min(Math.max(0, f.idx | 0), Math.max(0, mem.length - 1));
+            actorBackPage = "favs";
+            esel = 0;
+            page = "actorParams";
+        } else if (f.type === "page") {
+            if (f.editor === "vars") { if (f.view) varFilter = f.view; page = "vars"; }
+            else if (f.editor === "switches") { if (f.view) swFilter = f.view; page = "switches"; }
+            else if (f.editor === "items") { if (f.cat !== undefined) itemCat = f.cat | 0; page = "items"; }
+            epage = Math.max(0, (f.page | 0) - 1);
+            esel = 0;
+        }
+    };
+    const row = (box, label, on, value, cls, idx, opts) => {
         const r = document.createElement("div"); r.className = "row" + (on ? " sel" : "") + (cls ? " " + cls : "");
         if (idx !== undefined) {
             if (!r.dataset) r.dataset = {};
             r.dataset.idx = String(idx);
+            if (opts && opts.isPageRow) r.dataset.pageRow = "1";
+            if (opts && typeof opts.fav === "boolean") r.dataset.fav = opts.fav ? "1" : "0";
             r.onclick = e => {
                 if (e && e.stopPropagation) e.stopPropagation();
                 if (!open) return;
                 if (page === "main") sel = idx;
                 else if (page === "cheats") csel = idx;
-                else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
+                else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                if (opts && opts.isPageRow) { openJumpPageNumpad(); return; }
                 onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
             };
         }
         const a = document.createElement("span"); a.textContent = label; r.appendChild(a);
         if (value !== undefined) { const b = document.createElement("span"); b.className = "v"; b.textContent = value; r.appendChild(b); }
+        if (idx !== undefined && opts && typeof opts.fav === "boolean") {
+            const fb = document.createElement("span");
+            fb.className = "fav-btn" + (opts.fav ? " on" : "");
+            if (!fb.dataset) fb.dataset = {};
+            fb.dataset.favIdx = String(idx);
+            fb.textContent = opts.fav ? "★" : "☆";
+            fb.onclick = e => {
+                if (e && e.stopPropagation) e.stopPropagation();
+                if (!open) return;
+                toggleRowFav(idx);
+            };
+            r.appendChild(fb);
+        }
         box.appendChild(r);
     };
     const say = (box, t, cls) => { const q = document.createElement("div"); q.className = cls || "ask"; q.textContent = t; box.appendChild(q); };
@@ -344,6 +586,7 @@
             : page === "vars" ? L.varEdit
             : page === "switches" ? L.swEdit
             : page === "items" ? L.itemEdit
+            : page === "favs" ? L.favs
             : page === "actors" || page === "actorParams" ? L.actorEdit
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "askRestore" ? L.backups
@@ -386,12 +629,12 @@
                 };
                 grid.appendChild(btn);
             });
-        } else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") {
+        } else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             const { rows } = pagedMenuItems();
             if (esel >= rows.length) esel = rows.length - 1;
             if (esel < 0) esel = 0;
-            rows.forEach((it, i) => row(list, it.label, i === esel, it.v !== undefined ? (it.act ? it.v : "‹ " + it.v + " ›") : undefined, it.dim ? "dim" : undefined, i));
+            rows.forEach((it, i) => row(list, it.label, i === esel, it.v !== undefined ? (it.act ? it.v : "‹ " + it.v + " ›") : undefined, it.dim ? "dim" : undefined, i, it));
             const s = list.querySelector(".row.sel");
             if (esel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
@@ -419,7 +662,9 @@
             if (sel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         }
-        const k = document.createElement("div"); k.className = "keys"; k.textContent = page === "numpad" ? L.numKeys : L.keys; box.appendChild(k);
+        const k = document.createElement("div"); k.className = "keys";
+        k.textContent = page === "numpad" ? L.numKeys : page === "favs" ? L.favsKeys : (page === "vars" || page === "switches" || page === "items") ? L.pagedKeys : L.keys;
+        box.appendChild(k);
     };
     const syncLiveSplit = () => {
         const active = isLiveSplitActive();
@@ -437,6 +682,7 @@
     const setLiveSplitFocus = f => {
         if (!isLiveSplitActive()) return false;
         liveSplitFocus = f === "game" ? "game" : "cheat";
+        if (liveSplitFocus === "game") stopPageRepeat();
         syncLiveSplit();
         if (window.Input) Input.clear();
         draw();
@@ -444,6 +690,7 @@
     };
     const toggleLiveSplitFocus = () => setLiveSplitFocus(liveSplitFocus === "game" ? "cheat" : "game");
     const exitLiveSplit = () => {
+        stopPageRepeat();
         liveSplitActive = false;
         liveSplitFocus = "cheat";
         hide();
@@ -474,7 +721,7 @@
                 if (!isFinite(idx)) return;
                 if (page === "main") sel = idx;
                 else if (page === "cheats") csel = idx;
-                else if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
+                else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
@@ -485,7 +732,7 @@
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); draw();
         if (window.Input) Input.clear();
     };
-    const hide = () => { open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    const hide = () => { stopPageRepeat(); open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
     const cycleOpt = (arr, cur, d) => {
         const i = arr.indexOf(cur);
         return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
@@ -526,10 +773,11 @@
                 const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
                 openNumpad({ title: L.customGold, currentLabel: L.curGold + formatComma(curG), maxVal: GOLD_CAP, backPage: "cheats", onAdd: v => addGold(v), onSet: v => setGold(v) });
             }
+            else if (k === "favs") { epage = 0; esel = 0; page = "favs"; }
             else if (k === "varEdit") { epage = 0; esel = 0; page = "vars"; }
             else if (k === "swEdit") { epage = 0; esel = 0; page = "switches"; }
             else if (k === "itemEdit") { epage = 0; esel = 0; page = "items"; }
-            else if (k === "actorEdit") { epage = 0; esel = 0; page = "actors"; }
+            else if (k === "actorEdit") { epage = 0; esel = 0; actorBackPage = "actors"; page = "actors"; }
             else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
             else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
             else if (k === "gold10k") addGold(10000);
@@ -613,7 +861,7 @@
             else if (isOk(k)) numPress(keys[numCur].k);
             draw(); return;
         }
-        if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") {
+        if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") {
             const { rows, totalPages } = pagedMenuItems();
             const actDir = d => {
                 const it = rows[esel];
@@ -626,18 +874,36 @@
                     itemCat = (itemCat + d + 3) % 3;
                     epage = 0;
                 } else if (it.k === "_page") {
-                    epage = (epage + d + totalPages) % totalPages;
+                    if (!e.repeat) startPageRepeat(d, String(k).toLowerCase());
                 }
             };
             if (k === "ArrowUp") esel = (esel + rows.length - 1) % rows.length;
             else if (k === "ArrowDown") esel = (esel + 1) % rows.length;
-            else if (k === "PageUp" || k === "PageDown") { epage = (epage + (k === "PageUp" ? totalPages - 1 : 1)) % totalPages; }
+            else if (isPagePrevKey(k) || isPageNextKey(k)) {
+                if (!e.repeat) startPageRepeat(isPagePrevKey(k) ? -1 : 1, String(k).toLowerCase());
+                return;
+            }
+            else if (isXKey(k) && isPagedView()) {
+                openJumpPageNumpad();
+                return;
+            }
+            else if (isYKey(k) && page !== "actorParams") {
+                toggleRowFav(esel);
+                return;
+            }
             else if (k === "ArrowLeft" || k === "ArrowRight") actDir(k === "ArrowLeft" ? -1 : 1);
-            else if (k === "Escape") { page = page === "actorParams" ? "actors" : "cheats"; esel = 0; }
+            else if (k === "Escape") {
+                stopPageRepeat();
+                if (page === "actorParams") { page = actorBackPage || "actors"; actorBackPage = "actors"; }
+                else page = "cheats";
+                esel = 0;
+            }
             else if (isOk(k)) {
                 const it = rows[esel];
                 if (it) {
-                    if (it.k === "_filter" || it.k === "_cat" || it.k === "_page") actDir(1);
+                    if (it.k === "_filter" || it.k === "_cat") actDir(1);
+                    else if (it.k === "_page") { openJumpPageNumpad(); return; }
+                    else if (it.k === "fav") executeFav(it.favObj);
                     else if (it.k === "var") {
                         const cv = window.$gameVariables && typeof $gameVariables.value === "function" ? $gameVariables.value(it.id) : 0;
                         openNumpad({ title: "#" + it.id + " " + it.name, currentLabel: L.curVal + formatComma(cv), maxVal: GOLD_CAP, allowZero: true, backPage: "vars", onAdd: v => addVariable(it.id, v), onSet: v => setVariable(it.id, v) });
@@ -648,7 +914,7 @@
                         const mx = window.$gameParty && typeof $gameParty.maxItems === "function" ? (Number($gameParty.maxItems(it.item)) || 9999) : 9999;
                         openNumpad({ title: "#" + it.id + " " + it.name, currentLabel: L.curQty + formatComma(cq), maxVal: mx, allowZero: true, backPage: "items", onAdd: v => addItemCount(it.item, v), onSet: v => setItemCount(it.item, v) });
                     } else if (it.k === "actor") {
-                        selActorIdx = it.idx; esel = 0; page = "actorParams";
+                        selActorIdx = it.idx; actorBackPage = "actors"; esel = 0; page = "actorParams";
                     } else if (it.k === "lv") {
                         const mem = getPartyMembers();
                         const a = mem[selActorIdx] || mem[0];
@@ -672,7 +938,7 @@
             const list = cheatItems();
             if (k === "ArrowUp") csel = (csel + list.length - 1) % list.length;
             else if (k === "ArrowDown") csel = (csel + 1) % list.length;
-            else if (k === "PageUp" || k === "PageDown") { cheatTab = (cheatTab + (k === "PageUp" ? 3 : 1)) % 4; csel = 0; }
+            else if (isPagePrevKey(k) || isPageNextKey(k)) { cheatTab = (cheatTab + (isPagePrevKey(k) ? 3 : 1)) % 4; csel = 0; }
             else if (k === "ArrowLeft" || k === "ArrowRight") {
                 const it = list[csel];
                 if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
@@ -728,10 +994,11 @@
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", e => {
-        if (!open || (isLiveSplitActive() && liveSplitFocus === "game")) { if (String(e.key).toLowerCase() === domKey(gmap.r1)) r1Held = false; return; }
+        if (pageRepKey && String(e.key).toLowerCase() === pageRepKey) stopPageRepeat();
+        if (!open || (isLiveSplitActive() && liveSplitFocus === "game")) { stopPageRepeat(); if (String(e.key).toLowerCase() === domKey(gmap.r1)) r1Held = false; return; }
         e.preventDefault(); e.stopImmediatePropagation();
     }, true);
-    window.addEventListener("blur", () => { r1Held = false; });
+    window.addEventListener("blur", () => { r1Held = false; stopPageRepeat(); });
 
     // one hint on the title screen + auto-load latest save when autosave is enabled
     let hinted = false, autoLoaded = false, autoTries = 0;
@@ -929,10 +1196,10 @@
         }
         liveSplitFocus = "cheat";
         syncLiveSplit();
-        if (page === "vars" || page === "switches" || page === "items" || page === "actors" || page === "actorParams") esel = idx;
+        if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
         onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
         return true;
     };
 
-    window.PMZ_MENU = { show, hide, settings: set, command, setLiveSplitFocus, toggleLiveSplitFocus, exitLiveSplit, touchRowInGameFocus, numpad: { press: numPress, open: openNumpad, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, esel, epage, varFilter, swFilter, itemCat, numStr, numCur, liveSplitActive: isLiveSplitActive(), liveSplitFocus, isDS: IS_DS, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, setLiveSplitFocus, toggleLiveSplitFocus, exitLiveSplit, touchRowInGameFocus, toggleRowFav, openJumpPage: openJumpPageNumpad, stepPage, startPageRepeat, stopPageRepeat, getGameKey, numpad: { press: numPress, open: openNumpad, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, esel, epage, varFilter, swFilter, itemCat, numStr, numCur, favCount: getGameFavs().length, gameKey: getGameKey(), liveSplitActive: isLiveSplitActive(), liveSplitFocus, isDS: IS_DS, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();
