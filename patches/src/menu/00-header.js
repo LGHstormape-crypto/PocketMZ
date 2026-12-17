@@ -1,0 +1,302 @@
+/*:
+ * @target MZ
+ * @plugindesc PocketMZ in-game menu (Select + X): frame rate, speed, FPS, volume, render scale, smooth scaling, runtime switch, key mapping, save backups, cheats.
+ * @author PocketMZ (GPL-3.0-only)
+ *
+ * @help
+ * Runs on RPG Maker MZ and MV (checks Utils.RPGMAKER_NAME itself). Loaded after all other plugins.
+ * Select + X opens an HTML layer over the canvas; the game is paused while it is open and gets no keys.
+ * Select + Start quits the game. Settings are saved in pocketmz.json of the thin copy (never writes the original game folder).
+ */
+
+(() => {
+    "use strict";
+    if (!window.Utils || !(Utils.RPGMAKER_NAME === "MZ" || Utils.RPGMAKER_NAME === "MV")) return;
+    const IS_MZ = Utils.RPGMAKER_NAME === "MZ";
+
+    // In-game PocketMZ menu (Select + X). An HTML layer over the canvas; the game is paused
+    // while open (no updates, picture kept) and gets no keys. Saved in pocketmz.json of the thin copy.
+    const fs = window.require ? require("fs") : null;
+    const path = window.require ? require("path") : null;
+    const net = window.require ? require("net") : null;
+    const APPDIR = (typeof nw !== "undefined" && nw.__dirname) ||
+        (window.process && process.mainModule ? path.dirname(process.mainModule.filename) : null);
+    const SETTINGS = fs && APPDIR ? path.join(APPDIR, "pocketmz.json") : null;    // in the thin copy
+    const GPTK = fs && APPDIR ? path.join(APPDIR, "pocketmz.gptk") : null;        // gptokeyb map of this game
+    const penv = (window.process && process.env) || {};
+    const HANDHELD_HOTKEYS = penv.POCKETMZ_HANDHELD_HOTKEYS === "1";
+    const ui = String(penv.POCKETMZ_UI_LANG || navigator.language || "zh");
+    const L = ui.startsWith("ja") ? {
+        title: "PocketMZ メニュー", resume: "ゲームに戻る", fps: "フレームレート", speed: "速度",
+        showFps: "FPS 表示", volume: "全体音量", scale: "描画解像度", scaleAuto: "画面に合わせる",
+        scaleOff: "ゲーム本来", dispMode: "画面表示", dispFit: "フィット", dispCover: "引き伸ばし", dispInteger: "整数倍", smooth: "画面の平滑化", compatMode: "互換モード", shader: "画面シェーダー", shaderOff: "オフ", autosave: "オートセーブ/ロード", runtime: "実行環境", rtAuto: "自動（β 優先）", rtNow: "現在：", rtNext: "次回ゲーム起動から有効", rtNoBeta: "β 未インストール：NW.js を使います", stopEs: "起動中は ES を閉じる", next: "（次回起動から）", quit: "ゲームを終了", quitAsk: "ゲームを終了しますか？（セーブしていない進行は失われます）", quitAskAuto: "ゲームを終了しますか？（現在の進行を自動保存します）", autoLoaded: "セーブを自動読み込みしました",
+        yes: "終了", no: "戻る", on: "オン", off: "オフ", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ メニュー" : "Select + X：PocketMZ メニュー",
+        keys: "↑↓ 選択 · ←→ 変更 · A 決定 · B 戻る",
+        backups: "セーブのバックアップ", noBackups: "バックアップはまだありません（ゲーム起動時に自動で作られます）",
+        files: n => n + " ファイル", restoreAsk: t => t + " のセーブに戻しますか？（今のセーブも先にバックアップします）",
+        restore: "戻す", restored: "セーブを戻しました。タイトル画面に戻ります。", failed: "失敗しました：", ok: "OK",
+        prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
+        keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
+        stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
+        stickMouse: "マウスポインタ", stickArrows: "矢印キー", none: "なし", arrows: "矢印キー",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
+        reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
+        cheats: "補助 / チート", cheatTab: "カテゴリ",
+        cheatTabs: ["速度・補助", "戦闘・生存", "探索・救済", "所持品・強化"],
+        fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
+        dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
+        noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
+        forceSave: "どこでもセーブ", openDebug: "スイッチ/変数デバッグ",
+        gold10k: "所持金 +10,000", gold100k: "所持金 +100,000", goldMax: "所持金 999,999",
+        lv1: "全員レベル +1", lv5: "全員レベル +5", items10: "消費アイテム全 +10", equips1: "武器・防具全 +1",
+        cheatDone: "適用しました", cheatMapOnly: "マップ画面でのみ使用できます", cheatNoDebug: "デバッグ画面を開けません", cheatNoParty: "ゲーム開始後に使用できます",
+        km: { enter: "決定", esc: "キャンセル/メニュー", shift: "ダッシュ", pageup: "前のページ", pagedown: "次のページ",
+              z: "決定", x: "キャンセル", space: "決定", mouse_left: "マウス左", mouse_right: "マウス右", nothing: "なし" }
+    } : ui.startsWith("en") ? {
+        title: "PocketMZ menu", resume: "Resume", fps: "Frame rate", speed: "Speed",
+        showFps: "Show FPS", volume: "Master volume", scale: "Render resolution", scaleAuto: "Screen size",
+        scaleOff: "Game size", dispMode: "Display mode", dispFit: "Fit", dispCover: "Cover", dispInteger: "Integer", smooth: "Smooth scaling", compatMode: "Compatibility mode", shader: "Screen shader", shaderOff: "Off", autosave: "Auto save / load", runtime: "Runtime", rtAuto: "Auto (β default)", rtNow: "Now: ", rtNext: "Takes effect at the next game start", rtNoBeta: "β is not installed: NW.js will be used", stopEs: "Close ES while playing", next: " (next start)", quit: "Quit game", quitAsk: "Quit the game? (Unsaved progress is lost)", quitAskAuto: "Quit the game? (Current progress will be auto-saved)", autoLoaded: "Auto-loaded save",
+        yes: "Quit", no: "Back", on: "On", off: "Off", hint: HANDHELD_HOTKEYS ? "F2 + F1: PocketMZ menu" : "Select + X: PocketMZ menu",
+        keys: "↑↓ Select · ←→ Change · A OK · B Back",
+        backups: "Save backups", noBackups: "No backups yet (made automatically when the game starts)",
+        files: n => n + " files", restoreAsk: t => "Restore the saves from " + t + "? (The current saves are backed up first)",
+        restore: "Restore", restored: "Saves restored. Back to the title screen.", failed: "Failed: ", ok: "OK",
+        prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
+        keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
+        stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
+        stickMouse: "Mouse pointer", stickArrows: "Arrow keys", none: "Nothing", arrows: "Arrow keys",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
+        reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
+        cheats: "Assist / Cheats", cheatTab: "Category",
+        cheatTabs: ["Speed & Assist", "Battle & Survival", "Explore & Unstuck", "Resources"],
+        fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
+        dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
+        noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
+        forceSave: "Force save anywhere", openDebug: "Open switch/var debug",
+        gold10k: "Gold +10,000", gold100k: "Gold +100,000", goldMax: "Gold 999,999",
+        lv1: "Party level +1", lv5: "Party level +5", items10: "All consumables +10", equips1: "All weapons/armors +1",
+        cheatDone: "Applied", cheatMapOnly: "Only available on Scene_Map", cheatNoDebug: "Debug scene unavailable", cheatNoParty: "Start a game first",
+        km: { enter: "OK", esc: "Cancel/Menu", shift: "Dash", pageup: "Prev page", pagedown: "Next page",
+              z: "OK", x: "Cancel", space: "OK", mouse_left: "Mouse left", mouse_right: "Mouse right", nothing: "Nothing" }
+    } : {
+        title: "PocketMZ 菜单", resume: "继续游戏", fps: "帧率", speed: "加速",
+        showFps: "显示帧数", volume: "总音量", scale: "渲染分辨率", scaleAuto: "按屏幕",
+        scaleOff: "游戏原始", dispMode: "画面显示", dispFit: "适应", dispCover: "覆盖", dispInteger: "整数倍", smooth: "平滑画面", compatMode: "兼容模式", shader: "画面滤镜", shaderOff: "关", autosave: "自动保存/加载", runtime: "运行时", rtAuto: "自动（默认 β）", rtNow: "当前：", rtNext: "下次启动游戏生效", rtNoBeta: "β 未安装，将使用 NW.js", stopEs: "运行时关闭 ES（省内存）", next: "（下次启动生效）", quit: "退出游戏", quitAsk: "退出游戏？（没存档的进度会丢失）", quitAskAuto: "退出游戏？（将自动保存当前进度）", autoLoaded: "已自动加载存档",
+        yes: "退出", no: "返回", on: "开", off: "关", hint: HANDHELD_HOTKEYS ? "F2 + F1：PocketMZ 菜单" : "Select + X：PocketMZ 菜单",
+        keys: "↑↓ 选择 · ←→ 调整 · A 确定 · B 返回",
+        backups: "存档备份", noBackups: "还没有备份（每次启动游戏时自动备份）",
+        files: n => n + " 个文件", restoreAsk: t => "恢复到 " + t + " 的存档？（当前存档会先另存一份）",
+        restore: "恢复", restored: "存档已恢复，回到标题画面。", failed: "失败：", ok: "好",
+        prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
+        keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
+        stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
+        stickMouse: "鼠标指针", stickArrows: "方向键", none: "无", arrows: "方向键",
+        f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
+        reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
+        cheats: "辅助 / 金手指", cheatTab: "分类",
+        cheatTabs: ["速度与辅助", "战斗与生存", "探索与防卡关", "资源修改"],
+        fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
+        dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
+        noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
+        forceSave: "随时强制存档", openDebug: "打开开关/变量调试",
+        gold10k: "金钱 +10,000", gold100k: "金钱 +100,000", goldMax: "金钱 999,999",
+        lv1: "全员等级 +1", lv5: "全员等级 +5", items10: "全消耗道具 +10", equips1: "全武器防具 +1",
+        cheatDone: "已应用", cheatMapOnly: "仅限地图场景使用", cheatNoDebug: "当前不可打开调试菜单", cheatNoParty: "请先进入游戏",
+        km: { enter: "确定", esc: "取消/菜单", shift: "冲刺", pageup: "上一页", pagedown: "下一页",
+              z: "确定", x: "取消", space: "确定", mouse_left: "鼠标左键", mouse_right: "鼠标右键", nothing: "无" }
+    };
+
+    // settings: diskSet keeps the game's own pocketmz.json values; ES forced options override `set` in memory only.
+    const diskSet = {};
+    try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "auto", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off" }, diskSet);
+    const DISP_OPTS = ["fit", "cover", "integer"];
+    const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
+    const dispLabel = v => (DISP_LABELS[v] ? DISP_LABELS[v]() : L.dispFit);
+    const SHADER_OPTS = ["off", "sharp", "lcd", "crt", "cas"];
+    const SHADER_LABELS = { off: () => L.shaderOff, sharp: () => "Sharp Bilinear", lcd: () => "LCD Grid", crt: () => "CRT", cas: () => "CAS" };
+    const shaderLabel = v => (SHADER_LABELS[v] ? SHADER_LABELS[v]() : L.shaderOff);
+    if (penv.POCKETMZ_ES_SHOW_FPS === "1" || penv.POCKETMZ_ES_SHOW_FPS === "0") set.showFps = penv.POCKETMZ_ES_SHOW_FPS === "1";
+    if (penv.POCKETMZ_ES_RENDER_SCALE === "auto" || penv.POCKETMZ_ES_RENDER_SCALE === "off") set.renderScale = penv.POCKETMZ_ES_RENDER_SCALE;
+    if (DISP_OPTS.includes(penv.POCKETMZ_ES_DISPLAY_MODE)) set.displayMode = penv.POCKETMZ_ES_DISPLAY_MODE;
+    if (!DISP_OPTS.includes(set.displayMode)) set.displayMode = "fit";
+    if (penv.POCKETMZ_ES_SMOOTH === "1" || penv.POCKETMZ_ES_SMOOTH === "0") set.smooth = penv.POCKETMZ_ES_SMOOTH === "1";
+    if (penv.POCKETMZ_ES_STOP_ES === "1" || penv.POCKETMZ_ES_STOP_ES === "0") set.stopES = penv.POCKETMZ_ES_STOP_ES === "1";
+    if (["nw", "beta", "auto"].includes(penv.POCKETMZ_ES_RUNTIME)) set.runtime = penv.POCKETMZ_ES_RUNTIME;
+    if (penv.POCKETMZ_ES_AUTOSAVE === "1" || penv.POCKETMZ_ES_AUTOSAVE === "0") set.autosave = penv.POCKETMZ_ES_AUTOSAVE === "1";
+    const smoothEff = () => typeof set.smooth === "boolean" ? set.smooth
+        : penv.POCKETMZ_SMOOTH === "1" ? true
+        : penv.POCKETMZ_SMOOTH === "0" ? false
+        : typeof window.PMZ_SMOOTH === "boolean" ? window.PMZ_SMOOTH
+        : IS_MZ;
+    const save = key => {
+        if (key) diskSet[key] = set[key];
+        if (!SETTINGS) return;
+        try { fs.writeFileSync(SETTINGS + ".tmp", JSON.stringify(diskSet, null, 1)); fs.renameSync(SETTINGS + ".tmp", SETTINGS); } catch (e) {}
+    };
+    let speed = 1;
+    // runtime (auto | beta | nw): per game in pocketmz.json ("runtime"), else the global default in settings.json, else auto.
+    const HAS_NW = penv.POCKETMZ_NW_INST !== "0";
+    const RT_OPTS = HAS_NW ? ["nw", "beta", "auto"] : ["beta"];
+    const rtEff = () => {
+        if (!HAS_NW) return "beta";
+        return RT_OPTS.includes(set.runtime) ? set.runtime : RT_OPTS.includes(penv.POCKETMZ_RT_GLOBAL) ? penv.POCKETMZ_RT_GLOBAL : "auto";
+    };
+    const rtName = v => v === "beta" ? (HAS_NW ? "β" : "β (β-only)") : v === "auto" ? L.rtAuto : "NW.js";
+    let rtChanged = false;
+    const rtNote = () => {
+        const v = rtEff(), now = penv.POCKETMZ_RT_NOW;
+        return [now ? L.rtNow + rtName(now) : "", rtChanged ? L.rtNext : "", v !== "nw" && penv.POCKETMZ_BETA_INST === "0" ? L.rtNoBeta : ""].filter(Boolean).join("  ·  ");
+    };
+
+    let open = false;
+    let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;
+    const FF_SPEED = 3;
+
+    // WebAudio.setMasterVolume exists in MZ and MV 1.6 (same code)
+    const applyVolume = () => { if (window.WebAudio && WebAudio.setMasterVolume) WebAudio.setMasterVolume(set.volume / 100); };
+    const _initAudio = window.WebAudio && WebAudio.initialize;
+    if (_initAudio) WebAudio.initialize = function() { const r = _initAudio.apply(this, arguments); applyVolume(); return r; };
+    applyVolume();
+
+    // FPS display: drawn frames per second
+    let fpsBox = null, drawn = 0;
+    const R0 = () => IS_MZ ? (Graphics.app && Graphics.app.renderer) : Graphics._renderer;
+    const fpsTick = () => {
+        if (!set.showFps) { if (fpsBox) fpsBox.hidden = true; return; }
+        if (!fpsBox) {
+            fpsBox = document.createElement("div");
+            fpsBox.style.cssText = "position:fixed;left:4px;top:4px;z-index:30;padding:1px 6px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.6);border-radius:3px;pointer-events:none";
+            document.body.appendChild(fpsBox);
+        }
+        fpsBox.hidden = false;
+        fpsBox.textContent = drawn + " fps" + (speed > 1 ? "  ×" + speed : "");
+        drawn = 0;
+    };
+    setInterval(fpsTick, 1000);
+    const hookRender = () => {
+        const R = R0();
+        if (!R || R._pmzCount) return !!R;
+        const r = R.render;
+        R.render = function() { drawn++; return r.apply(this, arguments); };
+        R._pmzCount = true;
+        return true;
+    };
+    const hookTimer = setInterval(() => { if (hookRender()) clearInterval(hookTimer); }, 500);
+
+    // the layer
+    const css = document.createElement("style");
+    css.textContent = "#pmzMenu{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:rgba(10,12,16,.72);font-family:'Noto Sans CJK JP','Noto Sans CJK SC',sans-serif;color:#e8eaf0}" +
+        "#pmzMenu[hidden]{display:none}#pmzMenu .box{width:min(560px,92vw);max-height:96vh;box-sizing:border-box;display:flex;flex-direction:column;background:#1b1f29;border:1px solid #2e3446;border-radius:8px;padding:12px 14px}" +
+        "#pmzMenu h1{margin:0 0 8px;font-size:17px;color:#4f8cff}#pmzMenu .row{display:flex;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:5px;font-size:15px}" +
+        "#pmzMenu .row.sel{background:#4f8cff;color:#fff}#pmzMenu .v{color:#9aa3b5;text-align:right}#pmzMenu .row.sel .v{color:#fff}#pmzMenu .keys{margin-top:8px;font-size:12px;color:#9aa3b5}" +
+        "#pmzMenu .list{overflow-y:auto;min-height:0;flex:1 1 auto}#pmzMenu .list .row{padding:3px 10px;font-size:14px}#pmzMenu .row.dim{opacity:.45}" +
+        "#pmzMenu .note{margin-top:6px;font-size:12px;color:#9aa3b5}" +
+        "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
+
+    const toast = (() => {
+        let box = null, timer = null;
+        return text => {
+            if (!box) {
+                box = document.createElement("div");
+                box.style.cssText = "position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:45;padding:4px 12px;font:14px 'Noto Sans CJK JP','Noto Sans CJK SC',sans-serif;color:#fff;background:rgba(0,0,0,.7);border-radius:4px;pointer-events:none";
+                document.body.appendChild(box);
+            }
+            box.textContent = text; box.hidden = false;
+            clearTimeout(timer); timer = setTimeout(() => { box.hidden = true; }, 1500);
+        };
+    })();
+
+    // save backups: <thin copy>/save-backups/<YYYYmmdd-HHMMSS>/ (pocketmz-run.sh makes one at each
+    // start when the saves changed, keeps 5); restoring backs up the current saves first
+    const BKDIR = fs && APPDIR ? path.join(APPDIR, "save-backups") : null;
+    const saveDir = () => {
+        try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
+    };
+    const stamp = () => {
+        const d = new Date(), p = n => String(n).padStart(2, "0");
+        return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+    };
+    const listBackups = () => {
+        if (!BKDIR || !fs.existsSync(BKDIR)) return [];
+        return fs.readdirSync(BKDIR).filter(n => /^\d{8}-\d{6}/.test(n)).sort().reverse().map(n => {
+            let files = 0;
+            try { files = fs.readdirSync(path.join(BKDIR, n)).length; } catch (e) {}
+            const t = n.slice(0, 4) + "-" + n.slice(4, 6) + "-" + n.slice(6, 8) + " " + n.slice(9, 11) + ":" + n.slice(11, 13);
+            return { name: n, label: t, files };
+        });
+    };
+    const copyDir = (from, to) => {
+        fs.mkdirSync(to, { recursive: true });
+        for (const f of fs.readdirSync(from)) {
+            const s1 = path.join(from, f);
+            if (fs.statSync(s1).isFile()) fs.copyFileSync(s1, path.join(to, f));
+        }
+    };
+    const restoreBackup = b => {
+        const dir = saveDir();
+        if (!dir) throw new Error("no save folder");
+        if (fs.existsSync(dir) && fs.readdirSync(dir).length) copyDir(dir, path.join(BKDIR, stamp() + "-before-restore"));
+        fs.mkdirSync(dir, { recursive: true });
+        for (const f of fs.readdirSync(dir)) { const p1 = path.join(dir, f); if (fs.statSync(p1).isFile()) fs.unlinkSync(p1); }
+        copyDir(path.join(BKDIR, b.name), dir);
+        if (IS_MZ && DataManager.loadGlobalInfo) DataManager.loadGlobalInfo();
+    };
+    let preCheatSnapDone = false;
+    const triggerPreCheatSnapshot = () => {
+        if (preCheatSnapDone) return false;
+        preCheatSnapDone = true;
+        if (!fs || !BKDIR) return false;
+        const dir = saveDir();
+        if (!dir) return false;
+        const dst = path.join(BKDIR, stamp() + "-pre-cheat");
+        const notify = () => {
+            const custom = window.PMZ_CHEATS && window.PMZ_CHEATS._onPreCheat;
+            if (typeof custom === "function") { try { custom(dst); } catch (e) {} }
+        };
+        setTimeout(() => {
+            try {
+                if (!fs.existsSync(dir)) { notify(); return; }
+                const files = fs.readdirSync(dir).filter(f => {
+                    try { return fs.statSync(path.join(dir, f)).isFile(); } catch (e) { return false; }
+                });
+                if (!files.length) { notify(); return; }
+                if (fs.promises && typeof fs.promises.mkdir === "function" && typeof fs.promises.copyFile === "function") {
+                    fs.promises.mkdir(dst, { recursive: true }).then(() =>
+                        Promise.all(files.map(f => fs.promises.copyFile(path.join(dir, f), path.join(dst, f))))
+                    ).then(notify, e => { console.warn("PocketMZ pre-cheat snapshot", e); notify(); });
+                } else {
+                    copyDir(dir, dst);
+                    notify();
+                }
+            } catch (e) {
+                console.warn("PocketMZ pre-cheat snapshot", e);
+                notify();
+            }
+        }, 0);
+        return true;
+    };
+    const sceneIs = name => { const s = window.SceneManager && SceneManager._scene; return !!(s && window[name] && s instanceof window[name]); };
+    const autoSaveFile = () => {
+        const d = saveDir();
+        return d && path ? path.join(d, "pmz-autosave.json") : null;
+    };
+    const canAutoSaveNow = () => !!(set.autosave && sceneIs("Scene_Map") && window.SceneManager && !SceneManager.isSceneChanging() &&
+        window.$gameParty && !$gameParty.inBattle() && window.$gameMap && !$gameMap.isEventRunning() && window.$gamePlayer && !$gamePlayer.isTransferring());
+    const doAutoSave = () => {
+        if (!canAutoSaveNow() || !fs || !window.DataManager || !window.JsonEx) return false;
+        try {
+            const f = autoSaveFile();
+            if (!f) return false;
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            if (window.$gameSystem && $gameSystem.onBeforeSave) $gameSystem.onBeforeSave();
+            const payload = JsonEx.stringify({ time: Date.now(), contents: DataManager.makeSaveContents() });
+            fs.writeFileSync(f + ".tmp", payload);
+            fs.renameSync(f + ".tmp", f);
+            return true;
+        } catch (e) { console.error("PocketMZ autosave", e); return false; }
+    };
+    const quitGame = () => {
+        doAutoSave();
+        try { nw.App.quit(); } catch (err) { window.close(); }
+    };

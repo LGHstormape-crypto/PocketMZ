@@ -1,0 +1,564 @@
+    const GP_ORDER = ["back", "start", "a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "up", "down", "left", "right",
+        "left_analog_up", "left_analog_down", "left_analog_left", "left_analog_right",
+        "right_analog_up", "right_analog_down", "right_analog_left", "right_analog_right"];
+    const GP_DEFAULT = { back: "shift", start: "esc", a: "enter", b: "esc", x: "d", y: "shift", l1: "pageup", r1: "pagedown",
+        l2: "s", r2: "a", l3: "mouse_right", r3: "mouse_left", up: "up", down: "down", left: "left", right: "right",
+        left_analog_up: "up", left_analog_down: "down", left_analog_left: "left", left_analog_right: "right" };
+    const DIRS = ["up", "down", "left", "right"];
+    const EDIT = ["a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "back", "start"];   // back = Select
+    const BTN_LABEL = { back: "Select", start: "Start" };
+    const KEY_CHOICES = ["enter", "esc", "shift", "pageup", "pagedown", "z", "x", "space", "a", "s", "d", "q", "w", "c", "tab", "ctrl",
+        "mouse_left", "mouse_right", "nothing"];
+    const KEY_NAME = { enter: "Enter", esc: "Esc", shift: "Shift", pageup: "PageUp", pagedown: "PageDown", space: "Space",
+        tab: "Tab", ctrl: "Ctrl", mouse_left: "", mouse_right: "", nothing: "" };
+    const keyLabel = v => {
+        const name = v in KEY_NAME ? KEY_NAME[v] : v.length === 1 ? v.toUpperCase() : v;
+        const meaning = L.km[v];
+        return name && meaning ? name + " (" + meaning + ")" : (name || meaning || v);
+    };
+    // value of a key in the browser's KeyboardEvent.key (lower case)
+    const DOM_KEY = { enter: "enter", esc: "escape", shift: "shift", pageup: "pageup", pagedown: "pagedown", space: " ", tab: "tab", ctrl: "control" };
+    const domKey = v => DOM_KEY[v] || v;
+
+    const gmap = Object.assign({}, GP_DEFAULT, { stick: "mouse", mouseSpeed: "normal" });
+    const parseGptk = text => {
+        const m = {};
+        for (const line of String(text).split(/\r?\n/)) {
+            if (/^\s*[#;]/.test(line)) continue;
+            const r = /^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+            if (r) m[r[1].toLowerCase()] = r[2].toLowerCase();
+        }
+        const noKey = v => v === '\\"' || v === '"' || v === "" || v === "nothing";
+        for (const id of EDIT) if (id in m) gmap[id] = noKey(m[id]) ? "nothing" : m[id];
+        const s = m.right_analog_up;
+        if (s !== undefined) gmap.stick = s.startsWith("mouse_movement") ? "mouse" : noKey(s) ? "none" : DIRS.includes(s) ? "arrows" : "mouse";
+        const ds = parseFloat(m.deadzone_scale);
+        if (isFinite(ds) && ds > 0) gmap.mouseSpeed = ds <= 4.5 ? "slow" : ds >= 8 ? "fast" : "normal";
+    };
+    const loadGptk = () => { try { if (GPTK && fs.existsSync(GPTK)) parseGptk(fs.readFileSync(GPTK, "utf8")); } catch (e) {} };
+    const MOUSE_SPEED_CFG = { slow: [4, 8192], normal: [6, 5400], fast: [9, 3600] };
+    const serializeGptk = () => {
+        const out = [];
+        for (const name of GP_ORDER) {
+            let v;
+            if (name.startsWith("right_analog_")) {
+                const d = name.slice(13);
+                v = gmap.stick === "none" ? "nothing" : gmap.stick === "arrows" ? d : "mouse_movement_" + d;
+            } else v = EDIT.includes(name) ? gmap[name] : GP_DEFAULT[name];
+            out.push(name + " = " + (v === "nothing" ? '\\"' : v));
+        }
+        const sp = MOUSE_SPEED_CFG[gmap.mouseSpeed] || MOUSE_SPEED_CFG.normal;
+        out.push("deadzone_mode = scaled_radial", "deadzone = 7200", "deadzone_scale = " + sp[0], "mouse_scale = " + sp[1]);
+        return out.join("\n") + "\n";
+    };
+    const writeGptk = () => {
+        if (!GPTK) return;
+        try { fs.writeFileSync(GPTK + ".tmp", serializeGptk()); fs.renameSync(GPTK + ".tmp", GPTK); } catch (e) {}
+    };
+    const resetGptk = () => {
+        Object.assign(gmap, GP_DEFAULT, { stick: "mouse", mouseSpeed: "normal" });
+        try { if (GPTK && fs.existsSync(GPTK)) fs.unlinkSync(GPTK); } catch (e) {}
+    };
+    loadGptk();
+    const cycleKey = (id, d) => {
+        const opts = KEY_CHOICES;
+        const i = opts.indexOf(gmap[id]);
+        gmap[id] = opts[i < 0 ? (d > 0 ? 0 : opts.length - 1) : (i + d + opts.length) % opts.length];
+        writeGptk();
+    };
+    const cycleStick = d => {
+        const o = ["mouse", "arrows", "none"];
+        gmap.stick = o[(o.indexOf(gmap.stick) + d + 3) % 3];
+        writeGptk();
+    };
+    const cycleMouseSpeed = d => {
+        const o = ["slow", "normal", "fast"];
+        gmap.mouseSpeed = o[(o.indexOf(gmap.mouseSpeed) + d + 3) % 3];
+        writeGptk();
+    };
+
+    // pages: main | cheats | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
+    let r1Held = false;
+    const items = () => [
+        { k: "resume", label: L.resume },
+        { k: "cheats", label: L.cheats },
+        { k: "fps", label: L.fps, v: (ConfigManager.gkdFrameRate === 60 ? 60 : 30) + " fps" },
+        { k: "speed", label: L.speed, v: "×" + speed },
+        { k: "showFps", label: L.showFps, v: set.showFps ? L.on : L.off },
+        { k: "volume", label: L.volume, v: set.volume + "%" },
+        { k: "runtime", label: L.runtime, v: rtName(rtEff()) },
+        { k: "scale", label: L.scale + L.next, v: set.renderScale === "off" ? L.scaleOff : L.scaleAuto },
+        { k: "dispMode", label: L.dispMode, v: dispLabel(set.displayMode) },
+        { k: "smooth", label: L.smooth, v: smoothEff() ? L.on : L.off },
+        { k: "shader", label: L.shader, v: shaderLabel(set.shader) },
+        { k: "compatMode", label: L.compatMode + L.next, v: set.compatMode ? L.on : L.off },
+        { k: "autosave", label: L.autosave, v: set.autosave ? L.on : L.off },
+        { k: "stopES", label: L.stopEs + L.next, v: set.stopES ? L.on : L.off },
+        ...(globalThis.__pmzVmouse ? [{ k: "vmouse", label: L.vmouse, v: globalThis.__pmzVmouse.get() ? L.on : L.off }] : []),
+        { k: "keymap", label: L.keymap },
+        ...(window.PMZ_IMG && PMZ_IMG.prebuild ? [{ k: "prebuild", label: L.prebuild }] : []),
+        { k: "backups", label: L.backups },
+        { k: "quit", label: L.quit }
+    ];
+    const cheatItems = () => {
+        const head = { k: "_tab", label: L.cheatTab, v: L.cheatTabs[cheatTab] };
+        if (cheatTab === 0) return [
+            head,
+            { k: "speed", label: L.speed, v: "×" + speed },
+            { k: "fastForward", label: L.fastForward, v: cheats.fastForward ? L.on : L.off },
+        ];
+        if (cheatTab === 1) return [
+            head,
+            { k: "fullHeal", label: L.fullHeal, act: true },
+            { k: "godMode", label: L.godMode, v: cheats.godMode ? L.on : L.off },
+            { k: "infMp", label: L.infMp, v: cheats.infMp ? L.on : L.off },
+            { k: "dmgMult", label: L.dmgMult, v: cheats.dmgMult >= 999999 ? L.oneHit : "×" + cheats.dmgMult },
+            { k: "expMult", label: L.expMult, v: "×" + cheats.expMult },
+            { k: "goldMult", label: L.goldMult, v: "×" + cheats.goldMult },
+        ];
+        if (cheatTab === 2) return [
+            head,
+            { k: "noclip", label: L.noclip, v: cheats.noclip ? L.on : L.off },
+            { k: "moveBoost", label: L.moveBoost, v: cheats.moveBoost ? "+" + cheats.moveBoost : L.moveNormal },
+            { k: "noEncounter", label: L.noEncounter, v: cheats.noEncounter ? L.on : L.off },
+            { k: "forceSave", label: L.forceSave, act: true },
+            { k: "openDebug", label: L.openDebug, act: true },
+        ];
+        return [
+            head,
+            { k: "gold10k", label: L.gold10k, act: true },
+            { k: "gold100k", label: L.gold100k, act: true },
+            { k: "goldMax", label: L.goldMax, act: true },
+            { k: "lv1", label: L.lv1, act: true },
+            { k: "lv5", label: L.lv5, act: true },
+            { k: "items10", label: L.items10, act: true },
+            { k: "equips1", label: L.equips1, act: true },
+        ];
+    };
+    // key mapping page: selectable rows first, then greyed fixed rows
+    const keyItems = () => [
+        ...EDIT.map(id => ({ k: id, label: BTN_LABEL[id] || id.toUpperCase(), v: keyLabel(gmap[id]) })),
+        { k: "stick", label: L.stick, v: gmap.stick === "mouse" ? L.stickMouse : gmap.stick === "arrows" ? L.stickArrows : L.none },
+        { k: "mouseSpd", label: L.mouseSpd, v: gmap.mouseSpeed === "slow" ? L.spSlow : gmap.mouseSpeed === "fast" ? L.spFast : L.spNormal },
+        { k: "reset", label: L.reset }
+    ];
+    const fixedItems = () => [
+        { label: L.dpad, v: L.arrows },
+        { label: L.select + " / " + L.start, v: L.f2Note }
+    ];
+    const row = (box, label, on, value, cls, idx) => {
+        const r = document.createElement("div"); r.className = "row" + (on ? " sel" : "") + (cls ? " " + cls : "");
+        if (idx !== undefined) { if (!r.dataset) r.dataset = {}; r.dataset.idx = String(idx); }
+        const a = document.createElement("span"); a.textContent = label; r.appendChild(a);
+        if (value !== undefined) { const b = document.createElement("span"); b.className = "v"; b.textContent = value; r.appendChild(b); }
+        box.appendChild(r);
+    };
+    const say = (box, t, cls) => { const q = document.createElement("div"); q.className = cls || "ask"; q.textContent = t; box.appendChild(q); };
+    const draw = () => {
+        if (!layer) return;
+        const box = layer.firstChild;
+        box.textContent = "";
+        const h = document.createElement("h1");
+        h.textContent = page === "prebuild" ? L.prebuild
+            : page === "cheats" ? L.cheats
+            : page === "backups" || page === "askRestore" ? L.backups
+            : page === "keymap" || page === "askReset" ? L.keymap
+            : L.title;
+        box.appendChild(h);
+        if (page === "askQuit" || page === "askRestore" || page === "askReset") {
+            say(box, page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk) : page === "askReset" ? L.resetAsk : L.restoreAsk(pick.label));
+            row(box, L.no, !askYes, undefined, undefined, 0);
+            row(box, page === "askQuit" ? L.yes : page === "askReset" ? L.resetYes : L.restore, askYes, undefined, undefined, 1);
+        } else if (page === "msg") {
+            say(box, message);
+            row(box, L.ok, true, undefined, undefined, 0);
+        } else if (page === "prebuild") {
+            say(box, L.prebuildNote, "note");
+            say(box, prebuild.text);
+            if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
+        } else if (page === "backups") {
+            if (!backups.length) say(box, L.noBackups);
+            backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
+        } else if (page === "cheats") {
+            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
+            const clist = cheatItems();
+            if (csel >= clist.length) csel = clist.length - 1;
+            clist.forEach((it, i) => row(list, it.label, i === csel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            const s = list.querySelector(".row.sel");
+            if (csel === 0) list.scrollTop = 0;
+            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+        } else if (page === "keymap") {
+            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
+            keyItems().forEach((it, i) => row(list, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            fixedItems().forEach(it => row(list, it.label, false, it.v, "dim"));
+            say(box, L.note1 + " " + L.note2, "note");
+            const s = list.querySelector(".row.sel");
+            if (ksel === 0) list.scrollTop = 0;
+            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+        } else {
+            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);   // compact rows: the main page has too many rows for 480 px otherwise
+            items().forEach((it, i) => row(list, it.label, i === sel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            const n = rtNote(); if (n) say(box, n, "note");
+            const s = list.querySelector(".row.sel");
+            if (sel === 0) list.scrollTop = 0;
+            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+        }
+        const k = document.createElement("div"); k.className = "keys"; k.textContent = L.keys; box.appendChild(k);
+    };
+    const show = () => {
+        if (!layer) {
+            document.head.appendChild(css);
+            layer = document.createElement("div"); layer.id = "pmzMenu";
+            layer.appendChild(document.createElement("div")).className = "box";
+            if (layer.addEventListener) layer.addEventListener("click", e => {
+                if (!open) return;
+                if (e.target === layer) {
+                    if (page === "main") hide();
+                    else { page = page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    return;
+                }
+                const el = e.target && e.target.closest ? e.target.closest(".row") : null;
+                if (!el || el.dataset.idx === undefined) return;
+                const idx = parseInt(el.dataset.idx, 10);
+                if (!isFinite(idx)) return;
+                if (page === "main") sel = idx;
+                else if (page === "cheats") csel = idx;
+                else if (page === "keymap") ksel = idx;
+                else if (page === "backups") bsel = idx;
+                else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
+            });
+            document.body.appendChild(layer);
+        }
+        open = true; sel = 0; page = "main"; layer.hidden = false; r1Held = false; draw();
+        if (window.Input) Input.clear();
+    };
+    const hide = () => { open = false; if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    const cycleOpt = (arr, cur, d) => {
+        const i = arr.indexOf(cur);
+        return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
+    };
+    const change = (k, d) => {
+        if (k === "fps") { ConfigManager.gkdFrameRate = ConfigManager.gkdFrameRate === 60 ? 30 : 60; ConfigManager._gkdUserChangedFps = true; ConfigManager._gkdSavedFrameRate = ConfigManager.gkdFrameRate; try { ConfigManager.save(); } catch (e) {} }
+        else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
+        else if (k === "showFps") { set.showFps = !set.showFps; save("showFps"); fpsTick(); }
+        else if (k === "volume") { set.volume = Math.max(0, Math.min(100, set.volume + (d || 1) * 10)); applyVolume(); save("volume"); }
+        else if (k === "scale") { set.renderScale = set.renderScale === "off" ? "auto" : "off"; save("renderScale"); }
+        else if (k === "dispMode") { set.displayMode = DISP_OPTS[(DISP_OPTS.indexOf(set.displayMode) + (d || 1) + DISP_OPTS.length) % DISP_OPTS.length]; save("displayMode"); if (typeof window.PMZ_applyDisplayMode === "function") window.PMZ_applyDisplayMode(set.displayMode); }
+        else if (k === "smooth") { set.smooth = !smoothEff(); save("smooth"); if (typeof window.PMZ_applySmooth === "function") window.PMZ_applySmooth(set.smooth); }
+        else if (k === "shader") { set.shader = SHADER_OPTS[(SHADER_OPTS.indexOf(set.shader) + (d || 1) + SHADER_OPTS.length) % SHADER_OPTS.length]; save("shader"); if (typeof window.PMZ_applyShader === "function") window.PMZ_applyShader(set.shader); }
+        else if (k === "compatMode") { set.compatMode = !set.compatMode; save("compatMode"); }
+        else if (k === "autosave") { set.autosave = !set.autosave; save("autosave"); }
+        else if (k === "stopES") { set.stopES = !set.stopES; save("stopES"); }
+        else if (k === "runtime" && HAS_NW) { set.runtime = RT_OPTS[(RT_OPTS.indexOf(rtEff()) + (d || 1) + RT_OPTS.length) % RT_OPTS.length]; rtChanged = true; save("runtime"); }
+        else if (k === "vmouse" && globalThis.__pmzVmouse) { globalThis.__pmzVmouse.toggle(); }
+    };
+    const cheatChange = (k, d, isSubmit) => {
+        if (k === "_tab") { cheatTab = (cheatTab + (d || 1) + 4) % 4; csel = 0; }
+        else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
+        else if (k === "fastForward") cheats.fastForward = !cheats.fastForward;
+        else if (k === "godMode") cheats.godMode = !cheats.godMode;
+        else if (k === "infMp") cheats.infMp = !cheats.infMp;
+        else if (k === "dmgMult") cheats.dmgMult = cycleOpt(DMG_OPTS, cheats.dmgMult, d);
+        else if (k === "expMult") cheats.expMult = cycleOpt(MULT_OPTS, cheats.expMult, d);
+        else if (k === "goldMult") cheats.goldMult = cycleOpt(MULT_OPTS, cheats.goldMult, d);
+        else if (k === "noclip") cheats.noclip = !cheats.noclip;
+        else if (k === "moveBoost") cheats.moveBoost = cycleOpt(MOVE_OPTS, cheats.moveBoost, d);
+        else if (k === "noEncounter") cheats.noEncounter = !cheats.noEncounter;
+        else if (isSubmit) {
+            if (k === "fullHeal") fullHeal();
+            else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
+            else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
+            else if (k === "gold10k") addGold(10000);
+            else if (k === "gold100k") addGold(100000);
+            else if (k === "goldMax") addGold(999999, true);
+            else if (k === "lv1") addPartyLevel(1);
+            else if (k === "lv5") addPartyLevel(5);
+            else if (k === "items10") grantConsumables(10);
+            else if (k === "equips1") grantEquips(1);
+        }
+        return false;
+    };
+    // one-time image precompile (PMZ_IMG.prebuild from PocketMZ_Handheld / HandheldMV): runs while
+    // the menu is open (the game is paused), progress shown on its page
+    const prebuild = { text: "", done: true };
+    const startPrebuild = () => {
+        if (!prebuild.done) return;
+        prebuild.done = false; prebuild.text = L.prebuildRun("");
+        PMZ_IMG.prebuild(undefined, p => {
+            prebuild.text = L.prebuildRun(p.done + " / " + p.total);
+            if (open && page === "prebuild") draw();
+        }).then(r => {
+            prebuild.done = true;
+            prebuild.text = r.error && !r.total ? L.prebuildNone : L.prebuildDone(r);
+            if (open && page === "prebuild") draw();
+        }, () => { prebuild.done = true; prebuild.text = L.prebuildDone({ built: 0, skipped: 0, failed: 1 }); });
+    };
+    const isOk = k => k === "Enter" || k === " ";
+    const onKey = e => {
+        const k = e.key === "End" ? "Escape" : e.key;   // Start sends End
+        if (!open) return;   // opened with Select + X (or F2 + F1 in handheld hotkey mode)
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (e.type !== "keydown") return;
+        if (f2Held) return;   // guard against gptokeyb sending Enter when F2 is released right after F2 + F1
+        if (page === "askQuit" || page === "askRestore" || page === "askReset") {
+            const back = page === "askQuit" ? "main" : page === "askReset" ? "keymap" : "backups";
+            if (k.startsWith("Arrow")) askYes = !askYes;
+            else if (k === "Escape") page = back;
+            else if (isOk(k)) {
+                if (!askYes) page = back;
+                else if (page === "askQuit") { quitGame(); }
+                else if (page === "askReset") { resetGptk(); page = "keymap"; }
+                else {
+                    try { restoreBackup(pick); message = L.restored; pick = "restored"; }
+                    catch (err) { message = L.failed + ((err && err.message) || err); pick = null; }
+                    page = "msg";
+                }
+            }
+            draw(); return;
+        }
+        if (page === "msg") {
+            if (isOk(k) || k === "Escape") {
+                if (pick === "restored") { pick = null; hide(); SceneManager.goto(Scene_Title); return; }
+                page = "backups";
+            }
+            draw(); return;
+        }
+        if (page === "prebuild") {
+            if (prebuild.done && (isOk(k) || k === "Escape")) page = "main";
+            draw(); return;
+        }
+        if (page === "backups") {
+            const n = Math.min(backups.length, 7);
+            if (k === "ArrowUp" && n) bsel = (bsel + n - 1) % n;
+            else if (k === "ArrowDown" && n) bsel = (bsel + 1) % n;
+            else if (k === "Escape") page = "main";
+            else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
+            draw(); return;
+        }
+        if (page === "cheats") {
+            const list = cheatItems();
+            if (k === "ArrowUp") csel = (csel + list.length - 1) % list.length;
+            else if (k === "ArrowDown") csel = (csel + 1) % list.length;
+            else if (k === "PageUp" || k === "PageDown") { cheatTab = (cheatTab + (k === "PageUp" ? 3 : 1)) % 4; csel = 0; }
+            else if (k === "ArrowLeft" || k === "ArrowRight") {
+                const it = list[csel];
+                if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
+            }
+            else if (k === "Escape") page = "main";
+            else if (isOk(k)) {
+                const it = list[csel];
+                if (it && cheatChange(it.k, 1, true)) return;
+            }
+            draw(); return;
+        }
+        if (page === "keymap") {
+            const list = keyItems();
+            const act = d => {
+                const id = list[ksel].k;
+                if (id === "stick") cycleStick(d);
+                else if (id === "mouseSpd") cycleMouseSpeed(d);
+                else if (id !== "reset") cycleKey(id, d);
+            };
+            if (k === "ArrowUp") ksel = (ksel + list.length - 1) % list.length;
+            else if (k === "ArrowDown") ksel = (ksel + 1) % list.length;
+            else if (k === "ArrowLeft") act(-1);
+            else if (k === "ArrowRight") act(1);
+            else if (k === "Escape") page = "main";
+            else if (isOk(k)) {
+                if (list[ksel].k === "reset") { page = "askReset"; askYes = false; }
+                else act(1);
+            }
+            draw(); return;
+        }
+        const list = items();
+        if (k === "ArrowUp") sel = (sel + list.length - 1) % list.length;
+        else if (k === "ArrowDown") sel = (sel + 1) % list.length;
+        else if (k === "ArrowLeft" || k === "ArrowRight") change(list[sel].k, k === "ArrowLeft" ? -1 : 1);
+        else if (k === "Escape") { hide(); return; }
+        else if (isOk(k)) {
+            const it = list[sel].k;
+            if (it === "resume") { hide(); return; }
+            if (it === "quit") { page = "askQuit"; askYes = false; }
+            else if (it === "cheats") { csel = 0; page = "cheats"; }
+            else if (it === "keymap") { ksel = 0; page = "keymap"; }
+            else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
+            else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bsel = 0; page = "backups"; }
+            else change(it, 1);
+        }
+        draw();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", e => {
+        if (!open) { if (String(e.key).toLowerCase() === domKey(gmap.r1)) r1Held = false; return; }
+        e.preventDefault(); e.stopImmediatePropagation();
+    }, true);
+    window.addEventListener("blur", () => { r1Held = false; });
+
+    // one hint on the title screen + auto-load latest save when autosave is enabled
+    let hinted = false, autoLoaded = false, autoTries = 0;
+    const startAutoLoad = () => {
+        if (!set.autosave || autoLoaded || !fs || !window.DataManager || !window.JsonEx) return;
+        if (IS_MZ && DataManager.isGlobalInfoLoaded && !DataManager.isGlobalInfoLoaded()) {
+            if (autoTries++ < 20) setTimeout(startAutoLoad, 100);
+            return;
+        }
+        autoLoaded = true;
+        let autoData = null;
+        try {
+            const f = autoSaveFile();
+            if (f && fs.existsSync(f)) autoData = JsonEx.parse(fs.readFileSync(f, "utf8"));
+        } catch (e) { autoData = null; }
+        const ginfo = IS_MZ ? DataManager._globalInfo : (DataManager.loadGlobalInfo ? DataManager.loadGlobalInfo() : null);
+        let latestId = 0, latestTime = 0;
+        try {
+            if (DataManager.latestSavefileId) latestId = DataManager.latestSavefileId() || 0;
+            if (latestId > 0 && ginfo && ginfo[latestId]) latestTime = ginfo[latestId].timestamp || 0;
+        } catch (e) { latestId = 0; latestTime = 0; }
+        const autoTime = (autoData && autoData.contents && Number(autoData.time)) || 0;
+        const enterMap = () => {
+            if (window.AudioManager && AudioManager.stopAll) AudioManager.stopAll();
+            if (window.$gamePlayer && window.$gameMap) {
+                $gamePlayer.reserveTransfer($gameMap.mapId(), $gamePlayer.x, $gamePlayer.y);
+                if ($gamePlayer.requestMapReload) $gamePlayer.requestMapReload();
+            }
+            SceneManager.goto(Scene_Map);
+            if (window.$gameSystem && $gameSystem.onAfterLoad) $gameSystem.onAfterLoad();
+            toast(L.autoLoaded);
+        };
+        if (autoData && autoData.contents && autoTime >= latestTime) {
+            try {
+                DataManager.createGameObjects();
+                DataManager.extractSaveContents(autoData.contents);
+                if (DataManager.correctDataErrors) DataManager.correctDataErrors();
+                enterMap();
+                return;
+            } catch (e) { console.error("PocketMZ autoload", e); }
+        }
+        if (latestId > 0 && DataManager.loadGame) {
+            try {
+                const r = DataManager.loadGame(latestId);
+                if (r && typeof r.then === "function") r.then(enterMap, e => console.error("PocketMZ autoload slot", e));
+                else if (r) enterMap();
+            } catch (e) { console.error("PocketMZ autoload slot", e); }
+        }
+    };
+    const _titleStart = Scene_Title.prototype.start;
+    Scene_Title.prototype.start = function() {
+        _titleStart.apply(this, arguments);
+        if (!hinted) {
+            hinted = true;
+            const h = document.createElement("div"); h.id = "pmzHint"; h.textContent = L.hint;
+            document.body.appendChild(h);
+            setTimeout(() => h.remove(), 5000);
+        }
+        startAutoLoad();
+    };
+    // Universal Port combos: Select + X toggles the PocketMZ menu, Select + Start quits.
+    // On β, beta/pmzrun.js invokes PMZ_MENU.command("menu") directly; on NW.js, poll W3C Gamepad API.
+    // When POCKETMZ_HANDHELD_HOTKEYS=1 (internal handheld mode), also connect to pocketmz-hotkeys.py on 127.0.0.1:9334.
+    const VM_KEY = HANDHELD_HOTKEYS ? "F2+B" : "Select+L1";
+    const HK = ui.startsWith("ja") ? { pause: "一時停止", resume: "再開", slowOn: "スロー：オン", slowOff: "スロー：オフ", ff: "早送り", shot: "スクリーンショット保存", shotFail: "スクリーンショット失敗", vol: "音量 ", vmouseOn: "仮想マウス：オン (" + VM_KEY + ")", vmouseOff: "仮想マウス：オフ" }
+        : ui.startsWith("en") ? { pause: "Paused", resume: "Resumed", slowOn: "Slow motion: on", slowOff: "Slow motion: off", ff: "Fast forward", shot: "Screenshot saved", shotFail: "Screenshot failed", vol: "Volume ", vmouseOn: "Virtual mouse: On (" + VM_KEY + ")", vmouseOff: "Virtual mouse: Off" }
+        : { pause: "暂停", resume: "继续", slowOn: "慢动作：开", slowOff: "慢动作：关", ff: "快进", shot: "截图已保存", shotFail: "截图失败", vol: "音量 ", vmouseOn: "虚拟鼠标模式：开 (" + VM_KEY + ")", vmouseOff: "虚拟鼠标模式：关" };
+    const canPush = () => !!(window.SceneManager && SceneManager._scene && !SceneManager.isSceneChanging() && !sceneIs("Scene_Boot"));
+    const hkLog = [];
+    const command = line => {
+        if (HANDHELD_HOTKEYS) {
+            hkLog.push(line);
+            if (hkLog.length > 40) hkLog.shift();
+        }
+        const [cmd, arg] = String(line || "").split(" ");
+        if (cmd === "f2") {
+            if (!HANDHELD_HOTKEYS) return;
+            clearTimeout(f2Timer);
+            if (arg === "1") { f2Held = true; if (window.Input) Input.clear(); }
+            else f2Timer = setTimeout(() => { f2Held = false; }, 250);
+            return;
+        }
+        if (cmd === "menu") { if (open) hide(); else show(); return; }
+        if (cmd === "vmouse") {
+            if (arg === undefined && globalThis.__pmzVmouse && typeof globalThis.__pmzVmouse.toggle === "function") {
+                globalThis.__pmzVmouse.toggle();
+                return;
+            }
+            toast(arg === "1" ? HK.vmouseOn : HK.vmouseOff);
+            return;
+        }
+        if (cmd === "quit") { quitGame(); return; }
+        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } return; }
+        if (!HANDHELD_HOTKEYS) return;
+        if (cmd === "ff0") { ff = false; return; }
+        if (cmd === "shot") { toast(arg ? HK.shot : HK.shotFail); return; }
+        if (open) return;                                   // the rest only while playing
+        if (cmd === "pause") { paused = !paused; toast(paused ? HK.pause : HK.resume); }
+        else if (cmd === "slow") { slow = !slow; toast(slow ? HK.slowOn : HK.slowOff); }
+        else if (cmd === "ff1" || cmd === "ff") { ff = true; toast(HK.ff); }
+        else if (cmd === "fps") { set.showFps = !set.showFps; save("showFps"); fpsTick(); }
+        else if (cmd === "vol+" || cmd === "vol_up" || cmd === "vol-" || cmd === "vol_down") {
+            const delta = (cmd === "vol+" || cmd === "vol_up") ? 10 : -10;
+            set.volume = Math.max(0, Math.min(100, set.volume + delta));
+            applyVolume(); save("volume"); toast(HK.vol + set.volume + "%");
+        }
+        else if (cmd === "save") { if (canPush() && sceneIs("Scene_Map") && (!window.$gameParty || !$gameParty.inBattle())) { paused = false; SceneManager.push(Scene_Save); } }
+        else if (cmd === "load") { if (canPush() && !sceneIs("Scene_Load")) { paused = false; SceneManager.push(Scene_Load); } }
+    };
+    if (HANDHELD_HOTKEYS && net) {
+        let buf = "";
+        const connect = () => {
+            const sock = net.connect(9334, "127.0.0.1");
+            sock.setEncoding("utf8");
+            sock.on("data", d => {
+                buf += d;
+                let i;
+                while ((i = buf.indexOf("\n")) >= 0) {
+                    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+                    if (line) try { command(line); } catch (e) { console.error("PocketMZ hotkey", line, e); }
+                }
+            });
+            sock.on("error", () => {});
+            sock.on("close", () => { f2Held = false; buf = ""; const t = setTimeout(connect, 2000); if (t && t.unref) t.unref(); });
+        };
+        connect();
+    }
+    if (HANDHELD_HOTKEYS) {
+        // F2 held: the game gets no keys (key-ups pass, so nothing stays pressed)
+        window.addEventListener("keydown", e => {
+            if (f2Held && !open) { e.preventDefault(); e.stopImmediatePropagation(); }
+        }, true);
+    }
+    if (!HANDHELD_HOTKEYS && !window.pmz && navigator && typeof navigator.getGamepads === "function") {
+        let prevMenuCombo = false, prevQuitCombo = false, prevTitleCombo = false;
+        setInterval(() => {
+            let pads;
+            try { pads = navigator.getGamepads(); } catch (e) { return; }
+            if (!pads) return;
+            let menuCombo = false, quitCombo = false, titleCombo = false;
+            for (let i = 0; i < pads.length; i++) {
+                const g = pads[i];
+                if (!g || !g.buttons || g.buttons.length < 10) continue;
+                const selBtn = !!(g.buttons[8] && g.buttons[8].pressed);
+                if (!selBtn) continue;
+                if (g.buttons[9] && g.buttons[9].pressed) quitCombo = true;
+                if (g.buttons[2] && g.buttons[2].pressed) menuCombo = true;
+                if (g.buttons[3] && g.buttons[3].pressed) titleCombo = true;
+            }
+            if (quitCombo && !prevQuitCombo) {
+                if (window.Input) Input.clear();
+                quitGame();
+            } else if (menuCombo && !prevMenuCombo) {
+                if (window.Input) Input.clear();
+                command("menu");
+            } else if (titleCombo && !prevTitleCombo) {
+                if (window.Input) Input.clear();
+                command("title");
+            }
+            prevQuitCombo = quitCombo;
+            prevMenuCombo = menuCombo;
+            prevTitleCombo = titleCombo;
+        }, 80);
+    }
+
+    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+})();

@@ -81,6 +81,14 @@ const TARGETS = [
     ],
   },
   {
+    out: 'patches/PocketMZ_Menu.js',
+    parts: [
+      'patches/src/menu/00-header.js',
+      'patches/src/menu/10-cheats-speed.js',
+      'patches/src/menu/20-menu-ui.js',
+    ],
+  },
+  {
     out: 'beta/pmzrun.js',
     parts: [
       'beta/src/00-config-mem.js',

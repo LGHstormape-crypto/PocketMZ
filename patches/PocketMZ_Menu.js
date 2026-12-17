@@ -1,6 +1,6 @@
 /*:
  * @target MZ
- * @plugindesc PocketMZ in-game menu (Select + X): frame rate, speed, FPS, volume, render scale, smooth scaling, runtime switch, key mapping, save backups.
+ * @plugindesc PocketMZ in-game menu (Select + X): frame rate, speed, FPS, volume, render scale, smooth scaling, runtime switch, key mapping, save backups, cheats.
  * @author PocketMZ (GPL-3.0-only)
  *
  * @help
@@ -41,6 +41,15 @@
         stickMouse: "マウスポインタ", stickArrows: "矢印キー", none: "なし", arrows: "矢印キー",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
         reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
+        cheats: "補助 / チート", cheatTab: "カテゴリ",
+        cheatTabs: ["速度・補助", "戦闘・生存", "探索・救済", "所持品・強化"],
+        fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
+        dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
+        noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
+        forceSave: "どこでもセーブ", openDebug: "スイッチ/変数デバッグ",
+        gold10k: "所持金 +10,000", gold100k: "所持金 +100,000", goldMax: "所持金 999,999",
+        lv1: "全員レベル +1", lv5: "全員レベル +5", items10: "消費アイテム全 +10", equips1: "武器・防具全 +1",
+        cheatDone: "適用しました", cheatMapOnly: "マップ画面でのみ使用できます", cheatNoDebug: "デバッグ画面を開けません", cheatNoParty: "ゲーム開始後に使用できます",
         km: { enter: "決定", esc: "キャンセル/メニュー", shift: "ダッシュ", pageup: "前のページ", pagedown: "次のページ",
               z: "決定", x: "キャンセル", space: "決定", mouse_left: "マウス左", mouse_right: "マウス右", nothing: "なし" }
     } : ui.startsWith("en") ? {
@@ -58,6 +67,15 @@
         stickMouse: "Mouse pointer", stickArrows: "Arrow keys", none: "Nothing", arrows: "Arrow keys",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
         reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
+        cheats: "Assist / Cheats", cheatTab: "Category",
+        cheatTabs: ["Speed & Assist", "Battle & Survival", "Explore & Unstuck", "Resources"],
+        fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
+        dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
+        noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
+        forceSave: "Force save anywhere", openDebug: "Open switch/var debug",
+        gold10k: "Gold +10,000", gold100k: "Gold +100,000", goldMax: "Gold 999,999",
+        lv1: "Party level +1", lv5: "Party level +5", items10: "All consumables +10", equips1: "All weapons/armors +1",
+        cheatDone: "Applied", cheatMapOnly: "Only available on Scene_Map", cheatNoDebug: "Debug scene unavailable", cheatNoParty: "Start a game first",
         km: { enter: "OK", esc: "Cancel/Menu", shift: "Dash", pageup: "Prev page", pagedown: "Next page",
               z: "OK", x: "Cancel", space: "OK", mouse_left: "Mouse left", mouse_right: "Mouse right", nothing: "Nothing" }
     } : {
@@ -75,6 +93,15 @@
         stickMouse: "鼠标指针", stickArrows: "方向键", none: "无", arrows: "方向键",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
         reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
+        cheats: "辅助 / 金手指", cheatTab: "分类",
+        cheatTabs: ["速度与辅助", "战斗与生存", "探索与防卡关", "资源修改"],
+        fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
+        dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
+        noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
+        forceSave: "随时强制存档", openDebug: "打开开关/变量调试",
+        gold10k: "金钱 +10,000", gold100k: "金钱 +100,000", goldMax: "金钱 999,999",
+        lv1: "全员等级 +1", lv5: "全员等级 +5", items10: "全消耗道具 +10", equips1: "全武器防具 +1",
+        cheatDone: "已应用", cheatMapOnly: "仅限地图场景使用", cheatNoDebug: "当前不可打开调试菜单", cheatNoParty: "请先进入游戏",
         km: { enter: "确定", esc: "取消/菜单", shift: "冲刺", pageup: "上一页", pagedown: "下一页",
               z: "确定", x: "取消", space: "确定", mouse_left: "鼠标左键", mouse_right: "鼠标右键", nothing: "无" }
     };
@@ -108,8 +135,7 @@
         try { fs.writeFileSync(SETTINGS + ".tmp", JSON.stringify(diskSet, null, 1)); fs.renameSync(SETTINGS + ".tmp", SETTINGS); } catch (e) {}
     };
     let speed = 1;
-    // runtime (auto | beta | nw): per game in pocketmz.json ("runtime"), else the global default in settings.json, else auto. The launcher (pocketmz-run.sh) passes
-    // POCKETMZ_RT_NOW (the runtime running now), POCKETMZ_RT_GLOBAL (global default) and POCKETMZ_BETA_INST (1 = β installed): /storage is not visible in the game's root.
+    // runtime (auto | beta | nw): per game in pocketmz.json ("runtime"), else the global default in settings.json, else auto.
     const HAS_NW = penv.POCKETMZ_NW_INST !== "0";
     const RT_OPTS = HAS_NW ? ["nw", "beta", "auto"] : ["beta"];
     const rtEff = () => {
@@ -123,36 +149,10 @@
         return [now ? L.rtNow + rtName(now) : "", rtChanged ? L.rtNext : "", v !== "nw" && penv.POCKETMZ_BETA_INST === "0" ? L.rtNoBeta : ""].filter(Boolean).join("  ·  ");
     };
 
-    // pause / speed. MZ: SceneManager.update runs determineRepeatNumber() updates per frame.
-    // MV 1.6 has no such function: updateMain calls updateInputData + changeScene + updateScene
-    // in a fixed-step loop and then renderScene (so the picture stays); wrap those two instead.
     let open = false;
-    // F2 hotkeys (section at the end): F2+A pause, F2+L1 half speed, F2+R1 held = fast forward
     let paused = false, slow = false, ff = false, slowTick = 0, f2Held = false, f2Timer = null;
     const FF_SPEED = 3;
-    if (IS_MZ) {
-        const _repeat = SceneManager.determineRepeatNumber;
-        SceneManager.determineRepeatNumber = function() {
-            const n = _repeat.apply(this, arguments);
-            if (open || paused) return 0;
-            if (slow && (slowTick ^= 1)) return 0;
-            const m = ff ? FF_SPEED : speed;
-            return m > 1 && n > 0 ? n * m : n;
-        };
-    } else {
-        const _updateScene = SceneManager.updateScene;
-        SceneManager.updateScene = function() {
-            if (open || paused) return;
-            if (slow && (slowTick ^= 1)) return;
-            const m = ff ? FF_SPEED : speed;
-            for (let i = 0; i < m; i++) _updateScene.apply(this, arguments);
-        };
-        const _updateInput = SceneManager.updateInputData;
-        SceneManager.updateInputData = function() {
-            if (open || paused) return;
-            return _updateInput.apply(this, arguments);
-        };
-    }
+
     // WebAudio.setMasterVolume exists in MZ and MV 1.6 (same code)
     const applyVolume = () => { if (window.WebAudio && WebAudio.setMasterVolume) WebAudio.setMasterVolume(set.volume / 100); };
     const _initAudio = window.WebAudio && WebAudio.initialize;
@@ -194,10 +194,22 @@
         "#pmzMenu .note{margin-top:6px;font-size:12px;color:#9aa3b5}" +
         "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
 
+    const toast = (() => {
+        let box = null, timer = null;
+        return text => {
+            if (!box) {
+                box = document.createElement("div");
+                box.style.cssText = "position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:45;padding:4px 12px;font:14px 'Noto Sans CJK JP','Noto Sans CJK SC',sans-serif;color:#fff;background:rgba(0,0,0,.7);border-radius:4px;pointer-events:none";
+                document.body.appendChild(box);
+            }
+            box.textContent = text; box.hidden = false;
+            clearTimeout(timer); timer = setTimeout(() => { box.hidden = true; }, 1500);
+        };
+    })();
+
     // save backups: <thin copy>/save-backups/<YYYYmmdd-HHMMSS>/ (pocketmz-run.sh makes one at each
     // start when the saves changed, keeps 5); restoring backs up the current saves first
     const BKDIR = fs && APPDIR ? path.join(APPDIR, "save-backups") : null;
-    // MZ: fileDirectoryPath(); MV: localFileDirectoryPath() (nw.js only)
     const saveDir = () => {
         try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
     };
@@ -228,8 +240,41 @@
         fs.mkdirSync(dir, { recursive: true });
         for (const f of fs.readdirSync(dir)) { const p1 = path.join(dir, f); if (fs.statSync(p1).isFile()) fs.unlinkSync(p1); }
         copyDir(path.join(BKDIR, b.name), dir);
-        // MZ caches the global info; MV 1.6 reads global.rpgsave on every call (nothing cached)
         if (IS_MZ && DataManager.loadGlobalInfo) DataManager.loadGlobalInfo();
+    };
+    let preCheatSnapDone = false;
+    const triggerPreCheatSnapshot = () => {
+        if (preCheatSnapDone) return false;
+        preCheatSnapDone = true;
+        if (!fs || !BKDIR) return false;
+        const dir = saveDir();
+        if (!dir) return false;
+        const dst = path.join(BKDIR, stamp() + "-pre-cheat");
+        const notify = () => {
+            const custom = window.PMZ_CHEATS && window.PMZ_CHEATS._onPreCheat;
+            if (typeof custom === "function") { try { custom(dst); } catch (e) {} }
+        };
+        setTimeout(() => {
+            try {
+                if (!fs.existsSync(dir)) { notify(); return; }
+                const files = fs.readdirSync(dir).filter(f => {
+                    try { return fs.statSync(path.join(dir, f)).isFile(); } catch (e) { return false; }
+                });
+                if (!files.length) { notify(); return; }
+                if (fs.promises && typeof fs.promises.mkdir === "function" && typeof fs.promises.copyFile === "function") {
+                    fs.promises.mkdir(dst, { recursive: true }).then(() =>
+                        Promise.all(files.map(f => fs.promises.copyFile(path.join(dir, f), path.join(dst, f))))
+                    ).then(notify, e => { console.warn("PocketMZ pre-cheat snapshot", e); notify(); });
+                } else {
+                    copyDir(dir, dst);
+                    notify();
+                }
+            } catch (e) {
+                console.warn("PocketMZ pre-cheat snapshot", e);
+                notify();
+            }
+        }, 0);
+        return true;
     };
     const sceneIs = name => { const s = window.SceneManager && SceneManager._scene; return !!(s && window[name] && s instanceof window[name]); };
     const autoSaveFile = () => {
@@ -255,8 +300,297 @@
         doAutoSave();
         try { nw.App.quit(); } catch (err) { window.close(); }
     };
+// --- module: patches/src/menu/10-cheats-speed.js ---
+    // Logic speed (1x/2x/3x/4x), safe dialogue fast-forward, battle/survival/explore/resource cheats.
+    const SPEED_OPTS = [1, 2, 3, 4];
+    const DMG_OPTS = [1, 2, 5, 10, 999999];
+    const MULT_OPTS = [1, 2, 5, 10];
+    const MOVE_OPTS = [0, 1, 2];
 
-    // key mapping: <thin copy>/pocketmz.gptk, always written complete (gptokeyb .gptk format)
+    const cheats = {
+        fastForward: false,
+        godMode: false,
+        infMp: false,
+        dmgMult: 1,
+        expMult: 1,
+        goldMult: 1,
+        noclip: false,
+        moveBoost: 0,
+        noEncounter: false,
+    };
+
+    // Logic-only speed: multiplies update steps while keeping renderScene 1x per frame.
+    if (window.SceneManager) {
+        if (IS_MZ && typeof SceneManager.determineRepeatNumber === "function") {
+            const _repeat = SceneManager.determineRepeatNumber;
+            SceneManager.determineRepeatNumber = function() {
+                const n = _repeat.apply(this, arguments);
+                if (open || paused || !this._scene) return 0;
+                if (slow && (slowTick ^= 1)) return 0;
+                const m = ff ? FF_SPEED : speed;
+                return m > 1 && n > 0 ? n * m : n;
+            };
+            if (typeof SceneManager.updateScene === "function") {
+                const _mzUpdateScene = SceneManager.updateScene;
+                SceneManager.updateScene = function() {
+                    if (open || paused || !this._scene) return;
+                    return _mzUpdateScene.apply(this, arguments);
+                };
+            }
+        } else if (typeof SceneManager.updateScene === "function") {
+            const _updateScene = SceneManager.updateScene;
+            SceneManager.updateScene = function() {
+                if (open || paused || !this._scene) return;
+                if (slow && (slowTick ^= 1)) return;
+                const m = ff ? FF_SPEED : speed;
+                for (let i = 0; i < m; i++) {
+                    if (open || paused || !this._scene) break;
+                    if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
+                    _updateScene.apply(this, arguments);
+                }
+            };
+            if (typeof SceneManager.updateInputData === "function") {
+                const _updateInput = SceneManager.updateInputData;
+                SceneManager.updateInputData = function() {
+                    if (open || paused) return;
+                    return _updateInput.apply(this, arguments);
+                };
+            }
+        }
+    }
+
+    // Safe dialogue fast-forward: skips typewriter & advances normal messages, stops on interactive prompts.
+    const isInteractivePromptActive = win => {
+        if (win) {
+            if (win._choiceWindow && win._choiceWindow.active) return true;
+            if (win._numberWindow && win._numberWindow.active) return true;
+            if (win._itemWindow && win._itemWindow.active) return true;
+        }
+        const sc = window.SceneManager && SceneManager._scene;
+        const mw = sc && sc._messageWindow;
+        if (mw) {
+            if (mw._choiceWindow && mw._choiceWindow.active) return true;
+            if (mw._numberWindow && mw._numberWindow.active) return true;
+            if (mw._itemWindow && mw._itemWindow.active) return true;
+        }
+        if (window.$gameMessage) {
+            if (typeof $gameMessage.isChoice === "function" && $gameMessage.isChoice()) return true;
+            if (typeof $gameMessage.isNumberInput === "function" && $gameMessage.isNumberInput()) return true;
+            if (typeof $gameMessage.isItemChoice === "function" && $gameMessage.isItemChoice()) return true;
+        }
+        return false;
+    };
+    if (window.Window_Message && Window_Message.prototype) {
+        const WM = Window_Message.prototype;
+        if (typeof WM.updateShowFast === "function") {
+            const _updateShowFast = WM.updateShowFast;
+            WM.updateShowFast = function() {
+                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                return _updateShowFast.apply(this, arguments);
+            };
+        } else if (typeof WM.updateMessage === "function") {
+            const _updateMessage = WM.updateMessage;
+            WM.updateMessage = function() {
+                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                return _updateMessage.apply(this, arguments);
+            };
+        }
+        if (typeof WM.isTriggered === "function") {
+            const _isTriggered = WM.isTriggered;
+            WM.isTriggered = function() {
+                if (cheats.fastForward && this.pause && !isInteractivePromptActive(this)) return true;
+                return _isTriggered.apply(this, arguments);
+            };
+        }
+    }
+
+    // Battle & survival hooks
+    if (window.Game_Battler && Game_Battler.prototype) {
+        const GB = Game_Battler.prototype;
+        if (typeof GB.gainHp === "function") {
+            const _gainHp = GB.gainHp;
+            GB.gainHp = function(value) {
+                if (cheats.godMode && this.isActor && this.isActor() && value < 0) value = 0;
+                return _gainHp.call(this, value);
+            };
+        }
+        if (typeof GB.addState === "function") {
+            const _addState = GB.addState;
+            GB.addState = function(stateId) {
+                if (cheats.godMode && this.isActor && this.isActor() &&
+                        typeof this.deathStateId === "function" && stateId === this.deathStateId()) {
+                    return;
+                }
+                return _addState.apply(this, arguments);
+            };
+        }
+        if (typeof GB.gainMp === "function") {
+            const _gainMp = GB.gainMp;
+            GB.gainMp = function(value) {
+                if (cheats.infMp && this.isActor && this.isActor() && value < 0) value = 0;
+                return _gainMp.call(this, value);
+            };
+        }
+    }
+    if (window.Game_BattlerBase && Game_BattlerBase.prototype && typeof Game_BattlerBase.prototype.paySkillCost === "function") {
+        const _paySkillCost = Game_BattlerBase.prototype.paySkillCost;
+        Game_BattlerBase.prototype.paySkillCost = function(skill) {
+            if (cheats.infMp && this.isActor && this.isActor()) {
+                const prevMp = this._mp;
+                const r = _paySkillCost.apply(this, arguments);
+                if (this._mp < prevMp) this._mp = prevMp;
+                return r;
+            }
+            return _paySkillCost.apply(this, arguments);
+        };
+    }
+    if (window.Game_Action && Game_Action.prototype && typeof Game_Action.prototype.executeDamage === "function") {
+        const _executeDamage = Game_Action.prototype.executeDamage;
+        Game_Action.prototype.executeDamage = function(target, value) {
+            if (cheats.dmgMult !== 1 && value > 0 && this.subject && this.subject() &&
+                    this.subject().isActor && this.subject().isActor() &&
+                    target && target.isEnemy && target.isEnemy()) {
+                value = cheats.dmgMult === 999999 ? Math.max(value, target.hp || 999999) : Math.round(value * cheats.dmgMult);
+            }
+            return _executeDamage.call(this, target, value);
+        };
+    }
+    if (window.Game_Troop && Game_Troop.prototype) {
+        if (typeof Game_Troop.prototype.expTotal === "function") {
+            const _expTotal = Game_Troop.prototype.expTotal;
+            Game_Troop.prototype.expTotal = function() {
+                const r = _expTotal.apply(this, arguments);
+                return cheats.expMult > 1 ? Math.round(r * cheats.expMult) : r;
+            };
+        }
+        if (typeof Game_Troop.prototype.goldTotal === "function") {
+            const _goldTotal = Game_Troop.prototype.goldTotal;
+            Game_Troop.prototype.goldTotal = function() {
+                const r = _goldTotal.apply(this, arguments);
+                return cheats.goldMult > 1 ? Math.round(r * cheats.goldMult) : r;
+            };
+        }
+    }
+
+    // Exploration & anti-stuck hooks
+    if (window.Game_Player && Game_Player.prototype) {
+        const GP = Game_Player.prototype;
+        if (typeof GP.isThrough === "function") {
+            const _isThrough = GP.isThrough;
+            GP.isThrough = function() {
+                if (cheats.noclip) return true;
+                return _isThrough.apply(this, arguments);
+            };
+        }
+        if (typeof GP.realMoveSpeed === "function") {
+            const _realMoveSpeed = GP.realMoveSpeed;
+            GP.realMoveSpeed = function() {
+                const base = _realMoveSpeed.apply(this, arguments);
+                return cheats.moveBoost > 0 ? Math.min(6, base + cheats.moveBoost) : base;
+            };
+        }
+        if (typeof GP.canEncounter === "function") {
+            const _canEncounter = GP.canEncounter;
+            GP.canEncounter = function() {
+                if (cheats.noEncounter) return false;
+                return _canEncounter.apply(this, arguments);
+            };
+        }
+    }
+
+    // Cheat actions
+    const fullHeal = () => {
+        if (!window.$gameParty || typeof $gameParty.members !== "function") { toast(L.cheatNoParty); return false; }
+        for (const m of $gameParty.members()) {
+            if (!m) continue;
+            if (typeof m.recoverAll === "function") m.recoverAll();
+            else {
+                if (typeof m.clearStates === "function") m.clearStates();
+                if (typeof m.setHp === "function") m.setHp(m.mhp);
+                if (typeof m.setMp === "function") m.setMp(m.mmp);
+            }
+            if (typeof m.setTp === "function") m.setTp(typeof m.maxTp === "function" ? m.maxTp() : 100);
+        }
+        toast(L.cheatDone);
+        return true;
+    };
+    const forceSave = () => {
+        if (!sceneIs("Scene_Map") || (window.$gameParty && $gameParty.inBattle && $gameParty.inBattle()) || typeof window.Scene_Save === "undefined") {
+            toast(L.cheatMapOnly);
+            return false;
+        }
+        triggerPreCheatSnapshot();
+        if (typeof hide === "function") hide();
+        SceneManager.push(Scene_Save);
+        return true;
+    };
+    const openDebug = () => {
+        if (!window.$gameSwitches || !window.$gameVariables || typeof window.Scene_Debug === "undefined" || !window.SceneManager || !SceneManager._scene) {
+            toast(L.cheatNoDebug);
+            return false;
+        }
+        triggerPreCheatSnapshot();
+        if (typeof hide === "function") hide();
+        SceneManager.push(Scene_Debug);
+        return true;
+    };
+    const addGold = (amt, setMax) => {
+        if (!window.$gameParty || typeof $gameParty.gainGold !== "function") { toast(L.cheatNoParty); return false; }
+        triggerPreCheatSnapshot();
+        const delta = setMax ? Math.max(0, 999999 - (typeof $gameParty.gold === "function" ? $gameParty.gold() : 0)) : amt;
+        $gameParty.gainGold(delta);
+        toast(L.cheatDone);
+        return true;
+    };
+    const addPartyLevel = delta => {
+        if (!window.$gameParty || typeof $gameParty.members !== "function" || !$gameParty.members().length) { toast(L.cheatNoParty); return false; }
+        triggerPreCheatSnapshot();
+        for (const a of $gameParty.members()) {
+            if (a && typeof a.changeLevel === "function") a.changeLevel((a.level | 0) + delta, false);
+        }
+        toast(L.cheatDone);
+        return true;
+    };
+    const grantConsumables = qty => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !Array.isArray(window.$dataItems)) { toast(L.cheatNoParty); return 0; }
+        triggerPreCheatSnapshot();
+        let n = 0;
+        for (let i = 1; i < $dataItems.length; i++) {
+            const it = $dataItems[i];
+            if (!it || !it.name || !String(it.name).trim()) continue;
+            if (it.itypeId !== undefined && it.itypeId !== 1) continue;
+            $gameParty.gainItem(it, qty);
+            n++;
+        }
+        toast(L.cheatDone);
+        return n;
+    };
+    const grantEquips = qty => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function") { toast(L.cheatNoParty); return 0; }
+        triggerPreCheatSnapshot();
+        let n = 0;
+        for (const list of [window.$dataWeapons, window.$dataArmors]) {
+            if (!Array.isArray(list)) continue;
+            for (let i = 1; i < list.length; i++) {
+                const it = list[i];
+                if (!it || !it.name || !String(it.name).trim()) continue;
+                $gameParty.gainItem(it, qty);
+                n++;
+            }
+        }
+        toast(L.cheatDone);
+        return n;
+    };
+
+    window.PMZ_CHEATS = {
+        state: cheats,
+        actions: { fullHeal, forceSave, openDebug, addGold, addPartyLevel, grantConsumables, grantEquips },
+        triggerPreCheatSnapshot,
+        isPreCheatDone: () => preCheatSnapDone,
+        setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },
+        getSpeed: () => speed,
+        _onPreCheat: null,
+    };
     const GP_ORDER = ["back", "start", "a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "up", "down", "left", "right",
         "left_analog_up", "left_analog_down", "left_analog_left", "left_analog_right",
         "right_analog_up", "right_analog_down", "right_analog_left", "right_analog_right"];
@@ -336,11 +670,12 @@
         writeGptk();
     };
 
-    // pages: main | backups | keymap | askQuit | askRestore | askReset | msg
-    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, backups = [], pick = null, message = "";
+    // pages: main | cheats | backups | keymap | askQuit | askRestore | askReset | msg | prebuild
+    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
     let r1Held = false;
     const items = () => [
         { k: "resume", label: L.resume },
+        { k: "cheats", label: L.cheats },
         { k: "fps", label: L.fps, v: (ConfigManager.gkdFrameRate === 60 ? 60 : 30) + " fps" },
         { k: "speed", label: L.speed, v: "×" + speed },
         { k: "showFps", label: L.showFps, v: set.showFps ? L.on : L.off },
@@ -359,6 +694,41 @@
         { k: "backups", label: L.backups },
         { k: "quit", label: L.quit }
     ];
+    const cheatItems = () => {
+        const head = { k: "_tab", label: L.cheatTab, v: L.cheatTabs[cheatTab] };
+        if (cheatTab === 0) return [
+            head,
+            { k: "speed", label: L.speed, v: "×" + speed },
+            { k: "fastForward", label: L.fastForward, v: cheats.fastForward ? L.on : L.off },
+        ];
+        if (cheatTab === 1) return [
+            head,
+            { k: "fullHeal", label: L.fullHeal, act: true },
+            { k: "godMode", label: L.godMode, v: cheats.godMode ? L.on : L.off },
+            { k: "infMp", label: L.infMp, v: cheats.infMp ? L.on : L.off },
+            { k: "dmgMult", label: L.dmgMult, v: cheats.dmgMult >= 999999 ? L.oneHit : "×" + cheats.dmgMult },
+            { k: "expMult", label: L.expMult, v: "×" + cheats.expMult },
+            { k: "goldMult", label: L.goldMult, v: "×" + cheats.goldMult },
+        ];
+        if (cheatTab === 2) return [
+            head,
+            { k: "noclip", label: L.noclip, v: cheats.noclip ? L.on : L.off },
+            { k: "moveBoost", label: L.moveBoost, v: cheats.moveBoost ? "+" + cheats.moveBoost : L.moveNormal },
+            { k: "noEncounter", label: L.noEncounter, v: cheats.noEncounter ? L.on : L.off },
+            { k: "forceSave", label: L.forceSave, act: true },
+            { k: "openDebug", label: L.openDebug, act: true },
+        ];
+        return [
+            head,
+            { k: "gold10k", label: L.gold10k, act: true },
+            { k: "gold100k", label: L.gold100k, act: true },
+            { k: "goldMax", label: L.goldMax, act: true },
+            { k: "lv1", label: L.lv1, act: true },
+            { k: "lv5", label: L.lv5, act: true },
+            { k: "items10", label: L.items10, act: true },
+            { k: "equips1", label: L.equips1, act: true },
+        ];
+    };
     // key mapping page: selectable rows first, then greyed fixed rows
     const keyItems = () => [
         ...EDIT.map(id => ({ k: id, label: BTN_LABEL[id] || id.toUpperCase(), v: keyLabel(gmap[id]) })),
@@ -370,36 +740,50 @@
         { label: L.dpad, v: L.arrows },
         { label: L.select + " / " + L.start, v: L.f2Note }
     ];
-    const row = (box, label, on, value, cls) => {
+    const row = (box, label, on, value, cls, idx) => {
         const r = document.createElement("div"); r.className = "row" + (on ? " sel" : "") + (cls ? " " + cls : "");
+        if (idx !== undefined) { if (!r.dataset) r.dataset = {}; r.dataset.idx = String(idx); }
         const a = document.createElement("span"); a.textContent = label; r.appendChild(a);
         if (value !== undefined) { const b = document.createElement("span"); b.className = "v"; b.textContent = value; r.appendChild(b); }
         box.appendChild(r);
     };
     const say = (box, t, cls) => { const q = document.createElement("div"); q.className = cls || "ask"; q.textContent = t; box.appendChild(q); };
     const draw = () => {
+        if (!layer) return;
         const box = layer.firstChild;
         box.textContent = "";
         const h = document.createElement("h1");
-        h.textContent = page === "prebuild" ? L.prebuild : page === "backups" || page === "askRestore" ? L.backups : page === "keymap" || page === "askReset" ? L.keymap : L.title;
+        h.textContent = page === "prebuild" ? L.prebuild
+            : page === "cheats" ? L.cheats
+            : page === "backups" || page === "askRestore" ? L.backups
+            : page === "keymap" || page === "askReset" ? L.keymap
+            : L.title;
         box.appendChild(h);
         if (page === "askQuit" || page === "askRestore" || page === "askReset") {
             say(box, page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk) : page === "askReset" ? L.resetAsk : L.restoreAsk(pick.label));
-            row(box, L.no, !askYes);
-            row(box, page === "askQuit" ? L.yes : page === "askReset" ? L.resetYes : L.restore, askYes);
+            row(box, L.no, !askYes, undefined, undefined, 0);
+            row(box, page === "askQuit" ? L.yes : page === "askReset" ? L.resetYes : L.restore, askYes, undefined, undefined, 1);
         } else if (page === "msg") {
             say(box, message);
-            row(box, L.ok, true);
+            row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "prebuild") {
             say(box, L.prebuildNote, "note");
             say(box, prebuild.text);
-            if (prebuild.done) row(box, L.ok, true);
+            if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
             if (!backups.length) say(box, L.noBackups);
-            backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files)));
+            backups.slice(0, 7).forEach((b, i) => row(box, b.label + (b.name.includes("before-restore") ? " *" : ""), i === bsel, L.files(b.files), undefined, i));
+        } else if (page === "cheats") {
+            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
+            const clist = cheatItems();
+            if (csel >= clist.length) csel = clist.length - 1;
+            clist.forEach((it, i) => row(list, it.label, i === csel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            const s = list.querySelector(".row.sel");
+            if (csel === 0) list.scrollTop = 0;
+            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         } else if (page === "keymap") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
-            keyItems().forEach((it, i) => row(list, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined));
+            keyItems().forEach((it, i) => row(list, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
             fixedItems().forEach(it => row(list, it.label, false, it.v, "dim"));
             say(box, L.note1 + " " + L.note2, "note");
             const s = list.querySelector(".row.sel");
@@ -407,7 +791,7 @@
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
         } else {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);   // compact rows: the main page has too many rows for 480 px otherwise
-            items().forEach((it, i) => row(list, it.label, i === sel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined));
+            items().forEach((it, i) => row(list, it.label, i === sel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
             const n = rtNote(); if (n) say(box, n, "note");
             const s = list.querySelector(".row.sel");
             if (sel === 0) list.scrollTop = 0;
@@ -420,15 +804,37 @@
             document.head.appendChild(css);
             layer = document.createElement("div"); layer.id = "pmzMenu";
             layer.appendChild(document.createElement("div")).className = "box";
+            if (layer.addEventListener) layer.addEventListener("click", e => {
+                if (!open) return;
+                if (e.target === layer) {
+                    if (page === "main") hide();
+                    else { page = page === "askRestore" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    return;
+                }
+                const el = e.target && e.target.closest ? e.target.closest(".row") : null;
+                if (!el || el.dataset.idx === undefined) return;
+                const idx = parseInt(el.dataset.idx, 10);
+                if (!isFinite(idx)) return;
+                if (page === "main") sel = idx;
+                else if (page === "cheats") csel = idx;
+                else if (page === "keymap") ksel = idx;
+                else if (page === "backups") bsel = idx;
+                else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
+            });
             document.body.appendChild(layer);
         }
         open = true; sel = 0; page = "main"; layer.hidden = false; r1Held = false; draw();
         if (window.Input) Input.clear();
     };
     const hide = () => { open = false; if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    const cycleOpt = (arr, cur, d) => {
+        const i = arr.indexOf(cur);
+        return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
+    };
     const change = (k, d) => {
         if (k === "fps") { ConfigManager.gkdFrameRate = ConfigManager.gkdFrameRate === 60 ? 30 : 60; ConfigManager._gkdUserChangedFps = true; ConfigManager._gkdSavedFrameRate = ConfigManager.gkdFrameRate; try { ConfigManager.save(); } catch (e) {} }
-        else if (k === "speed") speed = ((speed - 1 + (d || 1) + 3) % 3) + 1;          // 1 -> 2 -> 3 -> 1
+        else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
         else if (k === "showFps") { set.showFps = !set.showFps; save("showFps"); fpsTick(); }
         else if (k === "volume") { set.volume = Math.max(0, Math.min(100, set.volume + (d || 1) * 10)); applyVolume(); save("volume"); }
         else if (k === "scale") { set.renderScale = set.renderScale === "off" ? "auto" : "off"; save("renderScale"); }
@@ -440,6 +846,32 @@
         else if (k === "stopES") { set.stopES = !set.stopES; save("stopES"); }
         else if (k === "runtime" && HAS_NW) { set.runtime = RT_OPTS[(RT_OPTS.indexOf(rtEff()) + (d || 1) + RT_OPTS.length) % RT_OPTS.length]; rtChanged = true; save("runtime"); }
         else if (k === "vmouse" && globalThis.__pmzVmouse) { globalThis.__pmzVmouse.toggle(); }
+    };
+    const cheatChange = (k, d, isSubmit) => {
+        if (k === "_tab") { cheatTab = (cheatTab + (d || 1) + 4) % 4; csel = 0; }
+        else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
+        else if (k === "fastForward") cheats.fastForward = !cheats.fastForward;
+        else if (k === "godMode") cheats.godMode = !cheats.godMode;
+        else if (k === "infMp") cheats.infMp = !cheats.infMp;
+        else if (k === "dmgMult") cheats.dmgMult = cycleOpt(DMG_OPTS, cheats.dmgMult, d);
+        else if (k === "expMult") cheats.expMult = cycleOpt(MULT_OPTS, cheats.expMult, d);
+        else if (k === "goldMult") cheats.goldMult = cycleOpt(MULT_OPTS, cheats.goldMult, d);
+        else if (k === "noclip") cheats.noclip = !cheats.noclip;
+        else if (k === "moveBoost") cheats.moveBoost = cycleOpt(MOVE_OPTS, cheats.moveBoost, d);
+        else if (k === "noEncounter") cheats.noEncounter = !cheats.noEncounter;
+        else if (isSubmit) {
+            if (k === "fullHeal") fullHeal();
+            else if (k === "forceSave") { if (forceSave()) { hide(); return true; } }
+            else if (k === "openDebug") { if (openDebug()) { hide(); return true; } }
+            else if (k === "gold10k") addGold(10000);
+            else if (k === "gold100k") addGold(100000);
+            else if (k === "goldMax") addGold(999999, true);
+            else if (k === "lv1") addPartyLevel(1);
+            else if (k === "lv5") addPartyLevel(5);
+            else if (k === "items10") grantConsumables(10);
+            else if (k === "equips1") grantEquips(1);
+        }
+        return false;
     };
     // one-time image precompile (PMZ_IMG.prebuild from PocketMZ_Handheld / HandheldMV): runs while
     // the menu is open (the game is paused), progress shown on its page
@@ -498,6 +930,22 @@
             else if (isOk(k) && n) { pick = backups[bsel]; page = "askRestore"; askYes = false; }
             draw(); return;
         }
+        if (page === "cheats") {
+            const list = cheatItems();
+            if (k === "ArrowUp") csel = (csel + list.length - 1) % list.length;
+            else if (k === "ArrowDown") csel = (csel + 1) % list.length;
+            else if (k === "PageUp" || k === "PageDown") { cheatTab = (cheatTab + (k === "PageUp" ? 3 : 1)) % 4; csel = 0; }
+            else if (k === "ArrowLeft" || k === "ArrowRight") {
+                const it = list[csel];
+                if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
+            }
+            else if (k === "Escape") page = "main";
+            else if (isOk(k)) {
+                const it = list[csel];
+                if (it && cheatChange(it.k, 1, true)) return;
+            }
+            draw(); return;
+        }
         if (page === "keymap") {
             const list = keyItems();
             const act = d => {
@@ -526,6 +974,7 @@
             const it = list[sel].k;
             if (it === "resume") { hide(); return; }
             if (it === "quit") { page = "askQuit"; askYes = false; }
+            else if (it === "cheats") { csel = 0; page = "cheats"; }
             else if (it === "keymap") { ksel = 0; page = "keymap"; }
             else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
             else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bsel = 0; page = "backups"; }
@@ -540,18 +989,6 @@
     }, true);
     window.addEventListener("blur", () => { r1Held = false; });
 
-    const toast = (() => {
-        let box = null, timer = null;
-        return text => {
-            if (!box) {
-                box = document.createElement("div");
-                box.style.cssText = "position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:45;padding:4px 12px;font:14px 'Noto Sans CJK JP','Noto Sans CJK SC',sans-serif;color:#fff;background:rgba(0,0,0,.7);border-radius:4px;pointer-events:none";
-                document.body.appendChild(box);
-            }
-            box.textContent = text; box.hidden = false;
-            clearTimeout(timer); timer = setTimeout(() => { box.hidden = true; }, 1500);
-        };
-    })();
     // one hint on the title screen + auto-load latest save when autosave is enabled
     let hinted = false, autoLoaded = false, autoTries = 0;
     const startAutoLoad = () => {
@@ -694,8 +1131,8 @@
             for (let i = 0; i < pads.length; i++) {
                 const g = pads[i];
                 if (!g || !g.buttons || g.buttons.length < 10) continue;
-                const sel = !!(g.buttons[8] && g.buttons[8].pressed);
-                if (!sel) continue;
+                const selBtn = !!(g.buttons[8] && g.buttons[8].pressed);
+                if (!selBtn) continue;
                 if (g.buttons[9] && g.buttons[9].pressed) quitCombo = true;
                 if (g.buttons[2] && g.buttons[2].pressed) menuCombo = true;
                 if (g.buttons[3] && g.buttons[3].pressed) titleCombo = true;
@@ -716,5 +1153,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

@@ -195,8 +195,8 @@ function testMvMenuBackupAndToggles() {
     ctx.window.PMZ_MENU.command('menu');
     assert.strictEqual(ctx.window.PMZ_MENU.state().open, true);
 
-    // Navigate to shader (index 9) and toggle to sharp, then compatMode (index 10)
-    for (let i = 0; i < 9; i++) sendKey('ArrowDown');
+    // Navigate to shader (index 10) and toggle to sharp, then compatMode (index 11)
+    for (let i = 0; i < 10; i++) sendKey('ArrowDown');
     sendKey('ArrowRight');
     assert.strictEqual(shaderApplied, 'sharp');
     sendKey('ArrowDown');

@@ -1,0 +1,290 @@
+    // Logic speed (1x/2x/3x/4x), safe dialogue fast-forward, battle/survival/explore/resource cheats.
+    const SPEED_OPTS = [1, 2, 3, 4];
+    const DMG_OPTS = [1, 2, 5, 10, 999999];
+    const MULT_OPTS = [1, 2, 5, 10];
+    const MOVE_OPTS = [0, 1, 2];
+
+    const cheats = {
+        fastForward: false,
+        godMode: false,
+        infMp: false,
+        dmgMult: 1,
+        expMult: 1,
+        goldMult: 1,
+        noclip: false,
+        moveBoost: 0,
+        noEncounter: false,
+    };
+
+    // Logic-only speed: multiplies update steps while keeping renderScene 1x per frame.
+    if (window.SceneManager) {
+        if (IS_MZ && typeof SceneManager.determineRepeatNumber === "function") {
+            const _repeat = SceneManager.determineRepeatNumber;
+            SceneManager.determineRepeatNumber = function() {
+                const n = _repeat.apply(this, arguments);
+                if (open || paused || !this._scene) return 0;
+                if (slow && (slowTick ^= 1)) return 0;
+                const m = ff ? FF_SPEED : speed;
+                return m > 1 && n > 0 ? n * m : n;
+            };
+            if (typeof SceneManager.updateScene === "function") {
+                const _mzUpdateScene = SceneManager.updateScene;
+                SceneManager.updateScene = function() {
+                    if (open || paused || !this._scene) return;
+                    return _mzUpdateScene.apply(this, arguments);
+                };
+            }
+        } else if (typeof SceneManager.updateScene === "function") {
+            const _updateScene = SceneManager.updateScene;
+            SceneManager.updateScene = function() {
+                if (open || paused || !this._scene) return;
+                if (slow && (slowTick ^= 1)) return;
+                const m = ff ? FF_SPEED : speed;
+                for (let i = 0; i < m; i++) {
+                    if (open || paused || !this._scene) break;
+                    if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
+                    _updateScene.apply(this, arguments);
+                }
+            };
+            if (typeof SceneManager.updateInputData === "function") {
+                const _updateInput = SceneManager.updateInputData;
+                SceneManager.updateInputData = function() {
+                    if (open || paused) return;
+                    return _updateInput.apply(this, arguments);
+                };
+            }
+        }
+    }
+
+    // Safe dialogue fast-forward: skips typewriter & advances normal messages, stops on interactive prompts.
+    const isInteractivePromptActive = win => {
+        if (win) {
+            if (win._choiceWindow && win._choiceWindow.active) return true;
+            if (win._numberWindow && win._numberWindow.active) return true;
+            if (win._itemWindow && win._itemWindow.active) return true;
+        }
+        const sc = window.SceneManager && SceneManager._scene;
+        const mw = sc && sc._messageWindow;
+        if (mw) {
+            if (mw._choiceWindow && mw._choiceWindow.active) return true;
+            if (mw._numberWindow && mw._numberWindow.active) return true;
+            if (mw._itemWindow && mw._itemWindow.active) return true;
+        }
+        if (window.$gameMessage) {
+            if (typeof $gameMessage.isChoice === "function" && $gameMessage.isChoice()) return true;
+            if (typeof $gameMessage.isNumberInput === "function" && $gameMessage.isNumberInput()) return true;
+            if (typeof $gameMessage.isItemChoice === "function" && $gameMessage.isItemChoice()) return true;
+        }
+        return false;
+    };
+    if (window.Window_Message && Window_Message.prototype) {
+        const WM = Window_Message.prototype;
+        if (typeof WM.updateShowFast === "function") {
+            const _updateShowFast = WM.updateShowFast;
+            WM.updateShowFast = function() {
+                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                return _updateShowFast.apply(this, arguments);
+            };
+        } else if (typeof WM.updateMessage === "function") {
+            const _updateMessage = WM.updateMessage;
+            WM.updateMessage = function() {
+                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                return _updateMessage.apply(this, arguments);
+            };
+        }
+        if (typeof WM.isTriggered === "function") {
+            const _isTriggered = WM.isTriggered;
+            WM.isTriggered = function() {
+                if (cheats.fastForward && this.pause && !isInteractivePromptActive(this)) return true;
+                return _isTriggered.apply(this, arguments);
+            };
+        }
+    }
+
+    // Battle & survival hooks
+    if (window.Game_Battler && Game_Battler.prototype) {
+        const GB = Game_Battler.prototype;
+        if (typeof GB.gainHp === "function") {
+            const _gainHp = GB.gainHp;
+            GB.gainHp = function(value) {
+                if (cheats.godMode && this.isActor && this.isActor() && value < 0) value = 0;
+                return _gainHp.call(this, value);
+            };
+        }
+        if (typeof GB.addState === "function") {
+            const _addState = GB.addState;
+            GB.addState = function(stateId) {
+                if (cheats.godMode && this.isActor && this.isActor() &&
+                        typeof this.deathStateId === "function" && stateId === this.deathStateId()) {
+                    return;
+                }
+                return _addState.apply(this, arguments);
+            };
+        }
+        if (typeof GB.gainMp === "function") {
+            const _gainMp = GB.gainMp;
+            GB.gainMp = function(value) {
+                if (cheats.infMp && this.isActor && this.isActor() && value < 0) value = 0;
+                return _gainMp.call(this, value);
+            };
+        }
+    }
+    if (window.Game_BattlerBase && Game_BattlerBase.prototype && typeof Game_BattlerBase.prototype.paySkillCost === "function") {
+        const _paySkillCost = Game_BattlerBase.prototype.paySkillCost;
+        Game_BattlerBase.prototype.paySkillCost = function(skill) {
+            if (cheats.infMp && this.isActor && this.isActor()) {
+                const prevMp = this._mp;
+                const r = _paySkillCost.apply(this, arguments);
+                if (this._mp < prevMp) this._mp = prevMp;
+                return r;
+            }
+            return _paySkillCost.apply(this, arguments);
+        };
+    }
+    if (window.Game_Action && Game_Action.prototype && typeof Game_Action.prototype.executeDamage === "function") {
+        const _executeDamage = Game_Action.prototype.executeDamage;
+        Game_Action.prototype.executeDamage = function(target, value) {
+            if (cheats.dmgMult !== 1 && value > 0 && this.subject && this.subject() &&
+                    this.subject().isActor && this.subject().isActor() &&
+                    target && target.isEnemy && target.isEnemy()) {
+                value = cheats.dmgMult === 999999 ? Math.max(value, target.hp || 999999) : Math.round(value * cheats.dmgMult);
+            }
+            return _executeDamage.call(this, target, value);
+        };
+    }
+    if (window.Game_Troop && Game_Troop.prototype) {
+        if (typeof Game_Troop.prototype.expTotal === "function") {
+            const _expTotal = Game_Troop.prototype.expTotal;
+            Game_Troop.prototype.expTotal = function() {
+                const r = _expTotal.apply(this, arguments);
+                return cheats.expMult > 1 ? Math.round(r * cheats.expMult) : r;
+            };
+        }
+        if (typeof Game_Troop.prototype.goldTotal === "function") {
+            const _goldTotal = Game_Troop.prototype.goldTotal;
+            Game_Troop.prototype.goldTotal = function() {
+                const r = _goldTotal.apply(this, arguments);
+                return cheats.goldMult > 1 ? Math.round(r * cheats.goldMult) : r;
+            };
+        }
+    }
+
+    // Exploration & anti-stuck hooks
+    if (window.Game_Player && Game_Player.prototype) {
+        const GP = Game_Player.prototype;
+        if (typeof GP.isThrough === "function") {
+            const _isThrough = GP.isThrough;
+            GP.isThrough = function() {
+                if (cheats.noclip) return true;
+                return _isThrough.apply(this, arguments);
+            };
+        }
+        if (typeof GP.realMoveSpeed === "function") {
+            const _realMoveSpeed = GP.realMoveSpeed;
+            GP.realMoveSpeed = function() {
+                const base = _realMoveSpeed.apply(this, arguments);
+                return cheats.moveBoost > 0 ? Math.min(6, base + cheats.moveBoost) : base;
+            };
+        }
+        if (typeof GP.canEncounter === "function") {
+            const _canEncounter = GP.canEncounter;
+            GP.canEncounter = function() {
+                if (cheats.noEncounter) return false;
+                return _canEncounter.apply(this, arguments);
+            };
+        }
+    }
+
+    // Cheat actions
+    const fullHeal = () => {
+        if (!window.$gameParty || typeof $gameParty.members !== "function") { toast(L.cheatNoParty); return false; }
+        for (const m of $gameParty.members()) {
+            if (!m) continue;
+            if (typeof m.recoverAll === "function") m.recoverAll();
+            else {
+                if (typeof m.clearStates === "function") m.clearStates();
+                if (typeof m.setHp === "function") m.setHp(m.mhp);
+                if (typeof m.setMp === "function") m.setMp(m.mmp);
+            }
+            if (typeof m.setTp === "function") m.setTp(typeof m.maxTp === "function" ? m.maxTp() : 100);
+        }
+        toast(L.cheatDone);
+        return true;
+    };
+    const forceSave = () => {
+        if (!sceneIs("Scene_Map") || (window.$gameParty && $gameParty.inBattle && $gameParty.inBattle()) || typeof window.Scene_Save === "undefined") {
+            toast(L.cheatMapOnly);
+            return false;
+        }
+        triggerPreCheatSnapshot();
+        if (typeof hide === "function") hide();
+        SceneManager.push(Scene_Save);
+        return true;
+    };
+    const openDebug = () => {
+        if (!window.$gameSwitches || !window.$gameVariables || typeof window.Scene_Debug === "undefined" || !window.SceneManager || !SceneManager._scene) {
+            toast(L.cheatNoDebug);
+            return false;
+        }
+        triggerPreCheatSnapshot();
+        if (typeof hide === "function") hide();
+        SceneManager.push(Scene_Debug);
+        return true;
+    };
+    const addGold = (amt, setMax) => {
+        if (!window.$gameParty || typeof $gameParty.gainGold !== "function") { toast(L.cheatNoParty); return false; }
+        triggerPreCheatSnapshot();
+        const delta = setMax ? Math.max(0, 999999 - (typeof $gameParty.gold === "function" ? $gameParty.gold() : 0)) : amt;
+        $gameParty.gainGold(delta);
+        toast(L.cheatDone);
+        return true;
+    };
+    const addPartyLevel = delta => {
+        if (!window.$gameParty || typeof $gameParty.members !== "function" || !$gameParty.members().length) { toast(L.cheatNoParty); return false; }
+        triggerPreCheatSnapshot();
+        for (const a of $gameParty.members()) {
+            if (a && typeof a.changeLevel === "function") a.changeLevel((a.level | 0) + delta, false);
+        }
+        toast(L.cheatDone);
+        return true;
+    };
+    const grantConsumables = qty => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function" || !Array.isArray(window.$dataItems)) { toast(L.cheatNoParty); return 0; }
+        triggerPreCheatSnapshot();
+        let n = 0;
+        for (let i = 1; i < $dataItems.length; i++) {
+            const it = $dataItems[i];
+            if (!it || !it.name || !String(it.name).trim()) continue;
+            if (it.itypeId !== undefined && it.itypeId !== 1) continue;
+            $gameParty.gainItem(it, qty);
+            n++;
+        }
+        toast(L.cheatDone);
+        return n;
+    };
+    const grantEquips = qty => {
+        if (!window.$gameParty || typeof $gameParty.gainItem !== "function") { toast(L.cheatNoParty); return 0; }
+        triggerPreCheatSnapshot();
+        let n = 0;
+        for (const list of [window.$dataWeapons, window.$dataArmors]) {
+            if (!Array.isArray(list)) continue;
+            for (let i = 1; i < list.length; i++) {
+                const it = list[i];
+                if (!it || !it.name || !String(it.name).trim()) continue;
+                $gameParty.gainItem(it, qty);
+                n++;
+            }
+        }
+        toast(L.cheatDone);
+        return n;
+    };
+
+    window.PMZ_CHEATS = {
+        state: cheats,
+        actions: { fullHeal, forceSave, openDebug, addGold, addPartyLevel, grantConsumables, grantEquips },
+        triggerPreCheatSnapshot,
+        isPreCheatDone: () => preCheatSnapDone,
+        setSpeed: v => { if (SPEED_OPTS.includes(v)) speed = v; },
+        getSpeed: () => speed,
+        _onPreCheat: null,
+    };
