@@ -22,11 +22,25 @@ const PREC_HEADER = [
 function fragmentSource(mode) {
   if (mode === 'passthrough') {
     return [
+      '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+      'precision highp float;',
+      '#else',
       'precision mediump float;',
+      '#endif',
       'uniform sampler2D u_tex;',
+      'uniform vec2 uSrcSize;',
+      'uniform vec2 uDstSize;',
       'varying vec2 v_uv;',
       'void main() {',
-      '  gl_FragColor = texture2D(u_tex, v_uv);',
+      '  vec2 src = max(uSrcSize, vec2(1.0));',
+      '  vec2 texel = v_uv * src;',
+      '  vec2 i = floor(texel - 0.5);',
+      '  vec2 f = (texel - 0.5) - i;',
+      '  vec2 scale = max(uDstSize / src, vec2(1.0));',
+      '  vec2 sharpScale = max(scale * 1.5, vec2(2.0));',
+      '  vec2 w = clamp((f - 0.5) * sharpScale + 0.5, 0.0, 1.0);',
+      '  vec2 uv = (i + 0.5 + w) / src;',
+      '  gl_FragColor = texture2D(u_tex, uv);',
       '}',
     ].join('\n');
   }
@@ -108,7 +122,7 @@ function fragmentSource(mode) {
 function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
   let mode = 'off', shaderMode = 'off', scalePass = false, scaleSmooth = true;
   let fbo = 0, tex = 0, rb = 0, vbo = 0, ppVao = 0, prog = 0, vs = 0, fs = 0;
-  let uTex = -1, uTexSize = -1, uOutSize = -1;
+  let uTex = -1, uTexSize = -1, uOutSize = -1, uSrcSize = -1, uDstSize = -1;
   let texW = 0, texH = 0, texFilter = 0x2601, compiledMode = '';
 
   function currentVaoId(gl) {
@@ -131,7 +145,7 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
     if (vs) { try { pmz.deleteShader(vs); } catch (_) {} vs = 0; }
     if (fs) { try { pmz.deleteShader(fs); } catch (_) {} fs = 0; }
     texW = 0; texH = 0; compiledMode = '';
-    uTex = -1; uTexSize = -1; uOutSize = -1;
+    uTex = -1; uTexSize = -1; uOutSize = -1; uSrcSize = -1; uDstSize = -1;
     if (gl) {
       if (!gl._fb) {
         try { pmz.bindFramebuffer(0x8D40, 0); } catch (_) {}
@@ -203,6 +217,8 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       uTex = pmz.getUniformLocation(prog, 'u_tex');
       uTexSize = pmz.getUniformLocation(prog, 'u_texSize');
       uOutSize = pmz.getUniformLocation(prog, 'u_outSize');
+      uSrcSize = pmz.getUniformLocation(prog, 'uSrcSize');
+      uDstSize = pmz.getUniformLocation(prog, 'uDstSize');
       compiledMode = mode;
     }
     if (!fbo || texW !== cw || texH !== ch) {
@@ -228,6 +244,10 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       pmz.bindFramebuffer(0x8D40, fbo);
       pmz.framebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, tex, 0);
       pmz.framebufferRenderbuffer(0x8D40, 0x8D20, 0x8D41, rb);
+      const prevCc = Array.isArray(gl._clearColor) ? gl._clearColor : [0, 0, 0, 1];
+      if (typeof pmz.clearColor === 'function') pmz.clearColor(0, 0, 0, 1);
+      if (typeof pmz.clear === 'function') pmz.clear(0x4000 | 0x0400);
+      if (typeof pmz.clearColor === 'function') pmz.clearColor(prevCc[0], prevCc[1], prevCc[2], prevCc[3]);
 
       pmz.bindRenderbuffer(0x8D41, prevRb);
       pmz.bindTexture(0x0DE1, prevTex);
@@ -270,14 +290,6 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       if (!ensureResources(gl, cw, ch)) return false;
       if (!gl._fb) {
         pmz.bindFramebuffer(0x8D40, fbo);
-        const hasCap = typeof gl.isEnabled === 'function';
-        const wasSc = hasCap ? gl.isEnabled(0x0C11) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0C11) : false);
-        if (wasSc) pmz.disable(0x0C11);
-        const prevCc = Array.isArray(gl._clearColor) ? gl._clearColor : [0, 0, 0, 1];
-        if (typeof pmz.clearColor === 'function') pmz.clearColor(0, 0, 0, 1);
-        if (typeof pmz.clear === 'function') pmz.clear(0x4000 | 0x0400);
-        if (typeof pmz.clearColor === 'function') pmz.clearColor(prevCc[0], prevCc[1], prevCc[2], prevCc[3]);
-        if (wasSc) pmz.enable(0x0C11);
       }
       return true;
     },
@@ -346,6 +358,8 @@ function create({ pmz, getGL, getDrawable, onLog = () => {} }) {
       if (uTex >= 0) pmz.uniform1i(uTex, 0);
       if (uTexSize >= 0) pmz.uniform2f(uTexSize, cw, ch);
       if (uOutSize >= 0) pmz.uniform2f(uOutSize, m[2], m[3]);
+      if (uSrcSize >= 0) pmz.uniform2f(uSrcSize, cw, ch);
+      if (uDstSize >= 0) pmz.uniform2f(uDstSize, m[2], m[3]);
 
       const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
       const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);

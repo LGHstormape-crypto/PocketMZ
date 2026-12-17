@@ -425,8 +425,8 @@ function testPostPresentOverlayOrderAndFbo0() {
   // Verify 10-window-loop-probe.js calls overlayFrame AFTER pp.present() for BOTH DS and single-screen when ppActive is true
   assert.ok(/if\s*\(\s*!ppActive\s*\)\s*\{\s*try\s*\{\s*ovSwapped\s*=\s*!!overlayFrame\(drew,\s*tStart\)/.test(loopSrc),
     '10-window-loop-probe must skip pre-present overlayFrame when ppActive is true');
-  assert.ok(/if\s*\(\s*ppActive\s*&&\s*drew\s*\)\s*pp\.present\(\);\s*if\s*\(\s*ppActive\s*\)\s*\{[\s\S]*?overlayFrame\(drew,\s*tStart,\s*true\)/.test(loopSrc),
-    '10-window-loop-probe must run pp.present() before overlayFrame(drew, tStart, true) for all ppActive modes');
+  assert.ok(/if\s*\(\s*ppActive\s*\)\s*pp\.present\(\);\s*if\s*\(\s*ppActive\s*\)\s*\{[\s\S]*?overlayFrame\(drew,\s*tStart,\s*true\)/.test(loopSrc),
+    '10-window-loop-probe must run pp.present() before overlayFrame(drew, tStart, true) for all ppActive modes (even when !drew)');
 
   const pmz = makePmzTracker();
   const drawEvents = [];
@@ -537,10 +537,54 @@ function testPostPresentOverlayOrderAndFbo0() {
   }
 }
 
+// 7. Test anti-flicker (no beginFrame clear + always present before swap) and passthrough Sharp-Bilinear
+function testNoFlickerAndSharpBilinear() {
+  const pmz = makePmzTracker();
+  const texParams = [];
+  pmz.texParameteri = (t, p, v) => texParams.push([t, p, v]);
+  const { WebGLRenderingContext } = require(path.join(REPO, 'beta', 'pmzrt', 'webgl.js'));
+  const canvas = { width: 816, height: 624 };
+  const gl = new WebGLRenderingContext(canvas, {}, { pmz, drawableWidth: 1024, drawableHeight: 768, es3: true, hasVao: true });
+  const ppMod = require(path.join(REPO, 'beta', 'pmzrt', 'postproc.js'));
+
+  // A. Sharp-Bilinear shader source & GL_CLAMP_TO_EDGE
+  const fsrc = ppMod.fragmentSource('passthrough');
+  assert.ok(fsrc.includes('uSrcSize') && fsrc.includes('uDstSize'), 'passthrough must use uSrcSize/uDstSize');
+  assert.ok(fsrc.includes('clamp((f - 0.5) * sharpScale + 0.5, 0.0, 1.0)'), 'passthrough must implement sharp-bilinear interpolation');
+  assert.strictEqual((fsrc.match(/texture2D\s*\(/g) || []).length, 1, 'passthrough must use strictly 1 texture2D sample');
+  assert.ok(!fsrc.includes('OES_standard_derivatives') && !fsrc.includes('fwidth'), 'passthrough must not depend on OES_standard_derivatives');
+
+  const pp = ppMod.create({ pmz, getGL: () => gl, getDrawable: () => ({ width: 1024, height: 768 }), log: () => {}, env: { PMZ_SHADER: 'off' } });
+  pp.setScalePass(true, true);
+
+  // Frame 1: initial resource creation clears once, subsequent beginFrame does NOT clear FBO
+  assert.strictEqual(pp.beginFrame(), true);
+  assert.ok(texParams.some(x => x[1] === 0x2802 && x[2] === 0x812F), 'FBO texture must set TEXTURE_WRAP_S = GL_CLAMP_TO_EDGE');
+  assert.ok(texParams.some(x => x[1] === 0x2803 && x[2] === 0x812F), 'FBO texture must set TEXTURE_WRAP_T = GL_CLAMP_TO_EDGE');
+  assert.strictEqual(pp.present(), true);
+
+  // Frame 2 (!drew idle frame): beginFrame must emit 0 clear() calls so previous game frame stays intact in FBO
+  pmz.calls.length = 0;
+  assert.strictEqual(pp.beginFrame(), true);
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'clear').length, 0, 'beginFrame must not clear FBO before game draws');
+
+  // When swap WILL happen (!drew && ovPostNeed), pp.present() succeeds and draws the preserved FBO to FBO 0
+  pmz.calls.length = 0;
+  assert.strictEqual(pp.present(), true);
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'drawArrays').length, 1, 'pp.present() on !drew must redraw preserved FBO to FBO 0');
+
+  // Verify 10-window-loop-probe.js skips pp.present() when suppressEmptyDualSwap suppresses pmz.swap()
+  const loopSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '10-window-loop-probe.js'), 'utf8');
+  assert.ok(/if\s*\(\(drew\s*\|\|\s*ovSwapped\s*\|\|\s*dualDirty\s*\|\|\s*ovPostNeed\)\s*&&\s*!suppressEmptyDualSwap\)\s*\{\s*if\s*\(ppActive\)\s*pp\.present\(\)/.test(loopSrc),
+    '10-window-loop-probe must run pp.present() whenever swap is not suppressed, and skip when suppressed');
+  pp.dispose();
+}
+
 testWebglSoftStateAndPostproc();
 testRenderScaleMenuAndMV();
 testDualscreenModeACompositing();
 testOverlaySeparateFpsTexture();
 testLazyPostprocAndOvDrawDirect();
 testPostPresentOverlayOrderAndFbo0();
-console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, passthrough FBO, lazy postproc + host bridge, post-present FPS/FBO0, Mode A & ovDrawDirect 0 bufferSubData, GL soft-state cache)');
+testNoFlickerAndSharpBilinear();
+console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, sharp-bilinear passthrough, no-flicker FBO, lazy postproc + host bridge, post-present FPS/FBO0, Mode A & ovDrawDirect 0 bufferSubData)');

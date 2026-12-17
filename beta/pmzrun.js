@@ -734,7 +734,7 @@ function frameLoop() {
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
-        if (ppActive && drew) pp.present();
+        if (ppActive) pp.present();
         if (ppActive) {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
