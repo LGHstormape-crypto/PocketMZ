@@ -181,7 +181,20 @@
     ];
     const row = (box, label, on, value, cls, idx) => {
         const r = document.createElement("div"); r.className = "row" + (on ? " sel" : "") + (cls ? " " + cls : "");
-        if (idx !== undefined) { if (!r.dataset) r.dataset = {}; r.dataset.idx = String(idx); }
+        if (idx !== undefined) {
+            if (!r.dataset) r.dataset = {};
+            r.dataset.idx = String(idx);
+            r.onclick = e => {
+                if (e && e.stopPropagation) e.stopPropagation();
+                if (!open) return;
+                if (page === "main") sel = idx;
+                else if (page === "cheats") csel = idx;
+                else if (page === "keymap") ksel = idx;
+                else if (page === "backups") bsel = idx;
+                else if (page === "askQuit" || page === "askRestore" || page === "askReset") askYes = idx === 1;
+                onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
+            };
+        }
         const a = document.createElement("span"); a.textContent = label; r.appendChild(a);
         if (value !== undefined) { const b = document.createElement("span"); b.className = "v"; b.textContent = value; r.appendChild(b); }
         box.appendChild(r);
@@ -224,6 +237,13 @@
                 if (!btn.dataset) btn.dataset = {};
                 btn.dataset.nidx = String(i);
                 btn.textContent = nk.t;
+                btn.onclick = e => {
+                    if (e && e.stopPropagation) e.stopPropagation();
+                    if (!open || page !== "numpad") return;
+                    numCur = i;
+                    numPress(nk.k);
+                    draw();
+                };
                 grid.appendChild(btn);
             });
         } else if (page === "cheats") {
@@ -623,5 +643,5 @@
         }, 80);
     }
 
-    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
+    window.PMZ_MENU = { show, hide, settings: set, command, numpad: { press: numPress, tapIndex: i => { const ks = NUM_KEYS(); if (i >= 0 && i < ks.length) { numCur = i; numPress(ks[i].k); draw(); return true; } return false; }, value: numValue, clear: () => { numStr = ""; } }, state: () => ({ open, paused, slow, ff, f2Held, speed, page, cheatTab, numStr, numCur, handheldHotkeys: HANDHELD_HOTKEYS, log: hkLog.join(",") }) };
 })();

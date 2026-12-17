@@ -186,7 +186,7 @@ function create(opts) {
     if (isClickable(el)) hits.push({ el, x, y, w, h });
   }
 
-  function menu(layer, vp) {
+  function menu(layer, vp, hits) {
     ctx.fillStyle = 'rgba(10,12,16,0.72)'; ctx.fillRect(0, 0, W, H);
     const box = layer.children[0]; if (!box) return;
     const bw = Math.min(560, vp.w * 0.92), maxH = vp.h * 0.96, padX = 14, padY = 12, inner = bw - padX * 2 - 2;
@@ -195,6 +195,13 @@ function create(opts) {
       for (const el of list) {
         const c = cls(el), tag = el.tagName;
         if (tag === 'H1') { ctx.font = 'bold 17px ' + FONT; out.push({ k: 'h1', el, h: 23 + 8 }); }
+        else if (c.includes('numcur')) { out.push({ k: 'numcur', el, h: 20 }); }
+        else if (c.includes('numdisp')) { out.push({ k: 'numdisp', el, h: 40 }); }
+        else if (c.includes('numgrid')) {
+          const btns = (el.children || []).filter(ch => cls(ch).includes('numbtn'));
+          const rows = Math.max(1, Math.ceil(btns.length / 6));
+          out.push({ k: 'numgrid', el, btns, rows, h: rows * 34 + Math.max(0, rows - 1) * 5 + 6 });
+        }
         else if (c.includes('row')) {
           const small = el._inList; const fs = small ? 14 : 15, pv = small ? 3 : 6;
           out.push({ k: 'row', el, h: Math.round(fs * 1.45) + pv * 2, fs, pv, sel: c.includes('sel'), dim: c.includes('dim') });
@@ -222,13 +229,30 @@ function create(opts) {
     let y = by + 1 + padY;
     const drawItem = (it, yy) => {
       if (it.k === 'h1') str(text(it.el), x0, yy + 12, 17, color('#4f8cff'), 'left', true);
-      else if (it.k === 'row') {
+      else if (it.k === 'numcur') str(text(it.el), x0, yy + 10, 13, color('#9aa3b5'));
+      else if (it.k === 'numdisp') {
+        rrect(x0 + 0.5, yy + 0.5, w0 - 1, 32, 5, color('#11141c'), color('#2e3446'));
+        str(text(it.el), x0 + w0 - 10, yy + 16, 18, color('#ffffff'), 'right', true);
+      } else if (it.k === 'numgrid') {
+        const cols = 6, gap = 5, cw = (w0 - gap * (cols - 1)) / cols, ch = 34;
+        it.btns.forEach((b, idx) => {
+          const bc = cls(b), r = Math.floor(idx / cols), col = idx % cols;
+          const bx1 = x0 + col * (cw + gap), by1 = yy + r * (ch + gap);
+          const bSel = bc.includes('sel'), bAct = bc.includes('act');
+          const bg = bSel ? '#4f8cff' : (bAct ? '#2d3b54' : '#262b38');
+          const bd = bSel ? '#4f8cff' : '#353c4f';
+          rrect(bx1 + 0.5, by1 + 0.5, cw - 1, ch - 1, 5, color(bg), color(bd));
+          str(text(b), bx1 + cw / 2, by1 + ch / 2, 13, color(bSel ? '#ffffff' : '#e8eaf0'), 'center', bSel);
+          if (hits && isClickable(b)) hits.push({ el: b, x: bx1, y: by1, w: cw, h: ch });
+        });
+      } else if (it.k === 'row') {
         const a = it.dim ? 0.45 : 1;
         if (it.sel) rrect(x0, yy, w0, it.h, 5, color('#4f8cff', a));
         const ch = it.el.children, lab = ch[0] ? text(ch[0]) : text(it.el), val = ch[1] ? text(ch[1]) : '';
         const cy = yy + it.h / 2;
         str(lab, x0 + 10, cy, it.fs, color(it.sel ? '#ffffff' : '#e8eaf0', a));
         if (val) str(val, x0 + w0 - 10, cy, it.fs, color(it.sel ? '#ffffff' : '#9aa3b5', a), 'right');
+        if (hits && isClickable(it.el)) hits.push({ el: it.el, x: x0, y: yy, w: w0, h: it.h });
       } else if (it.k === 'text') it.lines.forEach((l, i) => str(l, x0 + (it.note ? 0 : 10), yy + 6 + i * it.lh + it.lh / 2, it.fs, color(it.note ? '#9aa3b5' : '#e8eaf0')));
       else if (it.k === 'keys') it.lines.forEach((l, i) => str(l, x0, yy + 8 + i * 17 + 8, 12, color('#9aa3b5')));
     };
@@ -340,7 +364,7 @@ function create(opts) {
     ctx.clearRect(0, 0, W, H);
     const hits = [];
     for (const l of live) {
-      try { if (l.menu) menu(l.el, vp); else drawElem(l.el, l.css, vp, hits); }
+      try { if (l.menu) menu(l.el, vp, hits); else drawElem(l.el, l.css, vp, hits); }
       catch (e) { console.log('overlay draw error', e && e.stack); }
     }
     api.hitTargets = hits;

@@ -67,7 +67,7 @@ EOF
 fi
 
 echo "[sync-bananaos] Uploading beta/ and patches/..."
-scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/run-pmzrun.sh" "$REMOTE:$REMOTE_DATA/beta/"
+scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/overlay.js" "$REPO/beta/run-pmzrun.sh" "$REMOTE:$REMOTE_DATA/beta/"
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrt/"*.js "$REPO/beta/pmzrt/pmzrt.node" "$REMOTE:$REMOTE_DATA/beta/pmzrt/"
 scp -O "${SSH_OPTS[@]}" "$REPO/patches/PocketMZ_"*.js "$REMOTE:$REMOTE_DATA/patches/"
 
@@ -83,6 +83,7 @@ calc_md5() {
 
 FILES_TO_CHECK=(
   "beta/pmzrun.js"
+  "beta/overlay.js"
   "beta/run-pmzrun.sh"
   "beta/pmzrt/pmzrt.node"
 )
@@ -105,7 +106,7 @@ REMOTE_MANIFEST="$(rsh <<EOF
 python3 - <<'PY'
 import hashlib, os
 root = "$REMOTE_DATA"
-files = ["beta/pmzrun.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node"]
+files = ["beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node"]
 for fn in sorted(os.listdir(root + "/beta/pmzrt")):
     if fn.endswith(".js"): files.append("beta/pmzrt/" + fn)
 for fn in sorted(os.listdir(root + "/patches")):
@@ -141,10 +142,12 @@ RT="$REMOTE_DATA/beta/rt"
 mkdir -p /tmp/pmz_sync_chk/pmzrt
 trap 'umount "\$RT/mnt" 2>/dev/null || true; rm -rf /tmp/pmz_sync_chk' EXIT
 cp "$REMOTE_DATA/beta/pmzrun.js" /tmp/pmz_sync_chk/pmzrun.js
+cp "$REMOTE_DATA/beta/overlay.js" /tmp/pmz_sync_chk/overlay.js
 cp "$REMOTE_DATA/patches/PocketMZ_"*.js /tmp/pmz_sync_chk/
 cp "$REMOTE_DATA/beta/pmzrt/pmzrt.node" /tmp/pmz_sync_chk/pmzrt/pmzrt.node
 mount --bind /tmp/pmz_sync_chk "\$RT/mnt"
 chroot "\$RT" /usr/bin/node --check /mnt/pmzrun.js
+chroot "\$RT" /usr/bin/node --check /mnt/overlay.js
 for f in /tmp/pmz_sync_chk/PocketMZ_*.js; do
   chroot "\$RT" /usr/bin/node --check "/mnt/\$(basename "\$f")"
 done

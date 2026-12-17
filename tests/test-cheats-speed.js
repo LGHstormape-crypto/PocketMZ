@@ -566,6 +566,130 @@ function testLargeGoldAndWindowRefresh() {
     }
 }
 
+function testOverlayAndDualscreenNumpad() {
+    const ctx = createSandbox({ isMZ: false });
+    try {
+        const { sandbox } = ctx;
+        const { document: doc, PMZ_MENU, $gameParty } = sandbox;
+        doc.getElementById = id => (doc.body.children || []).find(c => c.id === id) || null;
+        doc.createElement = tag => {
+            if (String(tag).toLowerCase() === 'canvas') {
+                const drawnTexts = [];
+                const cctx = {
+                    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: 'left', textBaseline: 'middle', globalAlpha: 1,
+                    beginPath() {}, roundRect() {}, rect() {}, clip() {}, save() {}, restore() {},
+                    fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, clearRect() {},
+                    measureText: t => ({ width: String(t || '').length * 8 }),
+                    fillText(t) { drawnTexts.push(String(t)); },
+                    _drawnTexts: drawnTexts,
+                };
+                return { width: 640, height: 480, getContext: () => cctx, _ctx: cctx };
+            }
+            return makeElement(tag);
+        };
+
+        const overlayMod = require(path.join(REPO, 'beta', 'overlay.js'));
+        const ov = overlayMod.create({ doc, W: 640, H: 480 });
+
+        // Open menu -> cheats (Tab 0 = Resources) -> customGold (index 1) -> numpad
+        PMZ_MENU.show();
+        const sendKey = k => {
+            for (const fn of (ctx.listeners.keydown || [])) {
+                fn({ key: k, type: 'keydown', preventDefault() {}, stopImmediatePropagation() {} });
+            }
+        };
+        sendKey('ArrowDown');
+        sendKey('Enter');
+        sendKey('ArrowDown');
+        sendKey('Enter');
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad');
+
+        // 1. Verify Beta single-screen overlay.js renders numpad & collects hitTargets
+        const res = ov.update();
+        assert.strictEqual(res, 'draw');
+        const ovTexts = ov.canvas._ctx._drawnTexts;
+        assert.ok(ovTexts.some(t => t.includes('100')), 'overlay must draw current gold');
+        for (const label of ['1', '00', '×1万', '×1亿', '退格', '清空', '增加 (+)', '设为 (=)', '取消']) {
+            assert.ok(ovTexts.includes(label), 'overlay must draw numpad key ' + label);
+        }
+        assert.strictEqual(ov.hitTargets.length, 18, 'overlay must expose 18 clickable numpad hitTargets');
+
+        // Simulate touch/click via overlay hitTargets: 5 -> x1亿 -> 设为 (=)
+        const clickLabel = lbl => {
+            const idx = ov.hitTargets.findIndex(h => h.el && h.el.textContent === lbl);
+            assert.ok(idx >= 0, 'hitTarget missing for ' + lbl);
+            ov.hitTargets[idx].el.click();
+        };
+        // Patch makeElement.click() support if not present
+        for (const h of ov.hitTargets) {
+            if (typeof h.el.click !== 'function') h.el.click = () => { if (h.el.onclick) h.el.onclick({}); };
+        }
+        clickLabel('5');
+        clickLabel('×1亿');
+        clickLabel('设为 (=)');
+        assert.strictEqual($gameParty.gold(), 500000000, 'overlay hitTarget click must set gold to 500,000,000');
+        assert.strictEqual(PMZ_MENU.state().page, 'cheats');
+
+        // 2. Verify BananaOS Mode D (45-dualscreen.js) parses, draws, and handles touch on numpad
+        sendKey('Enter'); // re-enter numpad
+        assert.strictEqual(PMZ_MENU.state().page, 'numpad');
+        const dsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '45-dualscreen.js'), 'utf8');
+        const dsTexts = [];
+        const dsSandbox = {
+            DUAL_W: 1024, DUAL_PANEL_H: 768, DUAL_TOUCH_DEADZONE_PX: 12,
+            doc, window: sandbox,
+            isMenuOpen: () => PMZ_MENU.state().open,
+            nowMs: () => 1000,
+            fireKey: (t, code) => {
+                if (t !== 'keydown') return;
+                const map = { 13: 'Enter', 27: 'Escape', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' };
+                if (map[code]) sendKey(map[code]);
+            },
+            dualState: {
+                active: true, mode: 'D1', menuWasOpen: true, menuRows: [], menuScroll: 0,
+                dirty: false, forceFrames: 0,
+                ctx: {
+                    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
+                    clearRect() {}, fillRect() {}, strokeRect() {},
+                    fillText(t) { dsTexts.push(String(t)); },
+                },
+            },
+            dualSetMode() {},
+        };
+        const fnExtract = (name) => {
+            const re = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`);
+            const m = re.exec(dsSrc);
+            assert.ok(m, 'missing function ' + name + ' in 45-dualscreen.js');
+            return m[0];
+        };
+        vm.createContext(dsSandbox);
+        vm.runInContext(
+            [fnExtract('dualReadDomText'), fnExtract('dualParseMenuDom'), fnExtract('dualMenuTapKey'), fnExtract('dualHandleMenuTouch'), fnExtract('dualRedrawCanvas')].join('\n'),
+            dsSandbox
+        );
+        const parsed = dsSandbox.dualParseMenuDom();
+        assert.strictEqual(parsed.numbtns.length, 18, 'dualParseMenuDom must parse 18 numpad buttons');
+        dsSandbox.dualRedrawCanvas();
+        assert.ok(dsTexts.includes('×1万') && dsTexts.includes('设为 (=)'), 'dualRedrawCanvas must draw numpad grid');
+
+        // Tap cell (0,0)='1', (1,5)='00', (0,5)='×1万', (2,4)='设为 (=)' -> 100 * 10000 = 1,000,000
+        const tapCell = (row, col) => {
+            const cols = 6, gap = 10, x0 = 20, y0 = 194, cellW = Math.floor((1024 - 40 - gap * (cols - 1)) / cols), cellH = 112;
+            const cx = x0 + col * (cellW + gap) + 20, cy = y0 + row * (cellH + gap) + 20;
+            dsSandbox.dualHandleMenuTouch({ type: 'touchstart', x: cx, y: cy });
+            dsSandbox.dualHandleMenuTouch({ type: 'touchend', x: cx, y: cy });
+        };
+        tapCell(0, 0);
+        tapCell(1, 5);
+        tapCell(0, 5);
+        tapCell(2, 4);
+        assert.strictEqual($gameParty.gold(), 1000000, 'Mode D touch on numpad must set gold to 1,000,000');
+        assert.strictEqual(PMZ_MENU.state().page, 'cheats');
+    } finally {
+        ctx.cleanup();
+    }
+}
+
 (async function main() {
     testBattleExploreAndItems(false);
     testBattleExploreAndItems(true);
@@ -576,5 +700,6 @@ function testLargeGoldAndWindowRefresh() {
     await testPreCheatSnapshot();
     testMenuCheatSubmenuNavigation();
     testLargeGoldAndWindowRefresh();
-    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, menu nav, numpad & large gold)');
+    testOverlayAndDualscreenNumpad();
+    console.log('[test-cheats-speed] ALL PASS (MV + MZ cheats, speed, dialogue fast-forward, pre-cheat snapshot, menu nav, numpad & overlay/Mode D)');
 })();

@@ -192,7 +192,6 @@ function moveMouseTo(nx, ny, now, forceFire, silentCursor, suppressMove) {
   }
 }
 function mousePress(src, which, silentCursor) {
-  if (isMenuOpen()) return;
   if (which === 'left' && typeof ov !== 'undefined' && ov && ov.hitTargets && ov.hitTargets.length) {
     ensureMousePos();
     const dw = (glInfo && glInfo.drawableWidth) || ov.W || 640;
@@ -206,6 +205,7 @@ function mousePress(src, which, silentCursor) {
       }
     }
   }
+  if (isMenuOpen()) return;
   const s = vmouse.btnSources[which]; if (!s) return;
   const first = s.size === 0; s.add(src);
   if (!first) return;
@@ -419,7 +419,10 @@ function handleInput(e) {
       const down = e.type === 'mousedown';
       const which = e.button === 1 ? 'left' : e.button === 3 ? 'right' : null;
       if (!which) return;
-      if (down && !isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+      if (down) {
+        if (!isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+        else if (which === 'left' && e.x !== undefined && e.y !== undefined) { vmouse.x = Number(e.x) || 0; vmouse.y = Number(e.y) || 0; }
+      }
       (down ? mousePress : mouseRelease)('sdlmouse:' + which, which);
       return; }
     case 'wheel': {

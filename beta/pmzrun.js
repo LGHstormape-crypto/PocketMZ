@@ -1960,7 +1960,6 @@ function moveMouseTo(nx, ny, now, forceFire, silentCursor, suppressMove) {
   }
 }
 function mousePress(src, which, silentCursor) {
-  if (isMenuOpen()) return;
   if (which === 'left' && typeof ov !== 'undefined' && ov && ov.hitTargets && ov.hitTargets.length) {
     ensureMousePos();
     const dw = (glInfo && glInfo.drawableWidth) || ov.W || 640;
@@ -1974,6 +1973,7 @@ function mousePress(src, which, silentCursor) {
       }
     }
   }
+  if (isMenuOpen()) return;
   const s = vmouse.btnSources[which]; if (!s) return;
   const first = s.size === 0; s.add(src);
   if (!first) return;
@@ -2187,7 +2187,10 @@ function handleInput(e) {
       const down = e.type === 'mousedown';
       const which = e.button === 1 ? 'left' : e.button === 3 ? 'right' : null;
       if (!which) return;
-      if (down && !isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+      if (down) {
+        if (!isMenuOpen()) moveMouseTo(e.x, e.y, nowMs(), false);
+        else if (which === 'left' && e.x !== undefined && e.y !== undefined) { vmouse.x = Number(e.x) || 0; vmouse.y = Number(e.y) || 0; }
+      }
       (down ? mousePress : mouseRelease)('sdlmouse:' + which, which);
       return; }
     case 'wheel': {
@@ -3063,7 +3066,7 @@ function dualReadDomText(el) {
 }
 
 function dualParseMenuDom() {
-  const res = { title: 'PocketMZ', notes: [], rows: [], selIdx: -1, sig: '' };
+  const res = { title: 'PocketMZ', notes: [], rows: [], selIdx: -1, numcur: '', numdisp: '', numbtns: [], sig: '' };
   if (typeof doc === 'undefined' || !doc || typeof doc.getElementById !== 'function') return res;
   const layer = doc.getElementById('pmzMenu');
   if (!layer || !layer.children || !layer.children[0]) return res;
@@ -3074,6 +3077,17 @@ function dualParseMenuDom() {
       const tag = String(el.tagName || '').toUpperCase();
       if (tag === 'H1') {
         res.title = dualReadDomText(el).trim() || 'PocketMZ';
+      } else if (cls.includes('numcur')) {
+        res.numcur = dualReadDomText(el).trim();
+      } else if (cls.includes('numdisp')) {
+        res.numdisp = dualReadDomText(el).trim();
+      } else if (cls.includes('numgrid')) {
+        for (const b of (el.children || [])) {
+          const bc = String((b.className != null ? b.className : (b._attrs && b._attrs.class)) || '');
+          if (bc.includes('numbtn')) {
+            res.numbtns.push({ text: dualReadDomText(b).trim(), sel: bc.includes('sel'), act: bc.includes('act') });
+          }
+        }
       } else if (cls.includes('row')) {
         const ch = el.children || [];
         const lab = (ch[0] ? dualReadDomText(ch[0]) : dualReadDomText(el)).trim();
@@ -3091,7 +3105,7 @@ function dualParseMenuDom() {
     }
   };
   walk(box.children);
-  res.sig = res.title + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
+  res.sig = res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + r.lab + '=' + r.val).join('|');
   return res;
 }
 
@@ -3142,10 +3156,37 @@ function dualHandleMenuTouch(e) {
       dualState.forceFrames = 3;
       return;
     }
+    const parsed = dualParseMenuDom();
+    if (parsed.numbtns.length > 0) {
+      const cols = 6, gap = 10, x0 = 20, y0 = 194, cellW = Math.floor((DUAL_W - 40 - gap * (cols - 1)) / cols), cellH = 112;
+      if (tx >= x0 && hitY >= y0 && hitY < barY) {
+        const col = Math.floor((tx - x0) / (cellW + gap));
+        const row = Math.floor((hitY - y0) / (cellH + gap));
+        const inCellX = (tx - x0) - col * (cellW + gap);
+        const inCellY = (hitY - y0) - row * (cellH + gap);
+        const nidx = row * cols + col;
+        if (col >= 0 && col < cols && row >= 0 && inCellX <= cellW && inCellY <= cellH && nidx >= 0 && nidx < parsed.numbtns.length) {
+          if (typeof window !== 'undefined' && window.PMZ_MENU && window.PMZ_MENU.numpad && typeof window.PMZ_MENU.numpad.tapIndex === 'function') {
+            window.PMZ_MENU.numpad.tapIndex(nidx);
+          } else {
+            const curSel = Math.max(0, parsed.numbtns.findIndex(b => b.sel));
+            const dr = Math.floor(nidx / cols) - Math.floor(curSel / cols);
+            const dc = (nidx % cols) - (curSel % cols);
+            if (dr > 0) for (let i = 0; i < dr; i++) dualMenuTapKey(40);
+            else if (dr < 0) for (let i = 0; i < -dr; i++) dualMenuTapKey(38);
+            if (dc > 0) for (let i = 0; i < dc; i++) dualMenuTapKey(39);
+            else if (dc < 0) for (let i = 0; i < -dc; i++) dualMenuTapKey(37);
+            dualMenuTapKey(13);
+          }
+          dualState.dirty = true;
+          dualState.forceFrames = 3;
+        }
+      }
+      return;
+    }
     const listY0 = 72;
     const rowH = 70;
     if (hitY >= listY0 && hitY < barY) {
-      const parsed = dualParseMenuDom();
       const first = Math.floor(dualState.menuScroll);
       const hitIdx = first + Math.floor((hitY - listY0) / rowH);
       if (hitIdx >= 0 && hitIdx < parsed.rows.length) {
@@ -3559,33 +3600,68 @@ function dualRedrawCanvas() {
       ctx.fillText(parsed.notes[0], 28, H - 92);
     }
 
-    const listY0 = 72, rowH = 70;
-    const maxVis = 8;
-    const maxScr = Math.max(0, parsed.rows.length - maxVis);
-    dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll));
-    const first = Math.floor(dualState.menuScroll);
-    for (let vi = 0; vi < Math.min(maxVis, parsed.rows.length - first); vi++) {
-      const idx = first + vi;
-      const r = parsed.rows[idx];
-      const ry = listY0 + vi * rowH;
-      ctx.fillStyle = r.sel ? '#f2bd38' : '#1f2531';
-      ctx.fillRect(20, ry + 4, W - 40, rowH - 8);
-      if (!r.sel) {
-        ctx.strokeStyle = '#343e50';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(20, ry + 4, W - 40, rowH - 8);
-      }
-      ctx.fillStyle = r.sel ? '#121418' : (r.dim ? '#6c778b' : '#e8eef7');
-      ctx.font = 'bold 22px sans-serif';
-      ctx.fillText(r.lab, 42, ry + 43);
-      if (r.val) {
-        ctx.fillStyle = r.sel ? '#1e2430' : '#283142';
-        ctx.fillRect(W - 300, ry + 12, 260, 46);
-        ctx.fillStyle = r.sel ? '#f2bd38' : '#e8eef7';
-        ctx.font = 'bold 20px sans-serif';
+    if (parsed.numbtns.length > 0) {
+      ctx.fillStyle = '#9aa8bf';
+      ctx.font = '20px sans-serif';
+      ctx.fillText(parsed.numcur, 28, 94);
+      ctx.fillStyle = '#11141c';
+      ctx.fillRect(20, 108, W - 40, 66);
+      ctx.strokeStyle = '#343e50';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(20, 108, W - 40, 66);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(parsed.numdisp || '0', W - 36, 152);
+      ctx.textAlign = 'left';
+
+      const cols = 6, gap = 10, x0 = 20, y0 = 194, cellW = Math.floor((W - 40 - gap * (cols - 1)) / cols), cellH = 112;
+      for (let i = 0; i < parsed.numbtns.length; i++) {
+        const b = parsed.numbtns[i];
+        const col = i % cols, row = Math.floor(i / cols);
+        const bx = x0 + col * (cellW + gap), by = y0 + row * (cellH + gap);
+        ctx.fillStyle = b.sel ? '#f2bd38' : (b.act ? '#2d3b54' : '#1f2531');
+        ctx.fillRect(bx, by, cellW, cellH);
+        if (!b.sel) {
+          ctx.strokeStyle = '#343e50';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(bx, by, cellW, cellH);
+        }
+        ctx.fillStyle = b.sel ? '#121418' : '#e8eef7';
+        ctx.font = 'bold 24px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('<  ' + r.val + '  >', W - 170, ry + 42);
-        ctx.textAlign = 'left';
+        ctx.fillText(b.text, bx + cellW / 2, by + cellH / 2 + 8);
+      }
+      ctx.textAlign = 'left';
+    } else {
+      const listY0 = 72, rowH = 70;
+      const maxVis = 8;
+      const maxScr = Math.max(0, parsed.rows.length - maxVis);
+      dualState.menuScroll = Math.max(0, Math.min(maxScr, dualState.menuScroll));
+      const first = Math.floor(dualState.menuScroll);
+      for (let vi = 0; vi < Math.min(maxVis, parsed.rows.length - first); vi++) {
+        const idx = first + vi;
+        const r = parsed.rows[idx];
+        const ry = listY0 + vi * rowH;
+        ctx.fillStyle = r.sel ? '#f2bd38' : '#1f2531';
+        ctx.fillRect(20, ry + 4, W - 40, rowH - 8);
+        if (!r.sel) {
+          ctx.strokeStyle = '#343e50';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(20, ry + 4, W - 40, rowH - 8);
+        }
+        ctx.fillStyle = r.sel ? '#121418' : (r.dim ? '#6c778b' : '#e8eef7');
+        ctx.font = 'bold 22px sans-serif';
+        ctx.fillText(r.lab, 42, ry + 43);
+        if (r.val) {
+          ctx.fillStyle = r.sel ? '#1e2430' : '#283142';
+          ctx.fillRect(W - 300, ry + 12, 260, 46);
+          ctx.fillStyle = r.sel ? '#f2bd38' : '#e8eef7';
+          ctx.font = 'bold 20px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('<  ' + r.val + '  >', W - 170, ry + 42);
+          ctx.textAlign = 'left';
+        }
       }
     }
 
