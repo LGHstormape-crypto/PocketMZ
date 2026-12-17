@@ -1333,7 +1333,7 @@ function testGcSchedulerMemoryThreshold() {
 function testOverlayFpsDeferral() {
   const overlayMod = require(path.join(REPO, 'beta/overlay.js'));
   const globalsCode = fs.readFileSync(path.join(REPO, 'beta/src/30-scripts-globals.js'), 'utf8');
-  const ovStart = globalsCode.indexOf('let ov = null, ovTex = null');
+  const ovStart = globalsCode.indexOf('let ov = null, ovTexDirty = false');
   assert.ok(ovStart > 0);
   const ovCode = globalsCode.slice(ovStart);
 
@@ -1351,10 +1351,12 @@ function testOverlayFpsDeferral() {
       fillText() {}, drawImage() {},
     };
     function mkEl(tag) {
-      return {
+      const el = {
         id: '', className: '', tagName: tag.toUpperCase(), style: {}, children: [], textContent: '', hidden: false,
         getContext: () => fakeCtx2d,
       };
+      if (tag === 'canvas') el._cv = {};
+      return el;
     }
     const body = mkEl('body');
     const doc = { body, createElement: (t) => mkEl(t) };
@@ -1393,7 +1395,22 @@ function testOverlayFpsDeferral() {
         Sprite: function (t) { this.tex = t; this.alpha = 1; this.scale = { set() {} }; this.position = { set() {} }; },
         Container: function () { this.children = []; this.addChild = (c) => this.children.push(c); },
       },
-      pmz: { glClearColor() {}, glClear() {} },
+      mainGL: {
+        _bound: { tex2d: [] }, _blend: [1, 0, 1, 0],
+        isEnabled: () => false,
+      },
+      pmz: {
+        glClearColor() {}, glClear() {},
+        createShader: () => 1, shaderSource() {}, compileShader() {}, getShaderParameter: () => 1,
+        createProgram: () => 1, attachShader() {}, bindAttribLocation() {}, linkProgram() {}, getProgramParameter: () => 1,
+        getUniformLocation: () => 1, createBuffer: () => 1, bindBuffer() {}, bufferData() {},
+        createTexture: () => 1, bindTexture() {}, texParameteri() {}, activeTexture() {},
+        bindFramebuffer() {}, enable() {}, disable() {}, blendFunc() {}, blendFuncSeparate() {},
+        viewport() {}, useProgram() {}, uniform1i() {}, uniform4f() {},
+        enableVertexAttribArray() {}, disableVertexAttribArray() {}, vertexAttribPointer() {},
+        texImageCv: () => { texUpdates++; return 2; },
+        drawArrays: () => { protoCalls.push('ov'); },
+      },
       require: (p) => (p.endsWith('overlay.js') ? (useLegacyOverlayStub ? legacyOverlayFactory : overlayMod) : {}),
       getCursor: () => cursor,
       lastGameDrewAt: 1000,
@@ -1436,7 +1453,8 @@ function testOverlayFpsDeferral() {
     ctx.lastGameDrewAt = 1217;
     simNow = 1400;
     assert.strictEqual(ctx.overlayFrame(false, 1400), true, 'interactive menu on !gameDrew must render immediately');
-    assert.deepStrictEqual(protoCalls, ['scene', 'ov']);
+    assert.strictEqual(protoCalls[0], 'scene');
+    assert.ok(protoCalls.length >= 2 && protoCalls.slice(1).every(x => x === 'ov'));
 
     // 5. Numeric style.opacity = 0 / 1 (not String) must NOT throw op.trim TypeError and FPS deferral stays intact!
     body.children.pop();

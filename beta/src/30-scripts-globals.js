@@ -198,6 +198,19 @@ def('PMZ_applyShader', mode => {
   globalThis.PMZ_FORCE_REDRAW = true;
   return m;
 });
+let hostRenderScaleMode = '';
+function normHostRenderScale(mode) {
+  return (mode === 'native' || mode === '0.75') ? mode : 'screen';
+}
+function getRenderScaleMode() {
+  return hostRenderScaleMode || proc.env.POCKETMZ_ES_RENDER_SCALE || proc.env.POCKETMZ_RENDER_SCALE || 'screen';
+}
+def('PMZ_applyRenderScaleHost', mode => {
+  hostRenderScaleMode = normHostRenderScale(mode);
+  globalThis.__pmzRenderScaleMode = hostRenderScaleMode;
+  globalThis.PMZ_FORCE_REDRAW = true;
+  return hostRenderScaleMode;
+});
 // audio: context stub so MZ believes WebAudio exists; AudioManager buffers are replaced after the engine loads (see onAllScriptsLoaded)
 // M2-2: real WebAudio subset (pmzrt/webaudio.js over the C mixer + SDL audio). PMZ_AUDIO=off: the old stub (silent, dummy buffers; for baselines).
 const AUDIO_ON = proc.env.PMZ_AUDIO !== 'off';
@@ -259,8 +272,211 @@ for (const k of ['Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent', 'Tou
 // ---------- HTML overlay (PocketMZ_Menu layers) ----------
 // There is no DOM/CSS here: overlay.js draws what the menu builds (panel, fps box, toast, hint) onto a 640x480 canvas, which is rendered with PIXI on
 // top of the game after Graphics.render (window space -> game space: the game canvas is letterboxed into the window by webgl.js).
-let ov = null, ovTex = null, ovCont = null, ovSprite = null, ovTexDirty = false;
-let fpsTex = null, fpsSprite = null, fpsTexDirty = false;
+let ov = null, ovTexDirty = false, fpsTexDirty = false;
+let ovGl = null;
+function ovEnsureGL(gl) {
+  if (ovGl && ovGl.prog) return ovGl;
+  if (!gl || !pmz || typeof pmz.createProgram !== 'function') return null;
+  const vsSrc = 'attribute vec2 aPos; uniform vec4 uRect; varying vec2 vUv; void main() { vUv = aPos; gl_Position = vec4(uRect.x + aPos.x * uRect.z, uRect.y + aPos.y * uRect.w, 0.0, 1.0); }';
+  const fsSrc = 'precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main() { gl_FragColor = texture2D(uTex, vUv); }';
+  const vs = pmz.createShader(0x8B31);
+  pmz.shaderSource(vs, vsSrc);
+  pmz.compileShader(vs);
+  if (!pmz.getShaderParameter(vs, 0x8B81)) { try { pmz.deleteShader(vs); } catch (_) {} return null; }
+  const fs = pmz.createShader(0x8B30);
+  pmz.shaderSource(fs, fsSrc);
+  pmz.compileShader(fs);
+  if (!pmz.getShaderParameter(fs, 0x8B81)) { try { pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {} return null; }
+  const prog = pmz.createProgram();
+  pmz.attachShader(prog, vs);
+  pmz.attachShader(prog, fs);
+  if (typeof pmz.bindAttribLocation === 'function') pmz.bindAttribLocation(prog, 0, 'aPos');
+  pmz.linkProgram(prog);
+  if (!pmz.getProgramParameter(prog, 0x8B82)) {
+    try { pmz.deleteProgram(prog); pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {}
+    return null;
+  }
+  const uRect = pmz.getUniformLocation(prog, 'uRect');
+  const uTex = pmz.getUniformLocation(prog, 'uTex');
+  const useVao = !!(gl._hasVao && typeof pmz.createVertexArray === 'function' && typeof pmz.bindVertexArray === 'function');
+  const prevAb = gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+  let prevVaoId = 0;
+  if (useVao) {
+    prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+    if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+      try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+  }
+  let vao = 0;
+  if (useVao) {
+    vao = pmz.createVertexArray();
+    pmz.bindVertexArray(vao);
+  }
+  const vbo = pmz.createBuffer();
+  pmz.bindBuffer(0x8892, vbo);
+  pmz.bufferData(0x8892, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), 0x88E4);
+  if (vao) {
+    pmz.enableVertexAttribArray(0);
+    pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+    pmz.bindVertexArray(prevVaoId);
+  }
+  pmz.bindBuffer(0x8892, prevAb);
+  const mkTex = () => {
+    const t = pmz.createTexture();
+    pmz.bindTexture(0x0DE1, t);
+    pmz.texParameteri(0x0DE1, 0x2801, 0x2601);
+    pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
+    pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
+    pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
+    return t;
+  };
+  const prevAct = gl._activeUnit || 0;
+  pmz.activeTexture(0x84C0);
+  const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+  const mainTex = mkTex();
+  const fpsTexId = (ov && ov.fpsCanvas) ? mkTex() : 0;
+  pmz.bindTexture(0x0DE1, prevTex0);
+  if (prevAct !== 0) pmz.activeTexture(0x84C0 + prevAct);
+  ovGl = { vs, fs, prog, uRect, uTex, vao, vbo, mainTex, fpsTexId };
+  return ovGl;
+}
+function ovUploadCanvasTex(gl, texId, cv) {
+  if (!texId || !cv) return;
+  if (cv._cv && typeof pmz.texImageCv === 'function') {
+    pmz.texImageCv(0x0DE1, 0, 0x1908, 0x1908, 0x1401, cv._cv, false, true, false, 0, 0, texId, 0);
+  } else if (cv._cv && typeof pmz.cvReadRGBA === 'function') {
+    const rgba = pmz.cvReadRGBA(cv._cv);
+    if (rgba) {
+      pmz.pixelStorei(0x0CF5, 1);
+      pmz.texImage2D(0x0DE1, 0, 0x1908, cv.width | 0, cv.height | 0, 0, 0x1908, 0x1401, rgba, false, true);
+      pmz.pixelStorei(0x0CF5, gl._align || 4);
+    }
+  }
+}
+function ovComputeLayout() {
+  const reg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+  const dw = reg ? reg.width : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640);
+  const dh = reg ? reg.height : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480);
+  const rx = reg ? reg.x : 0, ry = reg ? reg.y : 0;
+  const ws = Math.min(dw / ov.W, dh / ov.H);
+  const lx = (dw - ov.W * ws) / 2, ly = (dh - ov.H * ws) / 2;
+  if (typeof ov.setTransform === 'function') ov.setTransform(rx + lx, ry + ly, ws);
+  return { reg, dw, dh, lx, ly, ws };
+}
+function ovDrawDirect(gl, layout) {
+  const og = ovEnsureGL(gl);
+  if (!og) return;
+  const t0 = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
+  try {
+    const prevFb = gl._fb ? gl._fb._id : (gl._defaultFboId || 0);
+    const prevProg = gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
+    const prevAb = gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+    const canBindVao = typeof pmz.bindVertexArray === 'function';
+    const useVao = !!(gl._hasVao && canBindVao);
+    let prevVaoId = 0;
+    if (useVao) {
+      prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+      if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+        try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+      }
+    }
+    const prevActUnit = gl._activeUnit || 0;
+    pmz.activeTexture(0x84C0);
+    const prevTex0 = gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+    const hasCap = typeof gl.isEnabled === 'function';
+    const prevScissor = hasCap ? gl.isEnabled(0x0C11) : pmz.isEnabled(0x0C11);
+    const prevBlend = hasCap ? gl.isEnabled(0x0BE2) : pmz.isEnabled(0x0BE2);
+    const prevDepth = hasCap ? gl.isEnabled(0x0B71) : pmz.isEnabled(0x0B71);
+    const prevStencil = hasCap ? gl.isEnabled(0x0B90) : pmz.isEnabled(0x0B90);
+    const prevCull = hasCap ? gl.isEnabled(0x0B44) : pmz.isEnabled(0x0B44);
+    const prevBlendArr = Array.isArray(gl._blend) ? gl._blend.slice(0, 4) : null;
+
+    pmz.bindFramebuffer(0x8D40, 0);
+    if (prevScissor) pmz.disable(0x0C11);
+    if (prevDepth) pmz.disable(0x0B71);
+    if (prevStencil) pmz.disable(0x0B90);
+    if (prevCull) pmz.disable(0x0B44);
+    if (!prevBlend) pmz.enable(0x0BE2);
+    pmz.blendFunc(1, 0x0303);
+
+    const { reg, dw, dh, lx, ly, ws } = layout;
+    if (reg) pmz.viewport(Math.round(reg.x), Math.round(reg.glY), Math.round(reg.width), Math.round(reg.height));
+    else pmz.viewport(0, 0, dw, dh);
+
+    pmz.useProgram(og.prog);
+    if (og.uTex >= 0) pmz.uniform1i(og.uTex, 0);
+    if (og.vao && useVao) {
+      pmz.bindVertexArray(og.vao);
+    } else {
+      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
+      if (curVaoObj && curVaoObj._attribs) {
+        curVaoObj._attribs[0] = null;
+        if (curVaoObj._en) curVaoObj._en[0] = 1;
+      }
+      pmz.bindBuffer(0x8892, og.vbo);
+      pmz.enableVertexAttribArray(0);
+      pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+    }
+
+    const drawQuad = (texId, px, py, pw, ph) => {
+      const nx = (px / dw) * 2 - 1;
+      const ny = 1 - (py / dh) * 2;
+      const nw = (pw / dw) * 2;
+      const nh = -(ph / dh) * 2;
+      pmz.bindTexture(0x0DE1, texId);
+      if (og.uRect >= 0) pmz.uniform4f(og.uRect, nx, ny, nw, nh);
+      pmz.drawArrays(0x0005, 0, 4);
+    };
+
+    if (ovTexDirty) {
+      pmz.bindTexture(0x0DE1, og.mainTex);
+      ovUploadCanvasTex(gl, og.mainTex, ov.canvas);
+      ovTexDirty = false;
+    }
+    if (fpsTexDirty && og.fpsTexId && ov.fpsCanvas) {
+      pmz.bindTexture(0x0DE1, og.fpsTexId);
+      ovUploadCanvasTex(gl, og.fpsTexId, ov.fpsCanvas);
+      fpsTexDirty = false;
+    }
+
+    if (ov.hasMainContent !== false) {
+      drawQuad(og.mainTex, lx, ly, ov.W * ws, ov.H * ws);
+    }
+    if (ov.fpsVisible && og.fpsTexId) {
+      const fr = ov.fpsRect || { x: 4, y: 4, w: ov.fpsW || 160, h: ov.fpsH || 32 };
+      drawQuad(og.fpsTexId, lx + fr.x * ws, ly + fr.y * ws, fr.w * ws, fr.h * ws);
+    }
+
+    if (useVao && og.vao) {
+      pmz.bindVertexArray(prevVaoId);
+    } else {
+      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
+      if (curVaoObj && curVaoObj._attribs && curVaoObj._attribs[0]) {
+        const a0 = curVaoObj._attribs[0];
+        pmz.bindBuffer(0x8892, a0.bufId || 0);
+        pmz.vertexAttribPointer(0, a0.size, a0.type, !!a0.norm, a0.stride || 0, a0.offset || 0);
+      } else if (!curVaoObj || !curVaoObj._en || !curVaoObj._en[0]) {
+        pmz.disableVertexAttribArray(0);
+      }
+    }
+    pmz.bindBuffer(0x8892, prevAb);
+    pmz.useProgram(prevProg);
+    pmz.bindTexture(0x0DE1, prevTex0);
+    if (prevActUnit !== 0) pmz.activeTexture(0x84C0 + prevActUnit);
+    if (prevBlendArr) {
+      pmz.blendFuncSeparate(prevBlendArr[0], prevBlendArr[1], prevBlendArr[2], prevBlendArr[3]);
+    }
+    if (prevBlend) pmz.enable(0x0BE2); else pmz.disable(0x0BE2);
+    if (prevDepth) pmz.enable(0x0B71);
+    if (prevStencil) pmz.enable(0x0B90);
+    if (prevCull) pmz.enable(0x0B44);
+    if (prevScissor) pmz.enable(0x0C11);
+    pmz.bindFramebuffer(0x8D40, prevFb);
+    if (typeof gl._applyViewport === 'function') gl._applyViewport();
+  } finally {
+    if (t0) _spk.ovRenderMs += nowMs() - t0;
+  }
+}
 function ovPostDrawCheck(gameDrew, now) {
   if (gameDrew) return false;
   if (!ov) return false;
@@ -329,22 +545,16 @@ function overlayFrame(gameDrew, now, postPresent) {
       return { x0, y0, w: Math.min(640 - x0 * 2, vw), h: Math.min(480 - y0 * 2, vh) };
     };
     ov = require(path.join(BETA_DIR, 'overlay.js')).create({ doc, getCursor, getViewport });
+    ovUpdateTransform();
+    ovEnsureGL(mainGL);
+  }
+  function ovUpdateTransform() {
     if (typeof ov.setTransform === 'function') {
       const dw0 = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640;
       const dh0 = (typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480;
       const ws0 = Math.min(dw0 / ov.W, dh0 / ov.H);
       ov.setTransform((dw0 - ov.W * ws0) / 2, (dh0 - ov.H * ws0) / 2, ws0);
     }
-    ovTex = PIXI.Texture.from(ov.canvas); ovSprite = new PIXI.Sprite(ovTex);
-    fpsTex = ov.fpsCanvas ? PIXI.Texture.from(ov.fpsCanvas) : null;
-    fpsSprite = fpsTex ? new PIXI.Sprite(fpsTex) : null;
-    ovCont = new PIXI.Container(); ovCont.addChild(ovSprite);
-    if (fpsSprite) { fpsSprite.visible = false; ovCont.addChild(fpsSprite); }
-    // warm-up at boot (invisible): texture allocation / first render of the overlay path cost ~0.7 s when the menu is opened for the first time
-    const R0 = MV ? Graphics._renderer : Graphics.app.renderer, last0 = R0._lastObjectRendered; ovSprite.alpha = 0; ovTex.baseTexture.update();
-    if (fpsTex) { fpsSprite.alpha = 0; fpsTex.baseTexture.update(); }
-    (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render.call(R0, ovCont, undefined, false); R0._lastObjectRendered = last0; ovSprite.alpha = 1;
-    if (fpsSprite) fpsSprite.alpha = 1;
   }
   if (typeof dualMenuSuppressOverlay === 'function' && dualMenuSuppressOverlay()) {
     if (ov && ovWasVis) {
@@ -364,9 +574,7 @@ function overlayFrame(gameDrew, now, postPresent) {
   const st = ov.update({ deferFps: !gameDrew && !forceRedraw });
   if (st === 'draw') {
     if (ov.mainCanvasDirty !== false) ovTexDirty = true;
-    if (ov.fpsVisible && fpsTex) fpsTexDirty = true;
-  } else if (st === 'hide') {
-    if (fpsSprite) fpsSprite.visible = false;
+    if (ov.fpsVisible && ov.fpsCanvas) fpsTexDirty = true;
   }
   if (!gameDrew && !forceRedraw && st === 'draw' && ov.fpsOnlyChange) return false;
   ovLastInterSig = sig.inter;
@@ -376,37 +584,6 @@ function overlayFrame(gameDrew, now, postPresent) {
     const t = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
     try { protoRender.call(R, obj, rt, clear); }
     finally { if (t) _spk.ovRenderMs += nowMs() - t; }
-  };
-  const applyOvLayout = () => {
-    const gw = Graphics.width, gh = Graphics.height;
-    if (typeof mainCanvas !== 'undefined' && mainCanvas && typeof canvasScreenRect === 'function') {
-      const rect = canvasScreenRect(mainCanvas);
-      const reg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
-      const dw = reg ? reg.width : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableWidth) || ov.W || 640);
-      const dh = reg ? reg.height : ((typeof glInfo !== 'undefined' && glInfo && glInfo.drawableHeight) || ov.H || 480);
-      const rx = reg ? reg.x : 0, ry = reg ? reg.y : 0;
-      const ws = Math.min(dw / ov.W, dh / ov.H), wx = rx + (dw - ov.W * ws) / 2, wy = ry + (dh - ov.H * ws) / 2;
-      if (typeof ov.setTransform === 'function') ov.setTransform(wx, wy, ws);
-      ovSprite.scale.set(ws * gw / Math.max(1, rect.width), ws * gh / Math.max(1, rect.height));
-      ovSprite.position.set((wx - rect.left) * gw / Math.max(1, rect.width), (wy - rect.top) * gh / Math.max(1, rect.height));
-      if (fpsSprite) {
-        fpsSprite.visible = !!ov.fpsVisible;
-        fpsSprite.scale.set(ovSprite.scale.x, ovSprite.scale.y);
-        const fr = ov.fpsRect || { x: 4, y: 4 };
-        fpsSprite.position.set(ovSprite.position.x + fr.x * ovSprite.scale.x, ovSprite.position.y + fr.y * ovSprite.scale.y);
-      }
-    } else {
-      if (typeof ov.setTransform === 'function') ov.setTransform(0, 0, 1);
-      const s = Math.min(ov.W / gw, ov.H / gh);
-      ovSprite.scale.set(1 / s);
-      ovSprite.position.set(-(ov.W - gw * s) / 2 / s, -(ov.H - gh * s) / 2 / s);
-      if (fpsSprite) {
-        fpsSprite.visible = !!ov.fpsVisible;
-        fpsSprite.scale.set(ovSprite.scale.x, ovSprite.scale.y);
-        const fr = ov.fpsRect || { x: 4, y: 4 };
-        fpsSprite.position.set(ovSprite.position.x + fr.x * ovSprite.scale.x, ovSprite.position.y + fr.y * ovSprite.scale.y);
-      }
-    }
   };
   if (!gameDrew) {
     if (!forceRedraw && typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive() && !ov.domChanged) return false;
@@ -431,23 +608,16 @@ function overlayFrame(gameDrew, now, postPresent) {
       pmz.glClearColor(0, 0, 0, 1); pmz.glClear(pmz.COLOR_BUFFER_BIT);
     }
     if (st === 'draw' || st === 'same') {
-      if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
-      if (fpsTexDirty && fpsTex) { fpsTex.baseTexture.update(); fpsTexDirty = false; }
-      applyOvLayout();
-      renderOv(protoRender, R, ovCont, undefined, false);
+      const layout = ovComputeLayout();
+      if (mainGL) ovDrawDirect(mainGL, layout);
       R._lastObjectRendered = canRedrawLast ? last : null;
       overlayFrame.n = (overlayFrame.n || 0) + 1;
     }
     return true;
   }
   if (st !== 'draw' && st !== 'same') return false;
-  if (ovTexDirty) { ovTex.baseTexture.update(); ovTexDirty = false; }
-  if (fpsTexDirty && fpsTex) { fpsTex.baseTexture.update(); fpsTexDirty = false; }
-  applyOvLayout();
-  const R = MV ? Graphics._renderer : Graphics.app.renderer, last = R._lastObjectRendered;
-  const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
-  renderOv(protoRender, R, ovCont, undefined, false);   // PIXI 5.3: render(object, renderTexture, clear); no clear = drawn over the game frame
-  R._lastObjectRendered = last;   // the prototype's render: patches that count/wrap instance.render do not see it
+  const layout = ovComputeLayout();
+  if (mainGL) ovDrawDirect(mainGL, layout);
   overlayFrame.n = (overlayFrame.n || 0) + 1;
   return false;
 }

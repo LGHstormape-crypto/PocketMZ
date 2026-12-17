@@ -337,6 +337,7 @@
     };
     window.PMZ_applyRenderScale = mode => {
         globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
+        if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(globalThis.__pmzRenderScaleMode);
         try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
     };
     const _render = Graphics.render;

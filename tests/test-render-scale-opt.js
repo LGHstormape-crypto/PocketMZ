@@ -22,12 +22,13 @@ function makePmzTracker() {
     createBuffer: () => ++seq,
     deleteBuffer: id => calls.push(['deleteBuffer', id]),
     bindBuffer: (t, id) => calls.push(['bindBuffer', t, id]),
-    bufferData: () => {},
+    bufferData: (...a) => calls.push(['bufferData', ...a]),
+    bufferSubData: (...a) => calls.push(['bufferSubData', ...a]),
     createTexture: () => ++seq,
     deleteTexture: id => calls.push(['deleteTexture', id]),
     bindTexture: (t, id) => calls.push(['bindTexture', t, id]),
     texParameteri: () => {},
-    texImage2D: () => {},
+    texImage2D: (...a) => calls.push(['texImage2D', ...a]),
     createFramebuffer: () => ++seq,
     deleteFramebuffer: id => calls.push(['deleteFramebuffer', id]),
     bindFramebuffer: (t, id) => { curFb = id; calls.push(['bindFramebuffer', t, id]); },
@@ -259,12 +260,13 @@ function testDualscreenModeACompositing() {
   vm.runInContext(dsSrc, dsSandbox);
   const dsState = vm.runInContext('dualState', dsSandbox);
 
-  // A. Idle Mode A (no cursor feedback) -> compact bottom rect + clear + zero sync GL queries + GL_BLEND disabled
+  // A. Idle Mode A (no cursor feedback) -> compact bottom rect + clear + zero sync GL queries + GL_BLEND disabled + 0 bufferSubData
   pmz.calls.length = 0;
   dsSandbox.dualPresent(true);
   assert.ok(dsState.modeAContentRect && dsState.modeAContentRect.h < 200, 'idle Mode A must use compact bottom rect');
   assert.ok(pmz.calls.some(c => c[0] === 'clear' && (c[1] & 0x4000) !== 0), 'partial Mode A must clear bottom panel first');
   assert.strictEqual(pmz.calls.filter(c => c[0] === 'drawArrays').length, 1, 'partial Mode A must draw 1 compact quad');
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'bufferSubData').length, 0, 'Mode A compositing must emit 0 bufferSubData calls');
   assert.ok(pmz.calls.some(c => c[0] === 'disable' && c[1] === 0x0BE2), 'Mode A quad must disable GL_BLEND');
   assert.strictEqual(pmz.calls.filter(c => c[0] === 'isEnabled_SYNC' || c[0] === 'getIntegerv_SYNC').length, 0, 'dualSaveGLState must emit 0 sync GL queries');
 
@@ -326,8 +328,98 @@ function testOverlaySeparateFpsTexture() {
   assert.strictEqual(clearLogs.filter(c => c[0] === 'fps').length, 1, 'fpsOnlyChange must redraw small fpsCanvas');
 }
 
+// 5. Test lazy postproc init when PMZ_SHADER='off' + host bridge + 0 bufferSubData in ovDrawDirect
+function testLazyPostprocAndOvDrawDirect() {
+  const pmz = makePmzTracker();
+  pmz.texImageCv = () => 2;
+  const { WebGLRenderingContext } = require(path.join(REPO, 'beta', 'pmzrt', 'webgl.js'));
+  const canvas = { width: 816, height: 624 };
+  const gl = new WebGLRenderingContext(canvas, {}, { pmz, drawableWidth: 1024, drawableHeight: 768, es3: true, hasVao: true });
+  const ppMod = require(path.join(REPO, 'beta', 'pmzrt', 'postproc.js'));
+
+  const globalsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '30-scripts-globals.js'), 'utf8');
+  const loopSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '10-window-loop-probe.js'), 'utf8');
+
+  // Verify 10-window-loop-probe.js lazy-inits postproc when wantPass is true even with PMZ_SHADER='off'
+  assert.ok(/if\s*\(\s*wantPass\s*\|\|\s*pp\s*\)\s*\{\s*const\s+pInst\s*=\s*ensurePostProc\(\)/.test(loopSrc), '10-window-loop-probe must lazy-init postproc on wantPass');
+
+  let pp = null;
+  const ensurePostProc = () => {
+    if (!pp) pp = ppMod.create({ pmz, getGL: () => gl, getDrawable: () => ({ width: 1024, height: 768 }), log: () => {}, env: { PMZ_SHADER: 'off' } });
+    return pp;
+  };
+  const defTargets = {};
+  const sb = {
+    proc: { env: {} },
+    pmz, mainGL: gl,
+    glInfo: { drawableWidth: 1024, drawableHeight: 768 },
+    webgl: { normalizeDisplayMode: m => m || 'fit' },
+    ensurePostProc,
+    dualGameRegion: () => null,
+    def: (k, v) => { defTargets[k] = v; },
+    globalThis: {},
+    Float32Array, Math, Array, Object,
+  };
+  // Extract hostRenderScaleMode + ovDrawDirect block from 30-scripts-globals.js
+  const hostFnMatch = globalsSrc.match(/let hostRenderScaleMode = '';[\s\S]*?def\('PMZ_applyRenderScaleHost'[\s\S]*?\}\);/);
+  assert.ok(hostFnMatch, 'must find hostRenderScaleMode & PMZ_applyRenderScaleHost in 30-scripts-globals.js');
+  const ovGlMatch = globalsSrc.match(/let ov = null, ovTexDirty = false, fpsTexDirty = false;[\s\S]*?function ovDrawDirect\(gl, layout\) \{[\s\S]*?\n\}/);
+  assert.ok(ovGlMatch, 'must find ovEnsureGL & ovDrawDirect in 30-scripts-globals.js');
+
+  vm.createContext(sb);
+  vm.runInContext(hostFnMatch[0] + '\n' + ovGlMatch[0], sb);
+  assert.strictEqual(typeof defTargets.PMZ_applyRenderScaleHost, 'function', 'must expose PMZ_applyRenderScaleHost');
+  assert.strictEqual(sb.getRenderScaleMode(), 'screen');
+
+  // Switch to native from game sandbox bridge while PMZ_SHADER='off'
+  defTargets.PMZ_applyRenderScaleHost('native');
+  assert.strictEqual(sb.getRenderScaleMode(), 'native');
+  const wantPass = (sb.getRenderScaleMode() === 'native' || sb.getRenderScaleMode() === '0.75');
+  assert.strictEqual(wantPass, true);
+  if (wantPass || pp) ensurePostProc().setScalePass(wantPass, true);
+  assert.ok(pp && pp.active === true, 'pp must become active even when PMZ_SHADER=off');
+  pmz.calls.length = 0;
+  assert.strictEqual(pp.beginFrame(), true, 'pp.beginFrame must allocate and bind 816x624 FBO');
+  assert.ok(gl._defaultFboId > 0, 'gl._defaultFboId must point to FBO');
+  assert.ok(pmz.calls.some(c => c[0] === 'texImage2D' && c[4] === 816 && c[5] === 624), 'FBO texture must be 816x624');
+
+  // Switch back to screen -> pp.active becomes false
+  defTargets.PMZ_applyRenderScaleHost('screen');
+  ensurePostProc().setScalePass(false, true);
+  assert.strictEqual(pp.active, false);
+
+  // Test ovDrawDirect: 0 bufferSubData calls, draws only 1 quad when only FPS is visible
+  vm.runInContext(`
+    ov = {
+      W: 640, H: 480,
+      canvas: { width: 640, height: 480, _cv: {} },
+      fpsCanvas: { width: 160, height: 32, _cv: {} },
+      fpsRect: { x: 4, y: 4, w: 160, h: 32 },
+      hasMainContent: false,
+      fpsVisible: true,
+      setTransform: () => {},
+    };
+    ovTexDirty = true;
+    fpsTexDirty = true;
+  `, sb);
+  pmz.calls.length = 0;
+  const layout = sb.ovComputeLayout();
+  sb.ovDrawDirect(gl, layout);
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'bufferSubData').length, 0, 'ovDrawDirect init+draw must emit 0 bufferSubData calls');
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'drawArrays').length, 1, 'ovDrawDirect must draw only 1 quad when only FPS is visible');
+
+  // Second frame with main content visible: 0 bufferData, 0 bufferSubData, 2 drawArrays
+  vm.runInContext('ov.hasMainContent = true;', sb);
+  pmz.calls.length = 0;
+  sb.ovDrawDirect(gl, layout);
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'bufferData').length, 0, 'ovDrawDirect steady frame must emit 0 bufferData calls');
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'bufferSubData').length, 0, 'ovDrawDirect steady frame must emit 0 bufferSubData calls');
+  assert.strictEqual(pmz.calls.filter(c => c[0] === 'drawArrays').length, 2, 'ovDrawDirect must draw 2 quads when menu+FPS visible');
+}
+
 testWebglSoftStateAndPostproc();
 testRenderScaleMenuAndMV();
 testDualscreenModeACompositing();
 testOverlaySeparateFpsTexture();
-console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, passthrough FBO, Mode A compact compositing, separate FPS canvas, GL soft-state cache)');
+testLazyPostprocAndOvDrawDirect();
+console.log('[test-render-scale-opt] ALL PASS (renderScale 1:1/0.75, passthrough FBO, lazy postproc + host bridge, Mode A & ovDrawDirect 0 bufferSubData, GL soft-state cache)');

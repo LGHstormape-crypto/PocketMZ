@@ -104,11 +104,14 @@ function frameLoop() {
       if (!nextTickAt || tStart - nextTickAt > 50) nextTickAt = tStart;
       nextTickAt += 1000 / 60;
       const dualActive = (typeof dualGameRegion === 'function' && !!dualGameRegion());
-      if (pp && typeof pp.setScalePass === 'function') {
-        const rsMode = globalThis.__pmzRenderScaleMode || proc.env.POCKETMZ_ES_RENDER_SCALE || proc.env.POCKETMZ_RENDER_SCALE || 'screen';
-        const wantPass = (rsMode === 'native' || rsMode === '0.75');
-        const sm = (typeof globalThis.PMZ_SMOOTH === 'boolean') ? globalThis.PMZ_SMOOTH : (proc.env.POCKETMZ_ES_SMOOTH !== '0' && proc.env.POCKETMZ_SMOOTH !== '0');
-        pp.setScalePass(wantPass, sm);
+      const rsMode = (typeof getRenderScaleMode === 'function' ? getRenderScaleMode() : null) || proc.env.POCKETMZ_ES_RENDER_SCALE || proc.env.POCKETMZ_RENDER_SCALE || 'screen';
+      const wantPass = (rsMode === 'native' || rsMode === '0.75');
+      if (wantPass || pp) {
+        const pInst = ensurePostProc();
+        if (pInst && typeof pInst.setScalePass === 'function') {
+          const sm = (typeof globalThis.PMZ_SMOOTH === 'boolean') ? globalThis.PMZ_SMOOTH : (proc.env.POCKETMZ_ES_SMOOTH !== '0' && proc.env.POCKETMZ_SMOOTH !== '0');
+          pInst.setScalePass(wantPass, sm);
+        }
       }
       const ppActive = !!(pp && pp.active);
       if (typeof dualApplyPendingMode === 'function') dualApplyPendingMode();

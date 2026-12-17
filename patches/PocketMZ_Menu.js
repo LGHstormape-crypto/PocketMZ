@@ -179,6 +179,7 @@
         set.renderScale = normRenderScale(penv.POCKETMZ_ES_RENDER_SCALE);
     }
     globalThis.__pmzRenderScaleMode = set.renderScale;
+    if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(set.renderScale);
     if (DISP_OPTS.includes(penv.POCKETMZ_ES_DISPLAY_MODE)) set.displayMode = penv.POCKETMZ_ES_DISPLAY_MODE;
     if (!DISP_OPTS.includes(set.displayMode)) set.displayMode = "fit";
     if (penv.POCKETMZ_ES_SMOOTH === "1" || penv.POCKETMZ_ES_SMOOTH === "0") set.smooth = penv.POCKETMZ_ES_SMOOTH === "1";

@@ -334,7 +334,7 @@ function create(opts) {
     ctx.restore();
   }
 
-  const api = { canvas, fpsCanvas, fpsVisible: false, fpsRect: { x: 4, y: 4, w: 160, h: 32 }, mainCanvasDirty: false, update, setTransform, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
+  const api = { canvas, fpsCanvas, fpsVisible: false, hasMainContent: false, fpsRect: { x: 4, y: 4, w: 160, h: 32 }, mainCanvasDirty: false, update, setTransform, W, H, domChanged: false, fpsOnlyChange: false, hitTargets: [] };
   let lastInterDomSig = '', lastCurSig = '';
   const isFpsElem = (el, css, txt) => !!(el && el.tagName === 'DIV' &&
     (el.id === 'pmzFps' || (css.left === '4px' && css.top === '4px')) &&
@@ -383,6 +383,7 @@ function create(opts) {
       api.domChanged = !!lastDomSig;
       api.fpsOnlyChange = false;
       api.fpsVisible = false;
+      api.hasMainContent = false;
       api.mainCanvasDirty = was;
       api.hitTargets = [];
       visible = false; lastSig = null; lastDomSig = ''; lastInterDomSig = ''; lastCurSig = ''; lastFpsSig = '';
@@ -443,9 +444,11 @@ function create(opts) {
       lastFpsSig = '';
     }
     if (fpsOnly && fpsItem) {
+      api.hasMainContent = mainLive.length > 0 || !!cur;
       api.mainCanvasDirty = false;
       return 'draw';
     }
+    api.hasMainContent = mainLive.length > 0 || !!cur;
     api.mainCanvasDirty = true;
     ctx.clearRect(0, 0, W, H);
     const hits = [];
