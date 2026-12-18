@@ -7,19 +7,21 @@
     const DIRS = ["up", "down", "left", "right"];
     const EDIT = ["a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "back", "start"];   // back = Select
     const BTN_LABEL = { back: "Select", start: "Start" };
-    const KEY_CHOICES = ["enter", "esc", "shift", "pageup", "pagedown", "z", "x", "space", "a", "s", "d", "q", "w", "c", "tab", "ctrl",
-        "mouse_left", "mouse_right", "nothing"];
+    const KEY_CHOICES = ["enter", "esc", "shift", "pageup", "pagedown", "ctrl", "tab", "space", "q", "w", "e", "h", "a", "s", "d", "z", "x", "c", "1", "2", "3", "4", "f5", "mouse_left", "mouse_right", "nothing"];
     const KEY_NAME = { enter: "Enter", esc: "Esc", shift: "Shift", pageup: "PageUp", pagedown: "PageDown", space: "Space",
-        tab: "Tab", ctrl: "Ctrl", mouse_left: "", mouse_right: "", nothing: "" };
+        tab: "Tab", ctrl: "Ctrl", f5: "F5", mouse_left: "", mouse_right: "", nothing: "" };
     const keyLabel = v => {
         const name = v in KEY_NAME ? KEY_NAME[v] : v.length === 1 ? v.toUpperCase() : v;
         const meaning = L.km[v];
         return name && meaning ? name + " (" + meaning + ")" : (name || meaning || v);
     };
     // value of a key in the browser's KeyboardEvent.key (lower case)
-    const DOM_KEY = { enter: "enter", esc: "escape", shift: "shift", pageup: "pageup", pagedown: "pagedown", space: " ", tab: "tab", ctrl: "control" };
+    const DOM_KEY = { enter: "enter", esc: "escape", shift: "shift", pageup: "pageup", pagedown: "pagedown", space: " ", tab: "tab", ctrl: "control", f5: "f5" };
     const domKey = v => DOM_KEY[v] || v;
 
+    const TOUCH_SENS_OPTS = [0.6, 0.8, 1.0, 1.2, 1.5, 2.0];
+    const STICK_DZ_OPTS = [0.15, 0.25, 0.35];
+    const CURSOR_SPD_OPTS = [0.6, 0.8, 1.0, 1.2, 1.5, 2.0];
     const gmap = Object.assign({}, GP_DEFAULT, { stick: "mouse", mouseSpeed: "normal" });
     const parseGptk = text => {
         const m = {};
@@ -36,6 +38,26 @@
         if (isFinite(ds) && ds > 0) gmap.mouseSpeed = ds <= 4.5 ? "slow" : ds >= 8 ? "fast" : "normal";
     };
     const loadGptk = () => { try { if (GPTK && fs.existsSync(GPTK)) parseGptk(fs.readFileSync(GPTK, "utf8")); } catch (e) {} };
+    const applyKeyMapToGmap = () => {
+        if (!set.keyMap || typeof set.keyMap !== "object") return;
+        for (const id of EDIT) {
+            if (Object.prototype.hasOwnProperty.call(set.keyMap, id) && typeof set.keyMap[id] === "string") {
+                gmap[id] = set.keyMap[id];
+            }
+        }
+    };
+    const syncInputCfg = () => {
+        if (typeof globalThis.__pmzApplyInputConfig === "function") {
+            try {
+                globalThis.__pmzApplyInputConfig({
+                    keyMap: set.keyMap || {},
+                    touchSensitivity: Number(set.touchSensitivity) || 1.0,
+                    stickDeadzone: Number(set.stickDeadzone) || 0.25,
+                    cursorSpeed: Number(set.cursorSpeed) || 1.0,
+                });
+            } catch (_) {}
+        }
+    };
     const MOUSE_SPEED_CFG = { slow: [4, 8192], normal: [6, 5400], fast: [9, 3600] };
     const serializeGptk = () => {
         const out = [];
@@ -55,16 +77,70 @@
         if (!GPTK) return;
         try { fs.writeFileSync(GPTK + ".tmp", serializeGptk()); fs.renameSync(GPTK + ".tmp", GPTK); } catch (e) {}
     };
+    loadGptk();
+    applyKeyMapToGmap();
+    syncInputCfg();
+    const resolveMsgConflictForBtn = (id, val) => {
+        if (id !== "l2" && id !== "r2") return;
+        if (!val || val === "nothing" || val === GP_DEFAULT[id]) return;
+        const alt = id === "l2" ? "select+l2" : "select+r2";
+        const btnLbl = id.toUpperCase();
+        if (set.autoToggleKey === id) {
+            set.autoToggleKey = (set.skipToggleKey !== alt) ? alt : "off";
+            save("autoToggleKey");
+            toast(L.kmConflictMigrated(btnLbl, msgKeyLabel(set.autoToggleKey)));
+        } else if (set.skipToggleKey === id) {
+            set.skipToggleKey = (set.autoToggleKey !== alt) ? alt : "off";
+            save("skipToggleKey");
+            toast(L.kmConflictMigrated(btnLbl, msgKeyLabel(set.skipToggleKey)));
+        }
+    };
+    const setButtonMapping = (id, val) => {
+        gmap[id] = val;
+        if (!set.keyMap || typeof set.keyMap !== "object") set.keyMap = {};
+        if (val === GP_DEFAULT[id]) delete set.keyMap[id];
+        else set.keyMap[id] = val;
+        save("keyMap");
+        resolveMsgConflictForBtn(id, val);
+        writeGptk();
+        syncInputCfg();
+    };
     const resetGptk = () => {
         Object.assign(gmap, GP_DEFAULT, { stick: "mouse", mouseSpeed: "normal" });
+        set.keyMap = {};
+        set.touchSensitivity = 1.0;
+        set.stickDeadzone = 0.25;
+        set.cursorSpeed = 1.0;
+        save("keyMap");
+        save("touchSensitivity");
+        save("stickDeadzone");
+        save("cursorSpeed");
         try { if (GPTK && fs.existsSync(GPTK)) fs.unlinkSync(GPTK); } catch (e) {}
+        syncInputCfg();
     };
-    loadGptk();
+    const isJpPreset = () => !!(set.keyMap && set.keyMap.a === "esc" && set.keyMap.b === "enter");
+    const toggleKmPreset = () => {
+        if (!set.keyMap || typeof set.keyMap !== "object") set.keyMap = {};
+        if (isJpPreset()) {
+            delete set.keyMap.a;
+            delete set.keyMap.b;
+            gmap.a = GP_DEFAULT.a;
+            gmap.b = GP_DEFAULT.b;
+        } else {
+            set.keyMap.a = "esc";
+            set.keyMap.b = "enter";
+            gmap.a = "esc";
+            gmap.b = "enter";
+        }
+        save("keyMap");
+        writeGptk();
+        syncInputCfg();
+    };
     const cycleKey = (id, d) => {
         const opts = KEY_CHOICES;
         const i = opts.indexOf(gmap[id]);
-        gmap[id] = opts[i < 0 ? (d > 0 ? 0 : opts.length - 1) : (i + d + opts.length) % opts.length];
-        writeGptk();
+        const next = opts[i < 0 ? (d > 0 ? 0 : opts.length - 1) : (i + d + opts.length) % opts.length];
+        setButtonMapping(id, next);
     };
     const cycleStick = d => {
         const o = ["mouse", "arrows", "none"];
@@ -77,8 +153,8 @@
         writeGptk();
     };
 
-    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | backupDetail | msgAssist | keymap | askQuit | askRestore | askDelete | askReset | msg | prebuild
-    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, bpage = 0, bdsel = 0, msel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
+    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | backupDetail | msgAssist | keymap | keymapPick | askQuit | askRestore | askDelete | askReset | msg | prebuild
+    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, bpage = 0, bdsel = 0, msel = 0, ksel = 0, kmpage = 0, pickBtnId = "a", kpsel = 0, kppage = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
     const msgModeLabel = () => msgMode === "auto" ? L.msgAuto : msgMode === "skip" ? L.msgSkip : L.msgOff;
     const msgDelayLabel = () => {
         const d = MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500;
@@ -311,13 +387,40 @@
             { k: "openDebug", label: L.openDebug, act: true },
         ];
     };
-    // key mapping page: selectable rows first, then greyed fixed rows
+    // key mapping & sensitivity page: paged 8-row layout (compatible with DS 10 rows & 640x480)
     const keyItems = () => [
-        ...EDIT.map(id => ({ k: id, label: BTN_LABEL[id] || id.toUpperCase(), v: keyLabel(gmap[id]) })),
+        { k: "_preset", label: L.kmPreset, v: isJpPreset() ? L.kmPresetJp : L.kmPresetDef },
+        ...(IS_DS ? [{ k: "touchSens", label: L.touchSens, v: (Number(set.touchSensitivity) || 1.0).toFixed(1) + "x" }] : []),
+        { k: "stickDz", label: L.stickDz, v: Math.round((Number(set.stickDeadzone) || 0.25) * 100) + "%" },
+        { k: "cursorSpd", label: L.cursorSpd, v: (Number(set.cursorSpeed) || 1.0).toFixed(1) + "x" },
+        ...EDIT.map(id => ({ k: id, label: BTN_LABEL[id] || id.toUpperCase(), v: keyLabel(gmap[id]), isBtn: true })),
         { k: "stick", label: L.stick, v: gmap.stick === "mouse" ? L.stickMouse : gmap.stick === "arrows" ? L.stickArrows : L.none },
-        { k: "mouseSpd", label: L.mouseSpd, v: gmap.mouseSpeed === "slow" ? L.spSlow : gmap.mouseSpeed === "fast" ? L.spFast : L.spNormal },
         { k: "reset", label: L.reset }
     ];
+    const pagedKeyItems = () => {
+        const all = keyItems();
+        const cap = 7;
+        const totalPages = Math.max(1, Math.ceil(all.length / cap));
+        if (kmpage >= totalPages) kmpage = totalPages - 1;
+        if (kmpage < 0) kmpage = 0;
+        const rows = [];
+        if (totalPages > 1) rows.push({ k: "_kmpage", label: L.pageLabel, v: (kmpage + 1) + "/" + totalPages });
+        all.slice(kmpage * cap, (kmpage + 1) * cap).forEach(it => rows.push(it));
+        return { rows, totalPages };
+    };
+    const pagedKeyPickItems = () => {
+        const cap = 7;
+        const totalPages = Math.max(1, Math.ceil(KEY_CHOICES.length / cap));
+        if (kppage >= totalPages) kppage = totalPages - 1;
+        if (kppage < 0) kppage = 0;
+        const rows = [];
+        if (totalPages > 1) rows.push({ k: "_kppage", label: L.pageLabel, v: (kppage + 1) + "/" + totalPages });
+        KEY_CHOICES.slice(kppage * cap, (kppage + 1) * cap).forEach(choice => {
+            const cur = gmap[pickBtnId] === choice;
+            rows.push({ k: choice, label: (cur ? "[*] " : "") + keyLabel(choice), isChoice: true });
+        });
+        return { rows, totalPages };
+    };
     const fixedItems = () => [
         { label: L.dpad, v: L.arrows },
         { label: L.select + " / " + L.start, v: L.f2Note }
@@ -605,6 +708,7 @@
                 else if (page === "cheats") csel = idx;
                 else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
+                else if (page === "keymapPick") kpsel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "backupDetail") bdsel = idx;
                 else if (page === "msgAssist") msel = idx;
@@ -646,6 +750,7 @@
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "backupDetail" || page === "askRestore" || page === "askDelete" ? L.backups
             : page === "msgAssist" ? L.msgAssist
+            : page === "keymapPick" ? L.kmPickTitle(BTN_LABEL[pickBtnId] || String(pickBtnId).toUpperCase())
             : page === "keymap" || page === "askReset" ? L.keymap
             : L.title;
         box.appendChild(h);
@@ -770,13 +875,17 @@
         } else if (page === "msgAssist") {
             msgAssistItems().forEach((it, i) => row(box, it.label, i === msel, "‹ " + it.v + " ›", undefined, i));
         } else if (page === "keymap") {
-            const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
-            keyItems().forEach((it, i) => row(list, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
-            fixedItems().forEach(it => row(list, it.label, false, it.v, "dim"));
-            say(box, L.note1 + " " + L.note2, "note");
-            const s = list.querySelector(".row.sel");
-            if (ksel === 0) list.scrollTop = 0;
-            else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+            const { rows } = pagedKeyItems();
+            if (ksel >= rows.length) ksel = rows.length - 1;
+            if (ksel < 0) ksel = 0;
+            rows.forEach((it, i) => row(box, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            say(box, L.kmReservedNote, "note");
+        } else if (page === "keymapPick") {
+            const { rows } = pagedKeyPickItems();
+            if (kpsel >= rows.length) kpsel = rows.length - 1;
+            if (kpsel < 0) kpsel = 0;
+            rows.forEach((it, i) => row(box, it.label, i === kpsel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
+            say(box, L.kmReservedNote, "note");
         } else {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);   // compact rows: the main page has too many rows for 480 px otherwise
             items().forEach((it, i) => row(list, it.label, i === sel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
@@ -829,7 +938,7 @@
                 if (e.target === layer) {
                     if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                     if (page === "main") hide();
-                    else { page = page === "numpad" ? "cheats" : (page === "askRestore" || page === "askDelete") ? "backupDetail" : page === "backupDetail" ? "backups" : page === "askReset" ? "keymap" : "main"; draw(); }
+                    else { page = page === "numpad" ? "cheats" : (page === "askRestore" || page === "askDelete") ? "backupDetail" : page === "backupDetail" ? "backups" : page === "keymapPick" ? "keymap" : page === "askReset" ? "keymap" : "main"; draw(); }
                     return;
                 }
                 const nbtn = e.target && e.target.closest ? e.target.closest(".numbtn") : null;
@@ -846,6 +955,7 @@
                 else if (page === "cheats") csel = idx;
                 else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
                 else if (page === "keymap") ksel = idx;
+                else if (page === "keymapPick") kpsel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "backupDetail") bdsel = idx;
                 else if (page === "msgAssist") msel = idx;
@@ -854,6 +964,7 @@
             });
             document.body.appendChild(layer);
         }
+        if (typeof globalThis.__pmzReleaseInputKeys === "function") { try { globalThis.__pmzReleaseInputKeys(); } catch (_) {} }
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
@@ -1211,24 +1322,66 @@
             draw(); return;
         }
         if (page === "keymap") {
-            const list = keyItems();
+            const { rows, totalPages } = pagedKeyItems();
+            if (ksel >= rows.length) ksel = Math.max(0, rows.length - 1);
+            const cur = rows[ksel];
             const act = d => {
-                const id = list[ksel].k;
+                if (!cur) return;
+                const id = cur.k;
+                if (id === "_kmpage") { kmpage = (kmpage + d + totalPages) % totalPages; return; }
+                if (id === "_preset") { toggleKmPreset(); return; }
+                if (id === "touchSens") {
+                    const c = TOUCH_SENS_OPTS.includes(Number(set.touchSensitivity)) ? Number(set.touchSensitivity) : 1.0;
+                    set.touchSensitivity = cycleOpt(TOUCH_SENS_OPTS, c, d);
+                    save("touchSensitivity"); syncInputCfg(); return;
+                }
+                if (id === "stickDz") {
+                    const c = STICK_DZ_OPTS.includes(Number(set.stickDeadzone)) ? Number(set.stickDeadzone) : 0.25;
+                    set.stickDeadzone = cycleOpt(STICK_DZ_OPTS, c, d);
+                    save("stickDeadzone"); syncInputCfg(); return;
+                }
+                if (id === "cursorSpd") {
+                    const c = CURSOR_SPD_OPTS.includes(Number(set.cursorSpeed)) ? Number(set.cursorSpeed) : 1.0;
+                    set.cursorSpeed = cycleOpt(CURSOR_SPD_OPTS, c, d);
+                    save("cursorSpeed"); syncInputCfg(); return;
+                }
                 if (id === "stick") cycleStick(d);
-                else if (id === "mouseSpd") cycleMouseSpeed(d);
                 else if (id !== "reset") cycleKey(id, d);
             };
-            if (k === "ArrowUp") ksel = (ksel + list.length - 1) % list.length;
-            else if (k === "ArrowDown") ksel = (ksel + 1) % list.length;
+            if (k === "ArrowUp") ksel = (ksel + rows.length - 1) % rows.length;
+            else if (k === "ArrowDown") ksel = (ksel + 1) % rows.length;
+            else if (isPagePrevKey(k) || isPageNextKey(k)) {
+                if (totalPages > 1) kmpage = (kmpage + (isPagePrevKey(k) ? totalPages - 1 : 1)) % totalPages;
+            }
             else if (k === "ArrowLeft") act(-1);
             else if (k === "ArrowRight") act(1);
             else if (k === "Escape") {
                 if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
                 page = "main";
             }
-            else if (isOk(k)) {
-                if (list[ksel].k === "reset") { page = "askReset"; askYes = false; }
+            else if (isOk(k) && cur) {
+                if (cur.k === "reset") { page = "askReset"; askYes = false; }
+                else if (cur.isBtn) { pickBtnId = cur.k; kppage = 0; kpsel = 0; page = "keymapPick"; }
                 else act(1);
+            }
+            draw(); return;
+        }
+        if (page === "keymapPick") {
+            const { rows, totalPages } = pagedKeyPickItems();
+            if (kpsel >= rows.length) kpsel = Math.max(0, rows.length - 1);
+            const cur = rows[kpsel];
+            if (k === "ArrowUp") kpsel = (kpsel + rows.length - 1) % rows.length;
+            else if (k === "ArrowDown") kpsel = (kpsel + 1) % rows.length;
+            else if (isPagePrevKey(k) || isPageNextKey(k)) {
+                if (totalPages > 1) kppage = (kppage + (isPagePrevKey(k) ? totalPages - 1 : 1)) % totalPages;
+            }
+            else if ((k === "ArrowLeft" || k === "ArrowRight") && cur && cur.k === "_kppage" && totalPages > 1) {
+                kppage = (kppage + (k === "ArrowLeft" ? totalPages - 1 : 1)) % totalPages;
+            }
+            else if (k === "Escape") page = "keymap";
+            else if (isOk(k) && cur) {
+                if (cur.k === "_kppage" && totalPages > 1) kppage = (kppage + 1) % totalPages;
+                else if (cur.isChoice) { setButtonMapping(pickBtnId, cur.k); page = "keymap"; }
             }
             draw(); return;
         }
@@ -1242,7 +1395,7 @@
             if (it === "resume") { hide(); return; }
             if (it === "quit") { page = "askQuit"; askYes = false; }
             else if (it === "cheats") { csel = 0; page = "cheats"; if (IS_DS && set.showCheats && set.dsLiveSplit) { liveSplitActive = true; liveSplitFocus = "cheat"; } syncLiveSplit(); }
-            else if (it === "keymap") { ksel = 0; page = "keymap"; }
+            else if (it === "keymap") { ksel = 0; kmpage = 0; page = "keymap"; }
             else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
             else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bpage = 0; bsel = 0; page = "backups"; }
             else if (it === "msgAssist") { msel = 0; page = "msgAssist"; }

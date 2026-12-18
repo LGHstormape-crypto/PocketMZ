@@ -4,24 +4,51 @@
 // Pad buttons follow the exact same gptk map as the NW.js runtime (live-reloaded when edited in PocketMZ_Menu).
 const INPUTLOG = proc.env.PMZ_INPUTLOG === '1';
 const HANDHELD_HOTKEYS = proc.env.POCKETMZ_HANDHELD_HOTKEYS === '1';
-const JSKEY = { enter: 13, return: 13, esc: 27, escape: 27, shift: 16, ctrl: 17, alt: 18, space: 32, tab: 9, backspace: 8, pageup: 33, pagedown: 34, home: 36, end: 35,
+const JSKEY = { enter: 13, return: 13, ok: 13, esc: 27, escape: 27, cancel: 27, shift: 16, ctrl: 17, alt: 18, space: 32, tab: 9, backspace: 8, pageup: 33, pagedown: 34, home: 36, end: 35,
   left: 37, up: 38, right: 39, down: 40, insert: 45, delete: 46 };
 for (let i = 0; i < 26; i++) JSKEY[String.fromCharCode(97 + i)] = 65 + i;
 for (let i = 0; i < 10; i++) JSKEY[String(i)] = 48 + i;
 for (let i = 1; i <= 12; i++) JSKEY['f' + i] = 111 + i;
-const KEYNAME = { 13: 'Enter', 27: 'Escape', 16: 'Shift', 17: 'Control', 18: 'Alt', 32: ' ', 9: 'Tab', 8: 'Backspace', 33: 'PageUp', 34: 'PageDown', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown', 45: 'Insert' };
+const KEYNAME = { 13: 'Enter', 27: 'Escape', 16: 'Shift', 17: 'Control', 18: 'Alt', 32: ' ', 9: 'Tab', 8: 'Backspace', 33: 'PageUp', 34: 'PageDown', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown', 45: 'Insert', 112: 'F1', 113: 'F2', 114: 'F3', 115: 'F4', 116: 'F5', 117: 'F6', 118: 'F7', 119: 'F8', 120: 'F9', 121: 'F10', 122: 'F11', 123: 'F12' };
+const KEYCODE_STR = { 13: 'Enter', 27: 'Escape', 16: 'ShiftLeft', 17: 'ControlLeft', 18: 'AltLeft', 32: 'Space', 9: 'Tab', 8: 'Backspace', 33: 'PageUp', 34: 'PageDown', 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown', 45: 'Insert', 112: 'F1', 113: 'F2', 114: 'F3', 115: 'F4', 116: 'F5', 117: 'F6', 118: 'F7', 119: 'F8', 120: 'F9', 121: 'F10', 122: 'F11', 123: 'F12' };
+for (let i = 0; i < 26; i++) KEYCODE_STR[65 + i] = 'Key' + String.fromCharCode(65 + i);
+for (let i = 0; i < 10; i++) KEYCODE_STR[48 + i] = 'Digit' + String(i);
 const GPTK_BTN = { a: 'a', b: 'b', x: 'x', y: 'y', back: 'back', start: 'start', l1: 'leftshoulder', r1: 'rightshoulder', l2: 'lefttrigger', r2: 'righttrigger', l3: 'leftstick', r3: 'rightstick',
   up: 'dpup', down: 'dpdown', left: 'dpleft', right: 'dpright' };
 const DEFAULT_GPTK_TEXT = 'back = shift\nstart = esc\na = enter\nb = esc\nx = d\ny = shift\nl1 = pageup\nr1 = pagedown\nl2 = s\nr2 = a\nl3 = mouse_right\nr3 = mouse_left\nup = up\ndown = down\nleft = left\nright = right\nleft_analog_up = up\nleft_analog_down = down\nleft_analog_left = left\nleft_analog_right = right\nright_analog_up = mouse_movement_up\nright_analog_down = mouse_movement_down\nright_analog_left = mouse_movement_left\nright_analog_right = mouse_movement_right\ndeadzone_mode = scaled_radial\ndeadzone = 7200\ndeadzone_scale = 6\nmouse_scale = 5400\n';
-const inputMap = {};      // SDL controller button/trigger name (or 'stick:up' ...) -> JS keyCode
-const mouseBtnMap = {};   // SDL controller button/trigger name -> 'left' | 'right'
+const gptkBaseKeys = {};
+const gptkBaseMouse = {};
+const inputMap = {};      // effective SDL controller button/trigger name (or 'stick:up' ...) -> JS keyCode
+const mouseBtnMap = {};   // effective SDL controller button/trigger name -> 'left' | 'right'
 const rightStickMap = {}; // 'up'|'down'|'left'|'right' -> JS keyCode (when rightStickMode === 'keys')
 let rightStickMode = 'mouse';   // 'mouse' | 'keys' | 'none'
 let mouseSpeedScale = 1.0;
+const inputCfg = { keyMap: {}, touchSensitivity: 1.0, stickDeadzone: 0.25, cursorSpeed: 1.0 };
 
-function loadGptk() {
+function applyEffectiveInputMap() {
   for (const k of Object.keys(inputMap)) delete inputMap[k];
   for (const k of Object.keys(mouseBtnMap)) delete mouseBtnMap[k];
+  Object.assign(inputMap, gptkBaseKeys);
+  Object.assign(mouseBtnMap, gptkBaseMouse);
+  const km = inputCfg.keyMap;
+  if (km && typeof km === 'object') {
+    for (const [btnId, rawVal] of Object.entries(km)) {
+      const slot = GPTK_BTN[String(btnId).toLowerCase()];
+      if (!slot) continue;
+      delete inputMap[slot];
+      delete mouseBtnMap[slot];
+      const v = String(rawVal || '').toLowerCase().trim();
+      if (!v || v === 'nothing' || v === '\\"' || v === '"') continue;
+      if (v === 'mouse_left') mouseBtnMap[slot] = 'left';
+      else if (v === 'mouse_right') mouseBtnMap[slot] = 'right';
+      else if (JSKEY[v]) inputMap[slot] = JSKEY[v];
+    }
+  }
+}
+
+function loadGptk() {
+  for (const k of Object.keys(gptkBaseKeys)) delete gptkBaseKeys[k];
+  for (const k of Object.keys(gptkBaseMouse)) delete gptkBaseMouse[k];
   for (const k of Object.keys(rightStickMap)) delete rightStickMap[k];
   rightStickMode = 'none';
   mouseSpeedScale = 1.0;
@@ -55,14 +82,15 @@ function loadGptk() {
       continue;
     }
     const sa = /^left_analog_(up|down|left|right)$/.exec(n);
-    if (sa) { if (!noKey(v) && JSKEY[v]) inputMap['stick:' + sa[1]] = JSKEY[v]; continue; }
+    if (sa) { if (!noKey(v) && JSKEY[v]) gptkBaseKeys['stick:' + sa[1]] = JSKEY[v]; continue; }
     const slot = GPTK_BTN[n];
     if (!slot || noKey(v)) continue;
-    if (v === 'mouse_left') mouseBtnMap[slot] = 'left';
-    else if (v === 'mouse_right') mouseBtnMap[slot] = 'right';
-    else if (JSKEY[v]) inputMap[slot] = JSKEY[v];
+    if (v === 'mouse_left') gptkBaseMouse[slot] = 'left';
+    else if (v === 'mouse_right') gptkBaseMouse[slot] = 'right';
+    else if (JSKEY[v]) gptkBaseKeys[slot] = JSKEY[v];
   }
   if (!sawRight) rightStickMode = 'mouse';
+  applyEffectiveInputMap();
   log('INPUT map (' + src + '): keys=' + JSON.stringify(inputMap) + ' mouse=' + JSON.stringify(mouseBtnMap) + ' rstick=' + rightStickMode + ' mspeed=' + mouseSpeedScale.toFixed(2));
 }
 function gptkStamp() {
@@ -242,24 +270,25 @@ function stepVirtualMouse(now) {
     if (vmouse.left || vmouse.right) releaseAllMouse();
     return;
   }
+  const effCursorSpeed = Math.max(0.3, Math.min(3.0, mouseSpeedScale * (Number(inputCfg.cursorSpeed) || 1.0)));
+  const stickDZ = Math.max(0.1, Math.min(0.45, Number(inputCfg.stickDeadzone) || 0.25));
   if (dt <= 0) return;
   if (vmouseMode) {
     const dx = (dpadMouse.right ? 1 : 0) - (dpadMouse.left ? 1 : 0);
     const dy = (dpadMouse.down ? 1 : 0) - (dpadMouse.up ? 1 : 0);
     if (dx || dy) {
       const mag = Math.hypot(dx, dy);
-      const speed = 360 * mouseSpeedScale;
+      const speed = 360 * effCursorSpeed;
       ensureMousePos();
       moveMouseTo(vmouse.x + (dx / mag) * speed * dt, vmouse.y + (dy / mag) * speed * dt, now, false);
       return;
     }
     const lnx = vmouse.lx / 32767, lny = vmouse.ly / 32767;
     const lmag = Math.hypot(lnx, lny);
-    const DZ = 0.25;
-    if (lmag > DZ) {
+    if (lmag > stickDZ) {
       ensureMousePos();
-      const t = Math.min(1, (lmag - DZ) / (1 - DZ));
-      const speed = (55 + 305 * t * t) * mouseSpeedScale;
+      const t = Math.min(1, (lmag - stickDZ) / (1 - stickDZ));
+      const speed = (55 + 305 * t * t) * effCursorSpeed;
       moveMouseTo(vmouse.x + (lnx / lmag) * speed * dt, vmouse.y + (lny / lmag) * speed * dt, now, false);
     }
     return;
@@ -267,13 +296,35 @@ function stepVirtualMouse(now) {
   if (rightStickMode !== 'mouse') return;
   const nx = vmouse.rx / 32767, ny = vmouse.ry / 32767;
   const mag = Math.hypot(nx, ny);
-  const DZ = 0.25;
-  if (mag <= DZ) return;
+  if (mag <= stickDZ) return;
   ensureMousePos();
-  const t = Math.min(1, (mag - DZ) / (1 - DZ));
-  const speed = (55 + 305 * t * t) * mouseSpeedScale;   // ~360 px/s at normal (scaled by deadzone_scale/6)
+  const t = Math.min(1, (mag - stickDZ) / (1 - stickDZ));
+  const speed = (55 + 305 * t * t) * effCursorSpeed;   // ~360 px/s at normal
   moveMouseTo(vmouse.x + (nx / mag) * speed * dt, vmouse.y + (ny / mag) * speed * dt, now, false);
 }
+globalThis.__pmzApplyInputConfig = function(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  if (cfg.keyMap !== undefined) {
+    inputCfg.keyMap = (cfg.keyMap && typeof cfg.keyMap === 'object' && !Array.isArray(cfg.keyMap)) ? Object.assign({}, cfg.keyMap) : {};
+  }
+  if (typeof cfg.touchSensitivity === 'number' && isFinite(cfg.touchSensitivity)) {
+    inputCfg.touchSensitivity = Math.max(0.4, Math.min(2.5, cfg.touchSensitivity));
+    if (typeof dualState !== 'undefined' && dualState) dualState.touchSensitivity = inputCfg.touchSensitivity;
+  }
+  if (typeof cfg.stickDeadzone === 'number' && isFinite(cfg.stickDeadzone)) {
+    inputCfg.stickDeadzone = Math.max(0.1, Math.min(0.45, cfg.stickDeadzone));
+  }
+  if (typeof cfg.cursorSpeed === 'number' && isFinite(cfg.cursorSpeed)) {
+    inputCfg.cursorSpeed = Math.max(0.4, Math.min(2.5, cfg.cursorSpeed));
+  }
+  releaseAllKeys();
+  releaseAllMouse();
+  applyEffectiveInputMap();
+};
+globalThis.__pmzReleaseInputKeys = function() {
+  releaseAllKeys();
+  releaseAllMouse();
+};
 function getCursor() {
   if (isMenuBlockingInput()) return null;
   if (typeof isDualDirectTouchActive === 'function' && isDualDirectTouchActive()) return null;
@@ -283,7 +334,9 @@ function getCursor() {
 }
 
 function fireKey(type, code) {
-  const ev = { keyCode: code, which: code, key: KEYNAME[code] || String.fromCharCode(code).toLowerCase(), code: '', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false, preventDefault: noop, stopPropagation: noop };
+  const keyStr = KEYNAME[code] || String.fromCharCode(code).toLowerCase();
+  const codeStr = KEYCODE_STR[code] || '';
+  const ev = { keyCode: code, which: code, key: keyStr, code: codeStr, ctrlKey: code === 17, shiftKey: code === 16, altKey: code === 18, metaKey: false, repeat: false, preventDefault: noop, stopPropagation: noop };
   ev._stop = false; ev.stopImmediatePropagation = () => { ev._stop = true; };
   inputStats[type]++;
   fire(winListeners, type, ev);   // window listeners first (PocketMZ_Menu captures keys there); stopImmediatePropagation keeps the key from the engine
@@ -385,6 +438,13 @@ function handleInput(e) {
       } else {
         btnDown.delete(b);
       }
+      if (isMenuBlockingInput()) {
+        const MENU_BYPASS = { a: 13, b: 27, leftshoulder: 33, rightshoulder: 34, dpup: 38, dpdown: 40, dpleft: 37, dpright: 39, x: 88, y: 89 };
+        if (MENU_BYPASS[b]) {
+          (down ? keyPress : keyRelease)('menu:' + b, MENU_BYPASS[b]);
+          return;
+        }
+      }
       if (typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuBlockingInput()) {
         if (b === 'dpup' || b === 'dpdown' || b === 'dpleft' || b === 'dpright') {
           dpadMouse[b.slice(2)] = down;
@@ -403,7 +463,10 @@ function handleInput(e) {
         handleMapped(a, on); return;
       }
       if (a === 'leftx' || a === 'lefty') {
-        const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';   // dead zone: on at 50 %, off at 35 % (hysteresis)
+        const neg = a === 'leftx' ? 'left' : 'up', pos = a === 'leftx' ? 'right' : 'down';
+        const stickDZ = Math.max(0.1, Math.min(0.45, Number(inputCfg.stickDeadzone) || 0.25));
+        const digOn = Math.round(32767 * Math.max(0.2, Math.min(0.85, stickDZ * 2)));
+        const digOff = Math.round(digOn * 0.7);
         const stickMouseBlocked = (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled());
         if (!stickMouseBlocked && typeof vmouseMode !== 'undefined' && vmouseMode && !isMenuBlockingInput()) {
           if (typeof vmouse !== 'undefined') { if (a === 'leftx') vmouse.lx = v; else vmouse.ly = v; }
@@ -413,19 +476,25 @@ function handleInput(e) {
           return;
         }
         if (typeof vmouse !== 'undefined') { vmouse.lx = 0; vmouse.ly = 0; }
-        for (const [dir, active] of [[neg, v < -(stick[neg] ? 11500 : 16384)], [pos, v > (stick[pos] ? 11500 : 16384)]]) {
+        const MENU_STICK = { left: 37, up: 38, right: 39, down: 40 };
+        const menuOpen = isMenuBlockingInput();
+        for (const [dir, active] of [[neg, v < -(stick[neg] ? digOff : digOn)], [pos, v > (stick[pos] ? digOff : digOn)]]) {
           if (active === stick[dir]) continue; stick[dir] = active;
-          const k = inputMap['stick:' + dir]; if (k) (active ? keyPress : keyRelease)('stick:' + dir, k);
+          const k = menuOpen ? MENU_STICK[dir] : inputMap['stick:' + dir];
+          if (k) (active ? keyPress : keyRelease)('stick:' + dir, k);
         }
         return;
       }
       if (a === 'rightx' || a === 'righty') {
+        const stickDZ = Math.max(0.1, Math.min(0.45, Number(inputCfg.stickDeadzone) || 0.25));
+        const digOn = Math.round(32767 * Math.max(0.2, Math.min(0.85, stickDZ * 2)));
+        const digOff = Math.round(digOn * 0.7);
         const stickMouseBlocked = (typeof isDualStickMouseDisabled === 'function' && isDualStickMouseDisabled());
         if (stickMouseBlocked) { vmouse.rx = 0; vmouse.ry = 0; }
         else { if (a === 'rightx') vmouse.rx = v; else vmouse.ry = v; }
         if (rightStickMode === 'keys') {
           const neg = a === 'rightx' ? 'left' : 'up', pos = a === 'rightx' ? 'right' : 'down';
-          for (const [dir, active] of [[neg, v < -(rstick[neg] ? 11500 : 16384)], [pos, v > (rstick[pos] ? 11500 : 16384)]]) {
+          for (const [dir, active] of [[neg, v < -(rstick[neg] ? digOff : digOn)], [pos, v > (rstick[pos] ? digOff : digOn)]]) {
             if (active === rstick[dir]) continue; rstick[dir] = active;
             const k = rightStickMap[dir]; if (k) (active ? keyPress : keyRelease)('rstick:' + dir, k);
           }

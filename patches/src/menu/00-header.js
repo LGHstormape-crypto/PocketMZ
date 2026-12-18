@@ -52,11 +52,15 @@
         snapCopiedTo: lbl => lbl + " にコピーしました",
         snapVolUnavail: "対象カードが書込不可または容量不足です",
         prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
-        keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
+        keymap: "キー・感度設定", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
+        kmPreset: "プリセット", kmPresetDef: "標準", kmPresetJp: "日本式 (A<->B入替)",
+        touchSens: "タッチパッド感度", stickDz: "スティック不感帯", cursorSpd: "カーソル速度",
+        kmPickTitle: k => k + " の割り当て先", kmReservedNote: "予約済: Select+X(メニュー) / Select+Start(終了)",
+        kmConflictMigrated: (btn, to) => btn + " 競合のため会話切替を " + to + " に移動しました",
         stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
         stickMouse: "マウスポインタ", stickArrows: "矢印キー", none: "なし", arrows: "矢印キー",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：メニュー · F2 + Start：終了" : "Select + X：メニュー · Select + Start：終了",
-        reset: "初期設定に戻す", resetAsk: "キー割り当てを初期設定に戻しますか？", resetYes: "戻す",
+        reset: "標準設定に戻す", resetAsk: "キーと感度を初期設定に戻しますか？", resetYes: "戻す",
         cheats: "補助 / チート", cheatTab: "カテゴリ",
         cheatTabs: ["所持品・強化", "速度・補助", "戦闘・生存", "探索・救済"],
         customGold: "所持金を入力 (カスタム)", varGoldHint: "変数デバッグ (独自通貨など)",
@@ -121,11 +125,15 @@
         snapCopiedTo: lbl => "Copied to " + lbl,
         snapVolUnavail: "Target card is read-only or out of space",
         prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
-        keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
+        keymap: "Keys & Sensitivity", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
+        kmPreset: "Preset", kmPresetDef: "Default", kmPresetJp: "JP Swap (A<->B)",
+        touchSens: "Touchpad sensitivity", stickDz: "Stick deadzone", cursorSpd: "Cursor speed",
+        kmPickTitle: k => "Map " + k + " to", kmReservedNote: "Reserved: Select+X (Menu) / Select+Start (Quit)",
+        kmConflictMigrated: (btn, to) => btn + " conflict: dialogue toggle moved to " + to,
         stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
         stickMouse: "Mouse pointer", stickArrows: "Arrow keys", none: "Nothing", arrows: "Arrow keys",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1: menu · F2 + Start: quit" : "Select + X: menu · Select + Start: quit",
-        reset: "Restore defaults", resetAsk: "Restore the default key mapping?", resetYes: "Restore",
+        reset: "Restore defaults", resetAsk: "Restore default keys and sensitivity?", resetYes: "Restore",
         cheats: "Assist / Cheats", cheatTab: "Category",
         cheatTabs: ["Resources", "Speed & Assist", "Battle & Survival", "Explore & Unstuck"],
         customGold: "Custom gold input", varGoldHint: "Variable debug (custom currency)",
@@ -190,11 +198,15 @@
         snapCopiedTo: lbl => "已复制到 " + lbl,
         snapVolUnavail: "目标存储卡不可写或空间不足",
         prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
-        keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
+        keymap: "按键与灵敏度", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
+        kmPreset: "快捷预设", kmPresetDef: "默认", kmPresetJp: "日式 (A<->B互换)",
+        touchSens: "触控板灵敏度", stickDz: "摇杆死区", cursorSpd: "光标速度",
+        kmPickTitle: k => "设置 " + k + " 映射目标", kmReservedNote: "系统保留: Select+X(菜单) / Select+Start(退出)",
+        kmConflictMigrated: (btn, to) => btn + " 已被重映射，对话开关已自动迁至 " + to,
         stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
         stickMouse: "鼠标指针", stickArrows: "方向键", none: "无", arrows: "方向键",
         f2Note: HANDHELD_HOTKEYS ? "F2 + F1：菜单 · F2 + Start：退出" : "Select + X：菜单 · Select + Start：退出",
-        reset: "恢复默认", resetAsk: "恢复默认按键映射？", resetYes: "恢复",
+        reset: "恢复默认按键与灵敏度", resetAsk: "恢复默认按键映射与灵敏度？", resetYes: "恢复",
         cheats: "辅助 / 金手指", cheatTab: "分类",
         cheatTabs: ["资源修改", "速度与辅助", "战斗与生存", "探索与防卡关"],
         customGold: "自定义输入金额", varGoldHint: "变量调试 (自定义货币)",
@@ -241,7 +253,8 @@
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
     const RS_OPTS = ["screen", "native", "0.75"];
     const normRenderScale = v => (v === "native" || v === "0.75") ? v : "screen";
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, skipToggleKey: "r2", autoToggleKey: "l2", favorites: {} }, diskSet);
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, skipToggleKey: "r2", autoToggleKey: "l2", keyMap: {}, touchSensitivity: 1.0, stickDeadzone: 0.25, cursorSpeed: 1.0, favorites: {} }, diskSet);
+    if (!set.keyMap || typeof set.keyMap !== "object" || Array.isArray(set.keyMap)) set.keyMap = {};
     set.renderScale = normRenderScale(set.renderScale);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };

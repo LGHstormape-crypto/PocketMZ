@@ -31,6 +31,7 @@ const dualState = {
   pendingMode: null,
   switchLockUntil: 0,
   speed: 1,           // 1 | 2 | 3
+  touchSensitivity: 1.0,
   dirty: true,
   forceFrames: 4,
   clearBothFrames: 0,
@@ -1191,8 +1192,9 @@ function dualHandleTouch(e) {
         dualState.lastX = dualState.anchorX;
         dualState.lastY = dualState.anchorY;
       }
-      const dx = (tx - dualState.lastX) * DUAL_TP_SENS;
-      const dy = (ty - dualState.lastY) * DUAL_TP_SENS;
+      const tpSens = DUAL_TP_SENS * (Number(dualState.touchSensitivity) || 1.0);
+      const dx = (tx - dualState.lastX) * tpSens;
+      const dy = (ty - dualState.lastY) * tpSens;
       dualState.totalDist += Math.hypot(tx - dualState.lastX, ty - dualState.lastY);
       dualState.lastX = tx;
       dualState.lastY = ty;
