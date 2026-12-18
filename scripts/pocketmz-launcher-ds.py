@@ -17,6 +17,7 @@ import glob
 import json
 import math
 import os
+import queue
 import struct
 import subprocess
 import sys
@@ -30,6 +31,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import pocketmz_meta as pmz_meta
+import pocketmz_scrape as pmz_scrape
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")
 LIB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.join(RZ, "launcher", "library")
 SELFTEST = "--selftest" in sys.argv[1:]
@@ -116,6 +118,15 @@ I18N = {
         "off": "关闭",
         "auto": "自动",
         "scan_ing": "正在扫描游戏库...",
+        "scrape_no_code": "未检测到 RJ/VJ/BJ 编号",
+        "scrape_running": "刮削任务正在进行中",
+        "scrape_prog": "[刮削 %d/%d · B 取消]",
+        "scrape_done": "刮削完成：成功 %d，失败 %d",
+        "scrape_cancelled": "已取消刮削（完成 %d）",
+        "circle": "社团",
+        "release": "发行",
+        "code": "编号",
+        "tags": "标签",
         "export_ok": "存档已导出",
         "trim_ok": "缓存清理完成",
         "reset_ok": "已重置设置（存档已保留）",
@@ -159,6 +170,15 @@ I18N = {
         "off": "Off",
         "auto": "Auto",
         "scan_ing": "Scanning games...",
+        "scrape_no_code": "No RJ/VJ/BJ code detected",
+        "scrape_running": "Scrape already running",
+        "scrape_prog": "[Scrape %d/%d · B Cancel]",
+        "scrape_done": "Scraped: %d ok, %d failed",
+        "scrape_cancelled": "Scrape cancelled (%d done)",
+        "circle": "Circle",
+        "release": "Date",
+        "code": "Code",
+        "tags": "Tags",
         "export_ok": "Saves exported",
         "trim_ok": "Cache trimmed",
         "reset_ok": "Settings reset (saves kept)",
@@ -689,6 +709,9 @@ GLOBAL_ITEMS = [
     ("act_trim", "清理运行缓存", "Trim Cache", None,
      "清理临时解压与纹理缓存以释放空间，绝不会删除任何游戏存档。",
      "Clean temporary caches to free disk space. Never touches saves."),
+    ("act_scrape_all", "补全缺失封面与信息", "Scrape Missing Covers", None,
+     "后台联网刮削带 RJ/VJ/BJ 编号且缺失封面/元数据的游戏，可按 B 取消。",
+     "Fetch missing covers & metadata for RJ/VJ/BJ games in background."),
     ("act_reset_all", "重置所有设置", "Reset All Settings", None,
      "恢复全部全局默认设置并清除所有单游戏覆写。游戏本体与存档会完整保留。",
      "Reset global and per-game settings. Saves are preserved."),
@@ -716,6 +739,9 @@ GAME_ITEMS = [
     ("shader", "画面滤镜", "Post Shader", ["default", "off", "sharp", "lcd", "crt", "cas"],
      "为当前游戏启用轻量 GLES 后处理滤镜（sharp 像素锐化 / lcd 掌机点阵 / crt / cas 细节增强）。",
      "Apply GLES post-processing shader to this game."),
+    ("act_scrape_one", "刮削封面与信息", "Scrape Cover & Info", None,
+     "联网抓取当前游戏的 DLsite 封面、社团与标签信息（需目录/标题含 RJ/VJ/BJ 编号）。",
+     "Fetch DLsite cover, circle and tags for this game."),
     ("act_reset_game", "重置本游戏设置", "Reset Game Settings", None,
      "清除当前游戏的全部覆写设置（恢复跟随全局），游戏存档与游玩时长完整保留。",
      "Reset overrides for this game. Saves & playtime are kept."),
@@ -743,6 +769,11 @@ class DualLauncher:
         self.T = I18N[self.lang]
         self.meta_path = os.path.join(LIB, "library-meta.json")
         self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
+        self.scrape = pmz_scrape.load_scrape(LIB)
+        self.scrape_q = queue.Queue()
+        self.scrape_thread = None
+        self.scrape_cancel = threading.Event()
+        self.scrape_status = ""
         self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
         self.games = []
         self.lib_mtime = 0
@@ -938,10 +969,20 @@ class DualLauncher:
             if old_v:
                 sdl2.SDL_DestroyTexture(old_v[0])
         self.title_tex_cache[gid] = None
-        p, enc_key = resolve_title_image(g)
-        if not p:
-            return None
-        img_bytes = load_image_bytes_for_game(p, enc_key)
+        img_bytes = None
+        scr_ent = (self.scrape.get("games") or {}).get(gid)
+        cov_p = pmz_scrape.resolve_cover_path(LIB, g, scr_ent)
+        if cov_p:
+            try:
+                with open(cov_p, "rb") as f:
+                    img_bytes = f.read()
+            except OSError:
+                img_bytes = None
+        if not img_bytes:
+            p, enc_key = resolve_title_image(g)
+            if not p:
+                return None
+            img_bytes = load_image_bytes_for_game(p, enc_key)
         if not img_bytes:
             return None
         surf = None
@@ -1009,6 +1050,16 @@ class DualLauncher:
             elif key == "act_trim":
                 subprocess.run(["sh", os.path.join(HERE, "pocketmz-maint.sh"), "trim-cache"], check=False)
                 self.set_toast(self.T["trim_ok"])
+            elif key == "act_scrape_all":
+                self._start_scrape(self.games, force=False)
+            elif key == "act_scrape_one" and gid:
+                gs = self.current_games()
+                g = next((x for x in gs if x.get("id") == gid), None)
+                if g:
+                    if not pmz_scrape.extract_work_code(g):
+                        self.set_toast(self.T["scrape_no_code"])
+                    else:
+                        self._start_scrape([g], force=True)
             elif key == "act_reset_all":
                 self.confirm_msg = self.T["reset_all_ask"]
                 self.confirm_yes = False
@@ -1061,6 +1112,10 @@ class DualLauncher:
             self._fill(262, BOT_Y + 30, 500, 52, COL_CARD2, 240)
             self._box(262, BOT_Y + 30, 500, 52, COL_GOLD, 255)
             self._text(self.toast_msg, WIN_W // 2, BOT_Y + 44, 22, COL_GOLD, "center")
+        elif self.scrape_status and self.screen == "list":
+            self._fill(WIN_W - 340, BOT_Y + 654, 320, 32, COL_CARD2, 230)
+            self._box(WIN_W - 340, BOT_Y + 654, 320, 32, COL_ACCENT, 255)
+            self._text(self.scrape_status, WIN_W - 180, BOT_Y + 660, 16, COL_ACCENT, "center", 304)
         sdl2.SDL_RenderPresent(self.ren)
         self.dirty = False
 
@@ -1148,13 +1203,98 @@ class DualLauncher:
         gcfg = load_game_cfg(gid)
         ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
         cat = g.get("category") or self.T["all"]
+        scr = (self.scrape.get("games") or {}).get(gid) or {}
         st_part = ("[%s]  " % st_lbl) if st_lbl else ""
-        self._text("%s%s: %s  |  %s: %s  |  %s: %s  |  %s: %d/%d" % (
+        if scr.get("circle") or scr.get("releaseDate") or scr.get("workCode"):
+            c_txt = scr.get("circle") or "-"
+            r_txt = scr.get("releaseDate") or "-"
+            w_txt = scr.get("workCode") or "-"
+            line1 = "%s: %s  |  %s: %s  |  %s: %s" % (self.T["circle"], c_txt, self.T["release"], r_txt, self.T["code"], w_txt)
+        else:
+            line1 = "%s: %s  |  %s: %s" % (self.T["lib"], cat, self.T["engine"], eng)
+        line2 = "%s%s: %s  |  %s: %s  |  %s: %s  |  %s: %d/%d" % (
             st_part, self.T["playtime"], pt_lbl, self.T["last_played"], lp_str,
             self.T["storage"], detect_storage_label(g.get("dir", "")),
             self.T["saves"], saves, backups
-        ), 50, by + 20, 20, COL_MUTED, "left", WIN_W - 100)
-        self._text("%s: %s" % (self.T["overrides"], ov_str), 50, by + 64, 22, COL_GOLD if gcfg else COL_TEXT, "left", WIN_W - 100)
+        )
+        tags = scr.get("tags") or []
+        if tags:
+            tag_s = " / ".join(tags[:5])
+            line3 = "%s: %s" % (self.T["tags"], tag_s) + (("  |  %s" % ov_str) if gcfg else "")
+            line3_col = COL_ACCENT
+        else:
+            line3 = "%s: %s" % (self.T["overrides"], ov_str)
+            line3_col = COL_GOLD if gcfg else COL_TEXT
+        self._text(line1, 50, by + 14, 20, COL_TEXT, "left", WIN_W - 100)
+        self._text(line2, 50, by + 46, 20, COL_MUTED, "left", WIN_W - 100)
+        self._text(line3, 50, by + 78, 20, line3_col, "left", WIN_W - 100)
+
+    def _start_scrape(self, games_list, force=False):
+        if self.scrape_thread and self.scrape_thread.is_alive():
+            self.set_toast(self.T["scrape_running"])
+            return
+        targets = [g for g in (games_list or []) if pmz_scrape.extract_work_code(g)]
+        if not targets:
+            self.set_toast(self.T["scrape_no_code"])
+            return
+        self.scrape_cancel.clear()
+        total = len(targets)
+        self.scrape_status = self.T["scrape_prog"] % (0, total)
+        self.dirty = True
+
+        def worker():
+            ok_cnt = err_cnt = done_cnt = 0
+            for idx, g in enumerate(targets, 1):
+                if self.scrape_cancel.is_set():
+                    break
+                gid = str(g.get("id") or "")
+                self.scrape_q.put(("prog", idx, total, gid))
+                st, ent = pmz_scrape.scrape_game(LIB, g, force=force)
+                done_cnt += 1
+                if st == "ok":
+                    ok_cnt += 1
+                    self.scrape_q.put(("item", gid, ent))
+                elif st in ("cached", "cooldown"):
+                    if ent:
+                        self.scrape_q.put(("item", gid, ent))
+                else:
+                    err_cnt += 1
+                    if ent:
+                        self.scrape_q.put(("item", gid, ent))
+            self.scrape_q.put(("done", ok_cnt, err_cnt, done_cnt, self.scrape_cancel.is_set()))
+
+        self.scrape_thread = threading.Thread(target=worker, daemon=True)
+        self.scrape_thread.start()
+
+    def _poll_scrape(self):
+        changed = False
+        while True:
+            try:
+                msg = self.scrape_q.get_nowait()
+            except queue.Empty:
+                break
+            kind = msg[0]
+            if kind == "prog":
+                _, idx, total, _ = msg
+                self.scrape_status = self.T["scrape_prog"] % (idx, total)
+                changed = True
+            elif kind == "item":
+                _, gid, ent = msg
+                self.scrape.setdefault("games", {})[gid] = ent
+                old_tex = self.title_tex_cache.pop(gid, None)
+                if old_tex:
+                    sdl2.SDL_DestroyTexture(old_tex[0])
+                changed = True
+            elif kind == "done":
+                _, ok_cnt, err_cnt, done_cnt, cancelled = msg
+                self.scrape_status = ""
+                if cancelled:
+                    self.set_toast(self.T["scrape_cancelled"] % done_cnt)
+                else:
+                    self.set_toast(self.T["scrape_done"] % (ok_cnt, err_cnt))
+                changed = True
+        if changed:
+            self.dirty = True
 
     def _topbar_layout(self):
         sort_rect = (WIN_W - 176, 10, 156, 44)
@@ -1190,6 +1330,8 @@ class DualLauncher:
         else:
             title = self.T["global_settings"] if self.screen == "settings" else (self.T["game_settings"] if self.screen == "gset" else self.T["confirm"])
             self._text(title, 28, BOT_Y + 18, 24, COL_GOLD)
+            if self.scrape_status:
+                self._text(self.scrape_status, WIN_W - 28, BOT_Y + 20, 18, COL_ACCENT, "right", 420)
 
         # Middle list area: y = BOT_Y+76 .. BOT_Y+684 (height=608, 8 rows * 72px)
         list_y0 = BOT_Y + 76
@@ -1349,6 +1491,10 @@ class DualLauncher:
                 self.set_idx = 0
                 self.screen = "settings"
             elif act == "back":
+                if self.scrape_thread and self.scrape_thread.is_alive():
+                    self.scrape_cancel.set()
+                    self.dirty = True
+                    return
                 self.exit_launcher()
             return
 
@@ -1472,6 +1618,7 @@ class DualLauncher:
         try:
             while self.running:
                 self.reload_library()
+                self._poll_scrape()
                 while sdl2.SDL_PollEvent(ctypes.byref(ev)):
                     if ev.type == sdl2.SDL_QUIT:
                         self.exit_launcher()

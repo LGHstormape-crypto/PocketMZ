@@ -90,8 +90,8 @@ scp -O "${SSH_OPTS[@]}" \
   "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-maint.sh" \
   "$REPO/scripts/pocketmz-env.sh" "$REPO/scripts/pocketmz-chroot.sh" \
   "$REPO/scripts/pocketmz-menu.sh" "$REPO/scripts/pocketmz-library.py" \
-  "$REPO/scripts/pocketmz_meta.py" "$REPO/scripts/pocketmz-launcher-ds.py" \
-  "$REPO/scripts/pocketmz-launcher.py" "$REMOTE:$REMOTE_DATA/"
+  "$REPO/scripts/pocketmz_meta.py" "$REPO/scripts/pocketmz_scrape.py" \
+  "$REPO/scripts/pocketmz-launcher-ds.py" "$REPO/scripts/pocketmz-launcher.py" "$REMOTE:$REMOTE_DATA/"
 
 echo "[sync-bananaos] Verifying MD5 parity..."
 LOCAL_MANIFEST=""
@@ -115,6 +115,7 @@ FILES_TO_CHECK=(
   "scripts/pocketmz-menu.sh"
   "scripts/pocketmz-library.py"
   "scripts/pocketmz_meta.py"
+  "scripts/pocketmz_scrape.py"
   "scripts/pocketmz-launcher-ds.py"
   "scripts/pocketmz-launcher.py"
 )
@@ -140,7 +141,7 @@ root = "$REMOTE_DATA"
 files = [
     "beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node",
     "pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
-    "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py",
+    "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
     "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
 ]
 for fn in sorted(os.listdir(root + "/beta/pmzrt")):
@@ -153,7 +154,7 @@ for rel in files:
     p = os.path.join(root, rel)
     out_rel = "scripts/" + rel if rel in (
         "pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
-        "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py",
+        "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
         "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
     ) else rel
     h = hashlib.md5()

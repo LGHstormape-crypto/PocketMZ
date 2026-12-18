@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Cross-platform offline/online cover & metadata scraper for PocketMZ (pure stdlib)."""
+
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import pocketmz_meta as pmz_meta
+
+SCRAPE_VERSION = 1
+MAX_COVER_BYTES = 2 * 1024 * 1024
+REQUEST_TIMEOUT = 6.0
+RATE_LIMIT_SEC = 0.5
+COOLDOWN_NOT_FOUND_SEC = 7 * 86400
+COOLDOWN_NET_ERR_SEC = 3600
+USER_AGENT = "Mozilla/5.0 (compatible; PocketMZ-Scraper/1.0)"
+
+WORK_CODE_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?!\d)", re.IGNORECASE)
+IMAGE_EXTS = ("png", "jpg", "jpeg", "webp")
+
+_last_req_at = 0.0
+
+
+def extract_work_code(game):
+    """Extract RJ/VJ/BJ work code from game dir, id, or title."""
+    if not isinstance(game, dict):
+        return ""
+    gdir = str(game.get("dir") or "")
+    candidates = [
+        os.path.basename(gdir.rstrip("/\\")),
+        gdir,
+        str(game.get("id") or ""),
+        str(game.get("title") or game.get("name") or ""),
+    ]
+    for text in candidates:
+        if not text:
+            continue
+        m = WORK_CODE_RE.search(text)
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
+def detect_image_ext(data):
+    """Validate image magic bytes and return canonical extension or None."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 12:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def scrape_path(lib_dir):
+    return os.path.join(lib_dir, "library-scrape.json")
+
+
+def _empty_scrape_entry():
+    return {
+        "workCode": "",
+        "officialTitle": "",
+        "circle": "",
+        "tags": [],
+        "releaseDate": "",
+        "coverFile": "",
+        "source": "",
+        "fetchedAt": 0,
+        "cooldownUntil": 0,
+        "lastError": "",
+    }
+
+
+def _norm_scrape_entry(raw):
+    e = _empty_scrape_entry()
+    if not isinstance(raw, dict):
+        return e
+    for k in ("workCode", "officialTitle", "circle", "releaseDate", "coverFile", "source", "lastError"):
+        v = raw.get(k)
+        e[k] = str(v).strip() if v is not None else ""
+    tags = raw.get("tags")
+    if isinstance(tags, list):
+        seen = set()
+        out = []
+        for t in tags:
+            ts = str(t or "").strip()
+            if ts and ts not in seen:
+                seen.add(ts)
+                out.append(ts)
+        e["tags"] = out
+    for k in ("fetchedAt", "cooldownUntil"):
+        try:
+            n = int(raw.get(k) or 0)
+            e[k] = n if n > 0 else 0
+        except (TypeError, ValueError):
+            e[k] = 0
+    return e
+
+
+def _norm_scrape(raw):
+    out = {"version": SCRAPE_VERSION, "games": {}}
+    if not isinstance(raw, dict):
+        return out
+    gs = raw.get("games")
+    if isinstance(gs, dict):
+        for gid, ent in gs.items():
+            if gid:
+                out["games"][str(gid)] = _norm_scrape_entry(ent)
+    return out
+
+
+def load_scrape(lib_dir):
+    p = scrape_path(lib_dir)
+    return _norm_scrape(pmz_meta._read_json(p))
+
+
+def save_scrape(lib_dir, data):
+    p = scrape_path(lib_dir)
+    norm = _norm_scrape(data)
+    with pmz_meta._file_lock(p):
+        pmz_meta.atomic_write_json(p, norm)
+    return norm
+
+
+def update_scrape_entry(lib_dir, gid, entry):
+    p = scrape_path(lib_dir)
+    gid = str(gid)
+    with pmz_meta._file_lock(p):
+        cur = _norm_scrape(pmz_meta._read_json(p))
+        cur["games"][gid] = _norm_scrape_entry(entry)
+        pmz_meta.atomic_write_json(p, cur)
+        return cur
+
+
+def _nonempty_file(p):
+    try:
+        return bool(p) and os.path.isfile(p) and os.path.getsize(p) > 0
+    except OSError:
+        return False
+
+
+def _find_plain_game_cover(game):
+    gdir = str(game.get("dir") or "")
+    if not gdir or not os.path.isdir(gdir):
+        return None
+    www = os.path.join(gdir, "www")
+    base = www if os.path.isdir(www) else gdir
+    tdir = os.path.join(base, "img", "titles1")
+    if os.path.isdir(tdir):
+        sys_p = os.path.join(base, "data", "System.json")
+        sys_d = pmz_meta._read_json(sys_p)
+        t1 = str((sys_d or {}).get("title1Name") or "").strip() if isinstance(sys_d, dict) else ""
+        if t1:
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                cand = os.path.join(tdir, t1 + ext)
+                if _nonempty_file(cand):
+                    return cand
+        try:
+            for fn in sorted(os.listdir(tdir)):
+                if fn.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    cand = os.path.join(tdir, fn)
+                    if _nonempty_file(cand):
+                        return cand
+        except OSError:
+            pass
+    idir = os.path.join(base, "icon")
+    if os.path.isdir(idir):
+        for fn in ("icon.png", "icon.jpg", "icon.jpeg"):
+            cand = os.path.join(idir, fn)
+            if _nonempty_file(cand):
+                return cand
+    return None
+
+
+def resolve_cover_path(lib_dir, game, scrape_entry=None):
+    """Resolve best cover path: custom > scrape > covers/-1.png > plain img/titles1."""
+    if not isinstance(game, dict):
+        return None
+    gid = str(game.get("id") or "")
+    covers_dir = os.path.join(lib_dir, "covers") if lib_dir else ""
+    if covers_dir and gid:
+        # 1. Manual custom cover
+        for ext in IMAGE_EXTS:
+            cand = os.path.join(covers_dir, "%s.custom.%s" % (gid, ext))
+            if _nonempty_file(cand):
+                return cand
+        # 2. Online scraped cover
+        cf = str((scrape_entry or {}).get("coverFile") or "").strip()
+        if cf:
+            cand = os.path.join(covers_dir, cf)
+            if _nonempty_file(cand):
+                return cand
+        for ext in ("jpg", "png", "webp", "jpeg"):
+            cand = os.path.join(covers_dir, "%s.scrape.%s" % (gid, ext))
+            if _nonempty_file(cand):
+                return cand
+        # 3. Offline extracted title1 from pocketmz-library.py
+        c1 = str(game.get("cover1") or "").strip()
+        if c1:
+            cand = os.path.join(covers_dir, c1)
+            if _nonempty_file(cand):
+                return cand
+        cand = os.path.join(covers_dir, "%s-1.png" % gid)
+        if _nonempty_file(cand):
+            return cand
+    # 4. Unencrypted img/titles1 or icon
+    return _find_plain_game_cover(game)
+
+
+def _atomic_write_bytes(path, data):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        pmz_meta._fsync_dir(parent)
+    except OSError:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _remove_old_scrape_covers(covers_dir, gid, keep_name=""):
+    if not os.path.isdir(covers_dir):
+        return
+    prefix = "%s.scrape." % gid
+    try:
+        for fn in os.listdir(covers_dir):
+            if fn.startswith(prefix) and fn != keep_name:
+                try:
+                    os.unlink(os.path.join(covers_dir, fn))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _domains_for_code(code):
+    if code.startswith("VJ"):
+        return ("pro", "maniax")
+    if code.startswith("BJ"):
+        return ("books", "maniax")
+    return ("maniax", "home")
+
+
+def _rate_limit():
+    global _last_req_at
+    now = time.monotonic()
+    wait = RATE_LIMIT_SEC - (now - _last_req_at)
+    if wait > 0:
+        time.sleep(wait)
+    _last_req_at = time.monotonic()
+
+
+def _http_get(url, opener=None, max_bytes=MAX_COVER_BYTES):
+    """HTTP GET with rate limit, 6s timeout, and up to 2 retries on transient errors."""
+    last_err = None
+    for attempt in range(3):
+        _rate_limit()
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            if opener is not None:
+                resp = opener(req, timeout=REQUEST_TIMEOUT)
+            else:
+                resp = urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT)
+            with resp:
+                data = resp.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("response too large (> %d bytes)" % max_bytes)
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404):
+                raise
+            last_err = e
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            last_err = e
+        if attempt < 2:
+            time.sleep(1.0 * (2 ** attempt))
+    raise last_err
+
+
+def _normalize_image_url(u):
+    s = str(u or "").strip()
+    if not s:
+        return ""
+    if s.startswith("//"):
+        return "https:" + s
+    if s.startswith("http://"):
+        return "https://" + s[7:]
+    return s
+
+
+def _parse_dlsite_product(item, code):
+    title = str(item.get("work_name") or "").strip()
+    circle = str(item.get("maker_name") or "").strip()
+    reg = str(item.get("regist_date") or "").strip()
+    release_date = reg[:10] if len(reg) >= 10 else reg
+    tags = []
+    seen = set()
+    for g in (item.get("genres") or []):
+        name = str((g or {}).get("name") or "").strip() if isinstance(g, dict) else ""
+        if name and name not in seen:
+            seen.add(name)
+            tags.append(name)
+    img_obj = item.get("image_main")
+    img_url = _normalize_image_url(img_obj.get("url") if isinstance(img_obj, dict) else "")
+    return {
+        "workCode": code,
+        "officialTitle": title,
+        "circle": circle,
+        "tags": tags,
+        "releaseDate": release_date,
+        "imgUrl": img_url,
+    }
+
+
+def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=None):
+    """Scrape single game metadata & cover from DLsite. Returns (status, entry)."""
+    gid = str(game.get("id") or "")
+    code = extract_work_code(game)
+    if not code:
+        return "no_code", None
+
+    now = int(now_ts if now_ts is not None else time.time())
+    cur_data = load_scrape(lib_dir)
+    existing = cur_data["games"].get(gid) or _empty_scrape_entry()
+
+    covers_dir = os.path.join(lib_dir, "covers")
+    has_cover = bool(existing.get("coverFile")) and _nonempty_file(os.path.join(covers_dir, existing["coverFile"]))
+    if not force:
+        if existing.get("cooldownUntil", 0) > now:
+            return "cooldown", existing
+        if existing.get("fetchedAt", 0) > 0 and has_cover:
+            return "cached", existing
+
+    product = None
+    saw_not_found = False
+    last_err = ""
+    for dom in _domains_for_code(code):
+        api_url = "https://www.dlsite.com/%s/api/=/product.json?workno=%s" % (dom, code)
+        try:
+            raw = _http_get(api_url, opener=opener, max_bytes=512 * 1024)
+            arr = json.loads(raw.decode("utf-8"))
+            if isinstance(arr, list) and arr and isinstance(arr[0], dict):
+                product = _parse_dlsite_product(arr[0], code)
+                break
+            saw_not_found = True
+            last_err = "empty_product"
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404):
+                saw_not_found = True
+                last_err = "http_%d" % e.code
+                continue
+            last_err = "http_%d" % e.code
+        except Exception as e:
+            last_err = str(e) or "network_error"
+
+    if product is None:
+        cd = COOLDOWN_NOT_FOUND_SEC if saw_not_found else COOLDOWN_NET_ERR_SEC
+        ent = dict(existing)
+        ent["workCode"] = code
+        ent["cooldownUntil"] = now + cd
+        ent["lastError"] = last_err
+        update_scrape_entry(lib_dir, gid, ent)
+        return ("not_found" if saw_not_found else "error"), ent
+
+    cover_file = existing.get("coverFile") or ""
+    img_url = product.get("imgUrl") or ""
+    if img_url:
+        try:
+            img_bytes = _http_get(img_url, opener=opener, max_bytes=MAX_COVER_BYTES)
+            ext = detect_image_ext(img_bytes)
+            if ext is None:
+                raise ValueError("invalid_image_magic")
+            if resize_fn is not None:
+                new_bytes, new_ext = resize_fn(img_bytes, ext)
+                if new_bytes and new_ext:
+                    img_bytes, ext = new_bytes, new_ext
+            cover_file = "%s.scrape.%s" % (gid, ext)
+            os.makedirs(covers_dir, exist_ok=True)
+            _atomic_write_bytes(os.path.join(covers_dir, cover_file), img_bytes)
+            _remove_old_scrape_covers(covers_dir, gid, keep_name=cover_file)
+        except urllib.error.HTTPError as e:
+            last_err = "cover_http_%d" % e.code
+        except Exception as e:
+            last_err = "cover_%s" % (str(e) or "err")
+
+    ent = {
+        "workCode": code,
+        "officialTitle": product["officialTitle"],
+        "circle": product["circle"],
+        "tags": product["tags"],
+        "releaseDate": product["releaseDate"],
+        "coverFile": cover_file,
+        "source": "dlsite",
+        "fetchedAt": now,
+        "cooldownUntil": 0,
+        "lastError": last_err,
+    }
+    update_scrape_entry(lib_dir, gid, ent)
+    return "ok", ent
+
+
+def prune_orphan_covers(lib_dir, valid_ids):
+    """Remove orphaned .scrape.* covers and metadata entries; NEVER touch .custom.*."""
+    valid = {str(x) for x in (valid_ids or [])}
+    covers_dir = os.path.join(lib_dir, "covers")
+    removed_files = 0
+    if os.path.isdir(covers_dir):
+        try:
+            for fn in os.listdir(covers_dir):
+                if ".custom." in fn:
+                    continue
+                if ".scrape." in fn:
+                    gid = fn.split(".scrape.", 1)[0]
+                    if gid not in valid:
+                        try:
+                            os.unlink(os.path.join(covers_dir, fn))
+                            removed_files += 1
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+    p = scrape_path(lib_dir)
+    removed_entries = 0
+    if os.path.isfile(p):
+        with pmz_meta._file_lock(p):
+            cur = _norm_scrape(pmz_meta._read_json(p))
+            stale = [gid for gid in cur["games"] if gid not in valid]
+            if stale:
+                for gid in stale:
+                    del cur["games"][gid]
+                pmz_meta.atomic_write_json(p, cur)
+                removed_entries = len(stale)
+    return removed_files, removed_entries

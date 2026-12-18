@@ -17,6 +17,7 @@ import datetime
 import json
 import math
 import os
+import queue
 import re
 import struct
 import subprocess
@@ -30,6 +31,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import pocketmz_meta as pmz_meta
+import pocketmz_scrape as pmz_scrape
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")
 LIB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.join(RZ, "launcher", "library")
 SELFTEST = "--selftest" in sys.argv[1:]
@@ -138,6 +140,10 @@ I18N = {
         "sort_recent": "最近", "sort_name": "名称", "sort_playtime": "时长",
         "game_opts": "单游戏选项", "g_fav": "收藏此游戏", "g_status": "游玩状态",
         "g_shader": "画面滤镜", "g_follow": "跟随全局", "g_del_menu": "重置 / 删除游戏...",
+        "scrape_one": "刮削封面与信息", "scrape_all": "补全缺失封面与信息",
+        "scrape_no_code": "未检测到 RJ/VJ/BJ 编号", "scrape_running": "刮削任务正在进行中",
+        "scrape_prog": "[刮削 %d/%d · B 取消]", "scrape_done": "刮削完成：成功 %d，失败 %d",
+        "scrape_cancelled": "已取消刮削（完成 %d）",
         "hints": "A 启动 · X 收藏 · Y 选项 · Select 排序 · L1/R1 分类 · B 退出",
         "convBadge": "需要转换",
         "convWarn": "此游戏的脚本被打包在 Game.exe 里，需要先在电脑上用 PocketMZ 转换器处理",
@@ -185,6 +191,10 @@ I18N = {
         "sort_recent": "最近", "sort_name": "名前", "sort_playtime": "時間",
         "game_opts": "ゲーム別設定", "g_fav": "お気に入り", "g_status": "プレイ状態",
         "g_shader": "シェーダー", "g_follow": "既定に従う", "g_del_menu": "リセット / 削除...",
+        "scrape_one": "カバー・情報を取得", "scrape_all": "未取得カバーを一括取得",
+        "scrape_no_code": "RJ/VJ/BJ 番号が見つかりません", "scrape_running": "取得処理が実行中です",
+        "scrape_prog": "[取得 %d/%d · B 中止]", "scrape_done": "取得完了：成功 %d・失敗 %d",
+        "scrape_cancelled": "取得を中止しました（%d 件完了）",
         "hints": "A 起動 · X お気に入り · Y 設定 · Select 並替 · L1/R1 分類 · B 終了",
         "convBadge": "変換が必要",
         "convWarn": "このゲームのスクリプトは Game.exe に埋め込まれています。先にパソコンで PocketMZ コンバーターを実行してください",
@@ -233,6 +243,10 @@ I18N = {
         "sort_recent": "Recent", "sort_name": "Name", "sort_playtime": "Time",
         "game_opts": "Game Options", "g_fav": "Favorite", "g_status": "Play Status",
         "g_shader": "Post Shader", "g_follow": "Default", "g_del_menu": "Reset / Delete...",
+        "scrape_one": "Scrape Cover & Info", "scrape_all": "Scrape Missing Covers",
+        "scrape_no_code": "No RJ/VJ/BJ code detected", "scrape_running": "Scrape already running",
+        "scrape_prog": "[Scrape %d/%d · B Cancel]", "scrape_done": "Scraped: %d ok, %d failed",
+        "scrape_cancelled": "Scrape cancelled (%d done)",
         "hints": "A Play · X Fav · Y Options · Select Sort · L1/R1 Tabs · B Exit",
         "convBadge": "Needs conversion",
         "convWarn": "This game's scripts are packed inside Game.exe. Process it on a PC with the PocketMZ converter first.",
@@ -750,6 +764,11 @@ class Menu:
         self.st = {"favorites": [], "tab": "", "selected": {}}
         self.meta_path = os.path.join(LIB, "library-meta.json")
         self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
+        self.scrape = pmz_scrape.load_scrape(LIB)
+        self.scrape_q = queue.Queue()
+        self.scrape_thread = None
+        self.scrape_cancel = threading.Event()
+        self.scrape_status = ""
         self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
         self.back_combo_used = False
         self.tabs = []
@@ -1242,7 +1261,85 @@ class Menu:
     def thumb_path(self, g):
         return os.path.join(LIB, "thumbs", "%s-%dx%d.png" % (safe_name(g["id"]), self.cov_w, self.cov_h))
 
+    def start_scrape(self, games_list, force=False):
+        if self.scrape_thread and self.scrape_thread.is_alive():
+            self.message_modal(T["scrape_running"])
+            return
+        targets = [g for g in (games_list or []) if pmz_scrape.extract_work_code(g)]
+        if not targets:
+            self.message_modal(T["scrape_no_code"])
+            return
+        self.scrape_cancel.clear()
+        total = len(targets)
+        self.scrape_status = T["scrape_prog"] % (0, total)
+        self.dirty = True
+
+        def worker():
+            ok_cnt = err_cnt = done_cnt = 0
+            for idx, g in enumerate(targets, 1):
+                if self.scrape_cancel.is_set():
+                    break
+                gid = str(g.get("id") or "")
+                self.scrape_q.put(("prog", idx, total, gid))
+                st, ent = pmz_scrape.scrape_game(LIB, g, force=force)
+                done_cnt += 1
+                if st == "ok":
+                    ok_cnt += 1
+                    self.scrape_q.put(("item", gid, ent))
+                elif st in ("cached", "cooldown"):
+                    if ent:
+                        self.scrape_q.put(("item", gid, ent))
+                else:
+                    err_cnt += 1
+                    if ent:
+                        self.scrape_q.put(("item", gid, ent))
+            self.scrape_q.put(("done", ok_cnt, err_cnt, done_cnt, self.scrape_cancel.is_set()))
+
+        self.scrape_thread = threading.Thread(target=worker, daemon=True)
+        self.scrape_thread.start()
+
+    def poll_scrape(self):
+        changed = False
+        while True:
+            try:
+                msg = self.scrape_q.get_nowait()
+            except queue.Empty:
+                break
+            kind = msg[0]
+            if kind == "prog":
+                _, idx, total, _ = msg
+                self.scrape_status = T["scrape_prog"] % (idx, total)
+                changed = True
+            elif kind == "item":
+                _, gid, ent = msg
+                self.scrape.setdefault("games", {})[gid] = ent
+                tp = self.thumb_path({"id": gid})
+                try:
+                    if os.path.isfile(tp):
+                        os.unlink(tp)
+                except OSError:
+                    pass
+                old = self.thumbs.pop(gid, None)
+                if old and old is not False:
+                    sdl2.SDL_DestroyTexture(old)
+                changed = True
+            elif kind == "done":
+                _, ok_cnt, err_cnt, done_cnt, cancelled = msg
+                self.scrape_status = ""
+                if cancelled:
+                    self.message_modal(T["scrape_cancelled"] % done_cnt)
+                else:
+                    self.message_modal(T["scrape_done"] % (ok_cnt, err_cnt))
+                changed = True
+        if changed:
+            self.dirty = True
+
     def cover_sources(self, g):
+        gid = str(g.get("id") or "")
+        scr_ent = (self.scrape.get("games") or {}).get(gid)
+        prio = pmz_scrape.resolve_cover_path(LIB, g, scr_ent)
+        if prio and (".custom." in os.path.basename(prio) or ".scrape." in os.path.basename(prio)):
+            return [prio]
         out = []
         for k in ("cover1", "cover2"):
             f = g.get(k)
@@ -1250,8 +1347,9 @@ class Menu:
                 p = self.cover_file(str(f))
                 if p:
                     out.append(p)
-        # an overlay alone (no base cover) is not worth a thumbnail
-        return out if g.get("cover1") and out else []
+        if g.get("cover1") and out:
+            return out
+        return [prio] if prio else []
 
     def load_cached(self, g, srcs):
         tp = self.thumb_path(g)
@@ -1423,6 +1521,14 @@ class Menu:
             self.draw_modal(self.modal)
         if self.busy:
             self.draw_busy(self.busy["text"])
+        if self.scrape_status and not self.modal and not self.busy:
+            S = self.S
+            sw = self.text_w(self.scrape_status, self.fs(12)) + S(16)
+            sh = S(22)
+            sx = self.px + self.pw - sw
+            sy = self.info_y - sh - S(4)
+            self.rrect_border(sx, sy, sw, sh, S(4), 1, ACCENT, PANEL)
+            self.put(self.scrape_status, 12, ACCENT, sx, sy, sh, "c", sw)
         sdl2.SDL_RenderPresent(r)
 
     def draw_tabs(self, x0):
@@ -1595,6 +1701,9 @@ class Menu:
         cat = g.get("category") or g.get("folder")
         if cat:
             badges.append((str(cat), BADGE_BG, BADGE_TX))
+        scr = (self.scrape.get("games") or {}).get(str(g["id"])) or {}
+        if scr.get("circle"):
+            badges.append((str(scr["circle"])[:16], BADGE_BG, BADGE_TX))
         if self.is_fav(g["id"]):
             badges.append((T["fav_badge"], FAV_BG, FAV_BAR))
         self.sdl_clip(ix, by, iw, bh)
@@ -1609,9 +1718,19 @@ class Menu:
             if bx > ix + iw:
                 break
         self.sdl_clip(None)
+        wy = by + bh + S(3)
         if g.get("needsConversion"):
-            wy = by + bh + S(3)
             self.put(self.fit(T["convWarn"], self.fs(12), iw), 12, WARN, ix, wy, S(16))
+        elif wy + S(16) <= hints_y - S(2):
+            parts = []
+            if scr.get("workCode"):
+                parts.append(scr["workCode"])
+            if scr.get("releaseDate"):
+                parts.append(scr["releaseDate"])
+            if scr.get("tags"):
+                parts.append(" / ".join(scr["tags"][:3]))
+            if parts:
+                self.put(self.fit(" · ".join(parts), self.fs(12), iw), 12, SECOND, ix, wy, S(16))
 
     def draw_dialog(self, text, buttons):
         S = self.S
@@ -1668,6 +1787,7 @@ class Menu:
     def main_settings_page(self):
         return self.page(T["settings"], [
             {"label": T["scan"], "fn": self.do_scan},
+            {"label": T["scrape_all"], "fn": lambda: (self.close_settings(), self.start_scrape(self.games, force=False))},
             {"label": T["d_lang"], "cycle": "language", "opts": ["auto", "zh", "en", "ja"],
              "show": lambda v: {"auto": T["lang_auto"], "zh": "简体中文", "en": "English", "ja": "日本語"}.get(v, T["lang_auto"])},
             {"label": T["defaults"], "sub": True, "fn": lambda: self.push_page(self.defaults_page())},
@@ -1906,6 +2026,7 @@ class Menu:
             {"label": T["g_shader"], "cycle": "shader", "opts": ["default", "off", "sharp", "lcd", "crt", "cas"],
              "get": lambda: gget("shader"), "set": lambda v: gset("shader", v),
              "show": lambda v: T["g_follow"] if v == "default" else str(v)},
+            {"label": T["scrape_one"], "fn": lambda: (self.close_settings(), self.start_scrape([g], force=True))},
             {"label": T["g_del_menu"], "fn": self.prompt_delete_game},
         ], hint=T["hint_cycle"])
 
@@ -2165,6 +2286,10 @@ class Menu:
         elif a == "ok":
             self.activate()
         elif a == "back":
+            if self.scrape_thread and self.scrape_thread.is_alive():
+                self.scrape_cancel.set()
+                self.dirty = True
+                return
             self.mode = "confirm"
             self.confirm_yes = False
             self.dirty = True
@@ -2311,6 +2436,7 @@ class Menu:
                 self.held[2] = now + REPEAT_NEXT
                 self.dispatch(self.held[1])
             self.tick_live(now)
+            self.poll_scrape()
             self.step_thumbs()
         self.leave()
 
