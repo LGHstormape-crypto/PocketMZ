@@ -918,17 +918,6 @@ function dualHandleMenuTouch(e) {
     dualState.menuDownAt = now;
     dualState.menuPageHolding = false;
     const parsed = dualParseMenuDom();
-    const layCheck = dualGetMenuLayout(parsed);
-    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
-      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
-        dualMenuTapKey(33); // PageUp / L1
-      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
-        dualMenuTapKey(34); // PageDown / R1
-      }
-      dualState.dirty = true;
-      dualState.forceFrames = 3;
-      return;
-    }
     if (parsed.numbtns.length === 0) {
       const lay = dualGetMenuLayout(parsed);
       if (ty >= lay.listY0 && ty < lay.listBottom) {
@@ -965,17 +954,6 @@ function dualHandleMenuTouch(e) {
     dualState.menuDragMoved += Math.abs(dy);
     dualState.menuDragLastY = ty;
     const parsed = dualParseMenuDom();
-    const layCheck = dualGetMenuLayout(parsed);
-    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
-      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
-        dualMenuTapKey(33); // PageUp / L1
-      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
-        dualMenuTapKey(34); // PageDown / R1
-      }
-      dualState.dirty = true;
-      dualState.forceFrames = 3;
-      return;
-    }
     const lay = dualGetMenuLayout(parsed);
     const maxScr = Math.max(0, dualState.menuRows.length - lay.maxVis);
     if (ty >= lay.listY0 && ty < lay.barY && maxScr > 0) {
@@ -1363,17 +1341,6 @@ function dualNeedsDraw() {
     if (menuNow) {
     if (dualState.mode === 'C') { dualSetMode('A'); return true; }
     const parsed = dualParseMenuDom();
-    const layCheck = dualGetMenuLayout(parsed);
-    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
-      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
-        dualMenuTapKey(33); // PageUp / L1
-      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
-        dualMenuTapKey(34); // PageDown / R1
-      }
-      dualState.dirty = true;
-      dualState.forceFrames = 3;
-      return;
-    }
     const lay = dualGetMenuLayout(parsed);
     if (!dualState.menuWasOpen || parsed.sig !== dualState.menuSig) {
       dualState.menuWasOpen = true;
@@ -1521,17 +1488,6 @@ function dualRedrawCanvas() {
 
   if (dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen())) {
     const parsed = dualParseMenuDom();
-    const layCheck = dualGetMenuLayout(parsed);
-    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
-      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
-        dualMenuTapKey(33); // PageUp / L1
-      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
-        dualMenuTapKey(34); // PageDown / R1
-      }
-      dualState.dirty = true;
-      dualState.forceFrames = 3;
-      return;
-    }
     dualState.menuRows = parsed.rows;
     ctx.fillStyle = '#181a20';
     ctx.fillRect(0, 0, W, H);

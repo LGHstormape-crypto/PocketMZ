@@ -10,6 +10,7 @@ if [ ! -f "$SSH_KEY" ] && [ -f "C:\\Users\\storm\\.ssh\\gkd_ed25519" ]; then
 fi
 REMOTE_DATA="${PMZ_BANANA_DATA:-/data/roms/ports/PocketMZ/data}"
 WITH_SQFS=0
+FORCE=0
 SQFS_PATH="${PMZ_SQFS_PATH:-/d/GKD/移植/dist/beta-runtime.sqfs}"
 
 while [ $# -gt 0 ]; do
@@ -18,11 +19,12 @@ while [ $# -gt 0 ]; do
       WITH_SQFS=1
       if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then SQFS_PATH="$2"; shift; fi
       ;;
+    --force) FORCE=1 ;;
     --host) TARGET_HOST="$2"; shift ;;
     --user) TARGET_USER="$2"; shift ;;
     --key) SSH_KEY="$2"; shift ;;
     -h|--help)
-      echo "Usage: $0 [--with-sqfs [path]] [--host ip] [--user user] [--key path]"
+      echo "Usage: $0 [--with-sqfs [path]] [--force] [--host ip] [--user user] [--key path]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -36,6 +38,20 @@ REMOTE="${TARGET_USER}@${TARGET_HOST}"
 rsh() {
   ssh "${SSH_OPTS[@]}" "$REMOTE" "timeout -k 5 25 sh -s"
 }
+
+if [ "$FORCE" != 1 ]; then
+  RUNNING_PROCS="$(rsh <<'EOF'
+pgrep -af 'pmzrun\.js|pocketmz-run\.sh|pocketmz-menu\.sh|PocketMZ\.sh' || true
+pidof nw MainThread 2>/dev/null || true
+EOF
+)"
+  if [ -n "${RUNNING_PROCS//[$' \t\r\n']}" ]; then
+    echo "ERROR: PocketMZ game/launcher is currently running on $TARGET_HOST:" >&2
+    echo "$RUNNING_PROCS" >&2
+    echo "Exit the game gracefully before syncing (or pass --force to override)." >&2
+    exit 1
+  fi
+fi
 
 if [ "$WITH_SQFS" = 1 ]; then
   [ -f "$SQFS_PATH" ] || { echo "ERROR: sqfs not found: $SQFS_PATH" >&2; exit 1; }

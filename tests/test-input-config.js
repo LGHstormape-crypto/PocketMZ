@@ -361,9 +361,107 @@ function testBetaInputHotSyncAndAntiLockout() {
   assert.strictEqual(firedEvents.length, 0, 'consumed R2/L2 toggle keys must emit 0 game keydowns');
 }
 
+function testDualScreenMenuAndPagerTouch() {
+  const src = fs.readFileSync(path.join(REPO, 'beta', 'src', '45-dualscreen.js'), 'utf8');
+  const tappedKeys = [];
+  const noop = () => {};
+  const ctx2d = {
+    clearRect: noop, fillRect: noop, strokeRect: noop, fillText: noop,
+    beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop,
+    roundRect: noop, save: noop, restore: noop, measureText: (s) => ({ width: String(s || '').length * 10 }),
+    font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: 'left', textBaseline: 'alphabetic',
+  };
+  const makeEl = (tag, cls, text, dataset = {}, children = []) => ({
+    tagName: tag,
+    className: cls || '',
+    textContent: text || '',
+    dataset,
+    children,
+    get firstChild() { return this.children[0] || null; },
+    _attrs: { class: cls || '' },
+    getAttribute(n) { return Object.prototype.hasOwnProperty.call(this._attrs, n) ? this._attrs[n] : null; },
+    querySelectorAll(sel) {
+      const want = sel.replace(/^\./, '');
+      const out = [];
+      const walk = (n) => {
+        for (const c of (n.children || [])) {
+          if (String(c.className || '').split(/\s+/).includes(want)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  });
+  const menuDom = makeEl('div', '', '', {}, [
+    makeEl('div', 'box', '', {}, [
+      makeEl('h1', '', 'Vars'),
+      makeEl('div', 'row sel', '', {}, [makeEl('span', 'lbl', 'V001'), makeEl('span', 'val', '10')]),
+      makeEl('div', 'row', '', {}, [makeEl('span', 'lbl', 'V002'), makeEl('span', 'val', '20')]),
+      makeEl('div', 'pmz-pager', '', { curPage: '1', totalPages: '5' }, [
+        makeEl('span', 'pbtn', '< Prev'),
+        makeEl('span', 'pinfo', '2 / 5'),
+        makeEl('span', 'pbtn', 'Next >'),
+      ]),
+    ]),
+  ]);
+  const ctx = {
+    console, Math, Number, String, Array, Object, Set, Map, JSON, Date,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    nowMs: () => 1000,
+    proc: { env: { PMZ_DUAL_SCREEN: '1' } },
+    PMZ_BANANAOS: true,
+    pmz: {},
+    glInfo: { drawableWidth: 1024, drawableHeight: 768 },
+    ids: { pmzMenu: menuDom },
+    isMenuOpen: () => true,
+    dualState: undefined,
+    winListeners: {},
+    fire: (target, type, ev) => {
+      if (type === 'keydown' && ev) tappedKeys.push(ev.keyCode);
+    },
+    fireKey: (type, code) => {
+      if (type === 'keydown') tappedKeys.push(code);
+    },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => ctx2d }) },
+    doc: { getElementById: (id) => (id === 'pmzMenu' ? menuDom : null) },
+    PMZ_MENU: null,
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(src + '\nthis._dsExports = { dualState, dualNeedsDraw, dualRedrawCanvas, dualHandleMenuTouch, dualParseMenuDom, dualGetMenuLayout };', ctx);
+
+  const { dualState, dualNeedsDraw, dualRedrawCanvas, dualHandleMenuTouch, dualParseMenuDom, dualGetMenuLayout } = ctx._dsExports;
+  dualState.active = true;
+  dualState.mode = 'A';
+  dualState.ctx = ctx2d;
+
+  // Must not throw ReferenceError: hitY is not defined in dualNeedsDraw or dualRedrawCanvas
+  assert.doesNotThrow(() => dualNeedsDraw(), 'dualNeedsDraw must not throw ReferenceError');
+  assert.doesNotThrow(() => dualRedrawCanvas(), 'dualRedrawCanvas must not throw ReferenceError');
+
+  // Verify tapping pager bar on touchend triggers PageUp (33) on left and PageDown (34) on right
+  const parsed = dualParseMenuDom();
+  const lay = dualGetMenuLayout(parsed);
+  assert.ok(lay.hasPager, 'pager layout must be detected');
+  const tapY = lay.pagerY + 10;
+
+  tappedKeys.length = 0;
+  dualHandleMenuTouch({ type: 'touchstart', x: 100, y: tapY });
+  dualHandleMenuTouch({ type: 'touchend', x: 100, y: tapY });
+  assert.ok(tappedKeys.includes(33), 'tapping left side of pager bar must dispatch PageUp (33)');
+
+  tappedKeys.length = 0;
+  dualHandleMenuTouch({ type: 'touchstart', x: 900, y: tapY });
+  dualHandleMenuTouch({ type: 'touchend', x: 900, y: tapY });
+  assert.ok(tappedKeys.includes(34), 'tapping right side of pager bar must dispatch PageDown (34)');
+}
+
 function main() {
   testLegacyCompatAndSparseSaveAndConflict();
   testBetaInputHotSyncAndAntiLockout();
+  testDualScreenMenuAndPagerTouch();
   console.log('[test-input-config] ALL PASS');
 }
 

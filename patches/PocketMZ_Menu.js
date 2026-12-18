@@ -2400,6 +2400,14 @@
     };
     const say = (box, t, cls) => { const q = document.createElement("div"); q.className = cls || "ask"; q.textContent = t; box.appendChild(q); };
     const draw = () => {
+        try {
+            drawImpl();
+        } catch (err) {
+            try { console.error("[PMZ_MENU] draw error:", err && err.stack ? err.stack : err); } catch (_) {}
+            try { if (open && page !== "main") { page = "main"; drawImpl(); } } catch (_) { try { hide(); } catch (_2) {} }
+        }
+    };
+    const drawImpl = () => {
         if (!layer) return;
         const box = layer.firstChild;
         box.textContent = "";
@@ -2736,6 +2744,14 @@
     };
     const isOk = k => k === "Enter" || k === " ";
     const onKey = e => {
+        try {
+            onKeyImpl(e);
+        } catch (err) {
+            try { console.error("[PMZ_MENU] onKey error:", err && err.stack ? err.stack : err); } catch (_) {}
+            try { if (open) hide(); } catch (_) {}
+        }
+    };
+    const onKeyImpl = e => {
         const k = e.key === "End" ? "Escape" : e.key;   // Start sends End
         if (!open) return;   // opened with Select + X (or F2 + F1 in handheld hotkey mode)
         if (isLiveSplitActive() && liveSplitFocus === "game") return;
