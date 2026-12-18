@@ -237,11 +237,40 @@ def test_no_unicode_emoji():
             assert "FAV_BAR" in txt, f"FAV_BAR warm-gold bar must exist in {fn}"
 
 
+def test_override_tags_hide_internal_fields():
+    raw_cfg = {
+        "runtime": "nw",
+        "renderScale": "native",
+        "displayMode": "integer",
+        "keyMap": {"x": "tab"},
+        "backupTarget": "sd2",
+        "autoMsgDelayMs": 2500,
+        "autoMsgDynamic": True,
+        "skipStopOnChoice": True,
+        "skipToggleKey": "r2",
+        "autoToggleKey": "l2",
+        "touchSensitivity": 1.5,
+        "stickDeadzone": 0.15,
+        "cursorSpeed": 2.0,
+    }
+    zh_tags = pmz_meta.format_game_override_tags(raw_cfg, "zh")
+    assert zh_tags == ["NW核心", "原生画质", "整数倍", "已改键位"], zh_tags
+    joined = " ".join(zh_tags)
+    for forbidden in (
+        "backupTarget", "autoMsgDelayMs", "autoMsgDynamic", "skipStopOnChoice",
+        "skipToggleKey", "autoToggleKey", "touchSensitivity", "stickDeadzone", "cursorSpeed",
+    ):
+        assert forbidden not in joined, f"Internal field leaked: {forbidden}"
+    assert pmz_meta.format_game_override_tags({}, "zh") == []
+    assert pmz_meta.format_game_override_tags({"backupTarget": "sd2", "autoMsgDelayMs": 1500}, "zh") == []
+
+
 def main():
     test_atomic_write_and_legacy_migration()
     test_record_play_session_bounds()
     test_filter_and_sort_matrix()
     test_game_config_preservation_and_renderscale()
+    test_override_tags_hide_internal_fields()
     test_run_sh_playtime_idempotency()
     test_no_unicode_emoji()
     print("[test_pocketmz_meta] ALL PASS")

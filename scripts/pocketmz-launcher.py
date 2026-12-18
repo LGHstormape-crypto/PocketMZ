@@ -144,6 +144,7 @@ I18N = {
         "scrape_no_code": "未检测到 RJ/VJ/BJ 编号", "scrape_running": "刮削任务正在进行中",
         "scrape_prog": "[刮削 %d/%d · B 取消]", "scrape_done": "刮削完成：成功 %d，失败 %d",
         "scrape_cancelled": "已取消刮削（完成 %d）",
+        "pv_custom": "封面", "pv_cover": "封面", "pv_sample": "实机", "pv_screenshot": "截图", "pv_title": "标题",
         "hints": "A 启动 · X 收藏 · Y 选项 · Select 排序 · L1/R1 分类 · B 退出",
         "convBadge": "需要转换",
         "convWarn": "此游戏的脚本被打包在 Game.exe 里，需要先在电脑上用 PocketMZ 转换器处理",
@@ -195,6 +196,7 @@ I18N = {
         "scrape_no_code": "RJ/VJ/BJ 番号が見つかりません", "scrape_running": "取得処理が実行中です",
         "scrape_prog": "[取得 %d/%d · B 中止]", "scrape_done": "取得完了：成功 %d・失敗 %d",
         "scrape_cancelled": "取得を中止しました（%d 件完了）",
+        "pv_custom": "表紙", "pv_cover": "表紙", "pv_sample": "画面", "pv_screenshot": "SS", "pv_title": "題名",
         "hints": "A 起動 · X お気に入り · Y 設定 · Select 並替 · L1/R1 分類 · B 終了",
         "convBadge": "変換が必要",
         "convWarn": "このゲームのスクリプトは Game.exe に埋め込まれています。先にパソコンで PocketMZ コンバーターを実行してください",
@@ -247,6 +249,7 @@ I18N = {
         "scrape_no_code": "No RJ/VJ/BJ code detected", "scrape_running": "Scrape already running",
         "scrape_prog": "[Scrape %d/%d · B Cancel]", "scrape_done": "Scraped: %d ok, %d failed",
         "scrape_cancelled": "Scrape cancelled (%d done)",
+        "pv_custom": "Cover", "pv_cover": "Cover", "pv_sample": "Sample", "pv_screenshot": "Shot", "pv_title": "Title",
         "hints": "A Play · X Fav · Y Options · Select Sort · L1/R1 Tabs · B Exit",
         "convBadge": "Needs conversion",
         "convWarn": "This game's scripts are packed inside Game.exe. Process it on a PC with the PocketMZ converter first.",
@@ -769,6 +772,13 @@ class Menu:
         self.scrape_thread = None
         self.scrape_cancel = threading.Event()
         self.scrape_status = ""
+        self.preview_gid = ""
+        self.preview_list = []
+        self.preview_idx = 0
+        self.preview_next_at = 0.0
+        self.preview_tex_cache = {}
+        self.trig_l_down = False
+        self.trig_r_down = False
         self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
         self.back_combo_used = False
         self.tabs = []
@@ -1313,6 +1323,13 @@ class Menu:
             elif kind == "item":
                 _, gid, ent = msg
                 self.scrape.setdefault("games", {})[gid] = ent
+                if gid == self.preview_gid:
+                    self.preview_gid = ""
+                for k in list(self.preview_tex_cache.keys()):
+                    if gid in k:
+                        ptx = self.preview_tex_cache.pop(k, None)
+                        if ptx:
+                            sdl2.SDL_DestroyTexture(ptx)
                 tp = self.thumb_path({"id": gid})
                 try:
                     if os.path.isfile(tp):
@@ -1333,6 +1350,37 @@ class Menu:
                 changed = True
         if changed:
             self.dirty = True
+
+    def _sync_preview_for(self, g):
+        gid = str(g.get("id") or "")
+        if gid == self.preview_gid:
+            return
+        self.preview_gid = gid
+        scr_ent = (self.scrape.get("games") or {}).get(gid)
+        self.preview_list = pmz_scrape.resolve_preview_images(LIB, g, scr_ent)
+        self.preview_idx = 0
+        self.preview_next_at = time.monotonic() + 3.5
+
+    def _step_preview(self, delta):
+        if len(self.preview_list) < 2:
+            return
+        self.preview_idx = (self.preview_idx + delta) % len(self.preview_list)
+        self.preview_next_at = time.monotonic() + 3.5
+        self.dirty = True
+
+    def _get_preview_tex(self, img_path):
+        if img_path in self.preview_tex_cache:
+            tx = self.preview_tex_cache.pop(img_path)
+            self.preview_tex_cache[img_path] = tx
+            return tx
+        if len(self.preview_tex_cache) >= 16:
+            ok = next(iter(self.preview_tex_cache))
+            ov = self.preview_tex_cache.pop(ok)
+            if ov:
+                sdl2.SDL_DestroyTexture(ov)
+        tx = self._load_image_texture(img_path)
+        self.preview_tex_cache[img_path] = tx
+        return tx
 
     def cover_sources(self, g):
         gid = str(g.get("id") or "")
@@ -1647,7 +1695,27 @@ class Menu:
             else:
                 self.rrect(cx, cy, self.card_w, self.card_h, S(6), CARD)
             vx, vy = cx + self.pad, cy + self.pad
-            self.draw_cover(g, vx, vy)
+            if sel:
+                self._sync_preview_for(g)
+            if sel and len(self.preview_list) >= 2 and self.preview_idx > 0:
+                pp, pkind = self.preview_list[self.preview_idx % len(self.preview_list)]
+                ptx = self._get_preview_tex(pp)
+                if ptx:
+                    sdl2.SDL_RenderCopy(self.ren, ptx, None, sdl2.SDL_Rect(vx, vy, self.cov_w, self.cov_h))
+                else:
+                    self.draw_cover(g, vx, vy)
+            else:
+                self.draw_cover(g, vx, vy)
+            if sel and len(self.preview_list) >= 2:
+                pi = self.preview_idx % len(self.preview_list)
+                _, pk = self.preview_list[pi]
+                p_lbl = "%d/%d · %s" % (pi + 1, len(self.preview_list), T.get("pv_" + pk, T["pv_cover"]))
+                pw_b = self.text_w(p_lbl, self.fs(10)) + S(8)
+                ph_b = self.fs(10) + S(4)
+                px_b = vx + self.cov_w - pw_b - S(3)
+                py_b = vy + self.cov_h - ph_b - S(3)
+                self.rrect(px_b, py_b, pw_b, ph_b, S(3), (0, 0, 0), 190)
+                self.put(p_lbl, 10, WHITE, px_b, py_b, ph_b, "c", pw_b)
             if self.is_fav(g["id"]):
                 if sel:
                     self.fill(cx + S(2), cy + S(4), S(5), self.card_h - S(8), (36, 28, 12))
@@ -1729,6 +1797,9 @@ class Menu:
                 parts.append(scr["releaseDate"])
             if scr.get("tags"):
                 parts.append(" / ".join(scr["tags"][:3]))
+            ov_tags = pmz_meta.format_game_override_tags(pmz_meta.load_game_config(RZ, g["id"]), "en" if pick_lang(self.cfg) == "en" else "zh")
+            if ov_tags:
+                parts.append(" / ".join(ov_tags))
             if parts:
                 self.put(self.fit(" · ".join(parts), self.fs(12), iw), 12, SECOND, ix, wy, S(16))
 
@@ -2384,6 +2455,18 @@ class Menu:
             elif ax == sdl2.SDL_CONTROLLER_AXIS_LEFTY:
                 self.stick[1] = e.caxis.value
                 self.on_stick()
+            elif ax == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT and self.mode == "grid" and not self.stack:
+                if e.caxis.value > 16000 and not self.trig_l_down:
+                    self.trig_l_down = True
+                    self._step_preview(-1)
+                elif e.caxis.value < 8000:
+                    self.trig_l_down = False
+            elif ax == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT and self.mode == "grid" and not self.stack:
+                if e.caxis.value > 16000 and not self.trig_r_down:
+                    self.trig_r_down = True
+                    self._step_preview(1)
+                elif e.caxis.value < 8000:
+                    self.trig_r_down = False
         elif t == sdl2.SDL_CONTROLLERDEVICEADDED:
             self.open_pad(e.cdevice.which)
         elif t == sdl2.SDL_CONTROLLERDEVICEREMOVED:
@@ -2437,6 +2520,10 @@ class Menu:
                 self.dispatch(self.held[1])
             self.tick_live(now)
             self.poll_scrape()
+            if self.mode == "grid" and not self.stack and not self.modal and len(self.preview_list) >= 2 and now >= self.preview_next_at:
+                self.preview_idx = (self.preview_idx + 1) % len(self.preview_list)
+                self.preview_next_at = now + 3.5
+                self.dirty = True
             self.step_thumbs()
         self.leave()
 

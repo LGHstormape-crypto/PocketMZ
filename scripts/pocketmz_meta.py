@@ -275,6 +275,47 @@ def format_status(status, lang="zh"):
     return {"playing": "Playing", "completed": "Cleared", "dropped": "Dropped"}.get(status, "")
 
 
+def format_game_override_tags(cfg, lang="zh"):
+    """Map core user-facing pocketmz.json overrides to concise localized tags.
+
+    Intentionally hides internal/in-game fields (backupTarget, autoMsgDelayMs,
+    autoMsgDynamic, skipStopOnChoice, skipToggleKey, autoToggleKey,
+    touchSensitivity, stickDeadzone, cursorSpeed, etc.).
+    """
+    if not isinstance(cfg, dict) or not cfg:
+        return []
+    is_zh = (lang != "en")
+    tags = []
+    rt = cfg.get("runtime")
+    if rt == "nw":
+        tags.append("NW核心" if is_zh else "NW")
+    elif rt == "beta":
+        tags.append("Beta核心" if is_zh else "Beta")
+    rs = cfg.get("renderScale")
+    if rs == "native":
+        tags.append("原生画质" if is_zh else "Native")
+    elif rs == "0.75":
+        tags.append("0.75画质" if is_zh else "0.75x")
+    dm = cfg.get("displayMode")
+    if dm == "cover":
+        tags.append("铺满显示" if is_zh else "Cover")
+    elif dm == "integer":
+        tags.append("整数倍" if is_zh else "Integer")
+    if isinstance(cfg.get("smooth"), bool):
+        if cfg["smooth"]:
+            tags.append("平滑" if is_zh else "Smooth")
+        else:
+            tags.append("锐利" if is_zh else "Sharp")
+    sh = cfg.get("shader")
+    if sh in ("sharp", "lcd", "crt", "cas"):
+        sh_map_zh = {"sharp": "锐化滤镜", "lcd": "LCD滤镜", "crt": "CRT滤镜", "cas": "CAS滤镜"}
+        tags.append(sh_map_zh[sh] if is_zh else sh.upper())
+    km = cfg.get("keyMap")
+    if isinstance(km, dict) and len(km) > 0:
+        tags.append("已改键位" if is_zh else "Keys")
+    return tags
+
+
 def filter_and_sort_games(games, meta, filter_key="all", sort_key="recent", fav_first=True):
     """Pure filter & sort over library games + meta."""
     fk = filter_key if filter_key in FILTER_VALUES else "all"

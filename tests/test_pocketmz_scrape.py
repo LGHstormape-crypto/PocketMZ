@@ -74,10 +74,18 @@ def test_scrape_http_fallback_magic_cooldown_and_isolation():
                     "regist_date": "2025-02-14 00:00:00",
                     "genres": [{"name": "RPG"}, {"name": "Fantasy"}, {"name": "RPG"}, {"name": ""}],
                     "image_main": {"url": "//img.dlsite.jp/modpub/images2/work/doujin/RJ01234567.jpg"},
+                    "image_samples": [
+                        {"url": "//img.dlsite.jp/modpub/images2/work/doujin/RJ01234567_smp1.jpg"},
+                        {"url": "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01234567_smp2.webp"},
+                    ],
                 }]
                 return _FakeResp(json.dumps(payload).encode("utf-8"))
             if u == "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01234567.jpg":
                 return _FakeResp(JPG_BYTES)
+            if u == "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01234567_smp1.jpg":
+                return _FakeResp(JPG_BYTES)
+            if u == "https://img.dlsite.jp/modpub/images2/work/doujin/RJ01234567_smp2.webp":
+                return _FakeResp(WEBP_BYTES)
             raise AssertionError("Unexpected URL: " + u)
 
         g = {"id": "G_HOME", "title": "RJ01234567 Test"}
@@ -89,7 +97,10 @@ def test_scrape_http_fallback_magic_cooldown_and_isolation():
         assert ent["releaseDate"] == "2025-02-14"
         assert ent["tags"] == ["RPG", "Fantasy"]
         assert ent["coverFile"] == "G_HOME.scrape.jpg"
+        assert ent["sampleFiles"] == ["G_HOME.sample1.jpg", "G_HOME.sample2.webp"], ent["sampleFiles"]
         assert os.path.isfile(os.path.join(d, "covers", "G_HOME.scrape.jpg"))
+        assert os.path.isfile(os.path.join(d, "covers", "G_HOME.sample1.jpg"))
+        assert os.path.isfile(os.path.join(d, "covers", "G_HOME.sample2.webp"))
 
         # Verify library-meta.json was NOT touched at all
         assert open(meta_path, "rb").read() == before_meta
@@ -166,17 +177,33 @@ def test_cover_priority_and_prune():
             f.write(PNG_BYTES)
         assert pmz_scrape.resolve_cover_path(d, g, {"coverFile": "Game1.scrape.webp"}) == cu
 
-        # Orphan prune: GameOrphan.scrape.jpg removed, Game1.custom.png & GameOrphan.custom.jpg kept
+        # Multi-image preview order: custom > cover > sample > screenshot > title
+        shot_dir = os.path.join(d, "shots")
+        os.makedirs(shot_dir, exist_ok=True)
+        shot_p = os.path.join(shot_dir, "Game1-20261201-120000.png")
+        with open(shot_p, "wb") as f:
+            f.write(PNG_BYTES)
+        smp_p = os.path.join(cov, "Game1.sample1.jpg")
+        with open(smp_p, "wb") as f:
+            f.write(JPG_BYTES)
+        pv = pmz_scrape.resolve_preview_images(d, g, {"coverFile": "Game1.scrape.webp", "sampleFiles": ["Game1.sample1.jpg"]}, screenshot_dirs=[shot_dir])
+        kinds = [k for _, k in pv]
+        assert kinds == ["custom", "cover", "sample", "screenshot", "title", "title"], (kinds, pv)
+
+        # Orphan prune: GameOrphan.scrape.jpg & GameOrphan.sample1.jpg removed, .custom.* kept
         orphan_sc = os.path.join(cov, "GameOrphan.scrape.jpg")
+        orphan_sm = os.path.join(cov, "GameOrphan.sample1.jpg")
         orphan_cu = os.path.join(cov, "GameOrphan.custom.jpg")
         with open(orphan_sc, "wb") as f:
             f.write(JPG_BYTES)
+        with open(orphan_sm, "wb") as f:
+            f.write(JPG_BYTES)
         with open(orphan_cu, "wb") as f:
             f.write(JPG_BYTES)
-        pmz_scrape.update_scrape_entry(d, "GameOrphan", {"workCode": "RJ999999", "coverFile": "GameOrphan.scrape.jpg"})
+        pmz_scrape.update_scrape_entry(d, "GameOrphan", {"workCode": "RJ999999", "coverFile": "GameOrphan.scrape.jpg", "sampleFiles": ["GameOrphan.sample1.jpg"]})
         rf, re_cnt = pmz_scrape.prune_orphan_covers(d, ["Game1"])
-        assert rf == 1 and re_cnt == 1
-        assert not os.path.exists(orphan_sc)
+        assert rf == 2 and re_cnt == 1, (rf, re_cnt)
+        assert not os.path.exists(orphan_sc) and not os.path.exists(orphan_sm)
         assert os.path.exists(orphan_cu) and os.path.exists(cu)
     finally:
         shutil.rmtree(d, ignore_errors=True)

@@ -127,6 +127,11 @@ I18N = {
         "release": "发行",
         "code": "编号",
         "tags": "标签",
+        "pv_custom": "封面",
+        "pv_cover": "封面",
+        "pv_sample": "实机",
+        "pv_screenshot": "截图",
+        "pv_title": "标题",
         "export_ok": "存档已导出",
         "trim_ok": "缓存清理完成",
         "reset_ok": "已重置设置（存档已保留）",
@@ -179,6 +184,11 @@ I18N = {
         "release": "Date",
         "code": "Code",
         "tags": "Tags",
+        "pv_custom": "Cover",
+        "pv_cover": "Cover",
+        "pv_sample": "Sample",
+        "pv_screenshot": "Shot",
+        "pv_title": "Title",
         "export_ok": "Saves exported",
         "trim_ok": "Cache trimmed",
         "reset_ok": "Settings reset (saves kept)",
@@ -792,6 +802,12 @@ class DualLauncher:
         self.running = True
         self.dirty = True
         self.title_tex_cache = {}
+        self.preview_gid = ""
+        self.preview_list = []
+        self.preview_idx = 0
+        self.preview_next_at = 0.0
+        self.trig_l_down = False
+        self.trig_r_down = False
         self.text_cache = {}
         self.font_path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
         self.fonts = {}
@@ -957,32 +973,39 @@ class DualLauncher:
         self.toast_until = time.monotonic() + sec
         self.dirty = True
 
-    def _title_tex(self, g):
-        gid = g.get("id")
-        if gid in self.title_tex_cache:
-            val = self.title_tex_cache.pop(gid)
-            self.title_tex_cache[gid] = val
+    def _update_preview_list(self, g):
+        gid = g.get("id", "")
+        if gid == self.preview_gid:
+            return
+        self.preview_gid = gid
+        scr_ent = (self.scrape.get("games") or {}).get(gid)
+        self.preview_list = pmz_scrape.resolve_preview_images(LIB, g, scr_ent)
+        self.preview_idx = 0
+        self.preview_next_at = time.monotonic() + 3.5
+
+    def _step_preview(self, delta):
+        if len(self.preview_list) < 2:
+            return
+        self.preview_idx = (self.preview_idx + delta) % len(self.preview_list)
+        self.preview_next_at = time.monotonic() + 3.5
+        self.dirty = True
+
+    def _load_tex_by_path(self, img_path):
+        if img_path in self.title_tex_cache:
+            val = self.title_tex_cache.pop(img_path)
+            self.title_tex_cache[img_path] = val
             return val
-        if len(self.title_tex_cache) >= 24:
+        if len(self.title_tex_cache) >= 16:
             old_k = next(iter(self.title_tex_cache))
             old_v = self.title_tex_cache.pop(old_k)
             if old_v:
                 sdl2.SDL_DestroyTexture(old_v[0])
-        self.title_tex_cache[gid] = None
-        img_bytes = None
-        scr_ent = (self.scrape.get("games") or {}).get(gid)
-        cov_p = pmz_scrape.resolve_cover_path(LIB, g, scr_ent)
-        if cov_p:
-            try:
-                with open(cov_p, "rb") as f:
-                    img_bytes = f.read()
-            except OSError:
-                img_bytes = None
-        if not img_bytes:
-            p, enc_key = resolve_title_image(g)
-            if not p:
-                return None
-            img_bytes = load_image_bytes_for_game(p, enc_key)
+        self.title_tex_cache[img_path] = None
+        try:
+            with open(img_path, "rb") as f:
+                img_bytes = f.read()
+        except OSError:
+            return None
         if not img_bytes:
             return None
         surf = None
@@ -1005,15 +1028,69 @@ class DualLauncher:
                 return None
             tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
             sdl2.SDL_FreeSurface(surf)
-            self.title_tex_cache[gid] = (tx, w, h)
-            return self.title_tex_cache[gid]
+            self.title_tex_cache[img_path] = (tx, w, h)
+            return self.title_tex_cache[img_path]
         w, h = surf.contents.w, surf.contents.h
         tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
         sdl2.SDL_FreeSurface(surf)
         if not tx:
             return None
-        self.title_tex_cache[gid] = (tx, w, h)
-        return self.title_tex_cache[gid]
+        self.title_tex_cache[img_path] = (tx, w, h)
+        return self.title_tex_cache[img_path]
+
+    def _title_tex(self, g):
+        self._update_preview_list(g)
+        if self.preview_list:
+            idx = self.preview_idx % len(self.preview_list)
+            p, _ = self.preview_list[idx]
+            return self._load_tex_by_path(p)
+        gid = g.get("id")
+        cache_key = "fallback:" + str(gid)
+        if cache_key in self.title_tex_cache:
+            val = self.title_tex_cache.pop(cache_key)
+            self.title_tex_cache[cache_key] = val
+            return val
+        if len(self.title_tex_cache) >= 16:
+            old_k = next(iter(self.title_tex_cache))
+            old_v = self.title_tex_cache.pop(old_k)
+            if old_v:
+                sdl2.SDL_DestroyTexture(old_v[0])
+        self.title_tex_cache[cache_key] = None
+        p, enc_key = resolve_title_image(g)
+        if not p:
+            return None
+        img_bytes = load_image_bytes_for_game(p, enc_key)
+        if not img_bytes:
+            return None
+        surf = None
+        if sdlimg:
+            try:
+                rw = sdl2.SDL_RWFromConstMem(ctypes.c_char_p(img_bytes), len(img_bytes))
+                if rw:
+                    surf = sdlimg.IMG_Load_RW(rw, 1)
+            except Exception:
+                surf = None
+        if not surf:
+            dec = decode_png_rgba(img_bytes)
+            if not dec:
+                return None
+            w, h, rgba = dec
+            surf = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(
+                ctypes.c_char_p(rgba), w, h, 32, w * 4, sdl2.SDL_PIXELFORMAT_RGBA32
+            )
+            if not surf:
+                return None
+            tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
+            sdl2.SDL_FreeSurface(surf)
+            self.title_tex_cache[cache_key] = (tx, w, h)
+            return self.title_tex_cache[cache_key]
+        w, h = surf.contents.w, surf.contents.h
+        tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
+        sdl2.SDL_FreeSurface(surf)
+        if not tx:
+            return None
+        self.title_tex_cache[cache_key] = (tx, w, h)
+        return self.title_tex_cache[cache_key]
 
     def _fmt_val(self, val):
         if val is True:
@@ -1194,6 +1271,15 @@ class DualLauncher:
             sdl2.SDL_RenderCopy(self.ren, tx, None, ctypes.byref(dst))
         else:
             self._text("RPG Maker " + eng, WIN_W // 2, fy + fh // 2 - 18, 36, COL_ACCENT, "center")
+        if self.preview_list:
+            pidx = self.preview_idx % len(self.preview_list)
+            _, pkind = self.preview_list[pidx]
+            klbl = self.T.get("pv_" + pkind, self.T["pv_cover"])
+            badge = "%d/%d · %s" % (pidx + 1, len(self.preview_list), klbl)
+            bw = max(112, len(badge) * 14 + 22)
+            self._fill(fx + fw - bw - 12, fy + fh - 40, bw, 30, (16, 19, 25), 210)
+            self._box(fx + fw - bw - 12, fy + fh - 40, bw, 30, COL_BORDER, 220)
+            self._text(badge, fx + fw - 12 - bw // 2, fy + fh - 34, 16, COL_TEXT, "center", bw - 10)
 
         # Bottom compact metadata bar (x=28, y=624, w=968, h=124)
         by = TOP_Y + 624
@@ -1201,7 +1287,7 @@ class DualLauncher:
         self._box(28, by, WIN_W - 56, 124, COL_BORDER)
         saves, backups = count_saves_and_backups(gid)
         gcfg = load_game_cfg(gid)
-        ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
+        ov_tags = pmz_meta.format_game_override_tags(gcfg, self.lang)
         cat = g.get("category") or self.T["all"]
         scr = (self.scrape.get("games") or {}).get(gid) or {}
         st_part = ("[%s]  " % st_lbl) if st_lbl else ""
@@ -1218,16 +1304,15 @@ class DualLauncher:
             self.T["saves"], saves, backups
         )
         tags = scr.get("tags") or []
+        parts3 = []
         if tags:
-            tag_s = " / ".join(tags[:5])
-            line3 = "%s: %s" % (self.T["tags"], tag_s) + (("  |  %s" % ov_str) if gcfg else "")
-            line3_col = COL_ACCENT
-        else:
-            line3 = "%s: %s" % (self.T["overrides"], ov_str)
-            line3_col = COL_GOLD if gcfg else COL_TEXT
+            parts3.append("%s: %s" % (self.T["tags"], " / ".join(tags[:5])))
+        if ov_tags:
+            parts3.append(" / ".join(ov_tags))
         self._text(line1, 50, by + 14, 20, COL_TEXT, "left", WIN_W - 100)
         self._text(line2, 50, by + 46, 20, COL_MUTED, "left", WIN_W - 100)
-        self._text(line3, 50, by + 78, 20, line3_col, "left", WIN_W - 100)
+        if parts3:
+            self._text("  |  ".join(parts3), 50, by + 78, 20, COL_ACCENT if tags else COL_GOLD, "left", WIN_W - 100)
 
     def _start_scrape(self, games_list, force=False):
         if self.scrape_thread and self.scrape_thread.is_alive():
@@ -1281,9 +1366,13 @@ class DualLauncher:
             elif kind == "item":
                 _, gid, ent = msg
                 self.scrape.setdefault("games", {})[gid] = ent
-                old_tex = self.title_tex_cache.pop(gid, None)
-                if old_tex:
-                    sdl2.SDL_DestroyTexture(old_tex[0])
+                if gid == self.preview_gid:
+                    self.preview_gid = ""
+                for k in list(self.title_tex_cache.keys()):
+                    if gid in k:
+                        old_tex = self.title_tex_cache.pop(k, None)
+                        if old_tex:
+                            sdl2.SDL_DestroyTexture(old_tex[0])
                 changed = True
             elif kind == "done":
                 _, ok_cnt, err_cnt, done_cnt, cancelled = msg
@@ -1641,6 +1730,20 @@ class DualLauncher:
                             if not self.back_combo_used and self.screen == "list":
                                 self._on_action("sort")
                             self.back_combo_used = False
+                    elif ev.type == sdl2.SDL_CONTROLLERAXISMOTION and self.screen == "list":
+                        ax, val = ev.caxis.axis, ev.caxis.value
+                        if ax == sdl2.SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+                            if val > 16000 and not self.trig_l_down:
+                                self.trig_l_down = True
+                                self._step_preview(-1)
+                            elif val < 8000:
+                                self.trig_l_down = False
+                        elif ax == sdl2.SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+                            if val > 16000 and not self.trig_r_down:
+                                self.trig_r_down = True
+                                self._step_preview(1)
+                            elif val < 8000:
+                                self.trig_r_down = False
                     elif ev.type == sdl2.SDL_KEYDOWN and not ev.key.repeat:
                         k = ev.key.keysym.sym
                         km = {
@@ -1655,6 +1758,10 @@ class DualLauncher:
                     self._on_touch(tk, tx, ty)
                 if self.toast_msg and time.monotonic() >= self.toast_until:
                     self.toast_msg = ""
+                    self.dirty = True
+                if self.screen == "list" and len(self.preview_list) >= 2 and time.monotonic() >= self.preview_next_at:
+                    self.preview_idx = (self.preview_idx + 1) % len(self.preview_list)
+                    self.preview_next_at = time.monotonic() + 3.5
                     self.dirty = True
                 if self.dirty:
                     self.render()

@@ -25,15 +25,15 @@ except ImportError:
 
 
 def resize_cover_pil(img_bytes, ext):
-    """Resize cover to max width 360px JPEG Q85 when Pillow is installed on PC."""
+    """Resize cover/sample to max width 640px JPEG Q85 for crisp DS display."""
     if Image is None:
         return img_bytes, ext
     try:
         with Image.open(io.BytesIO(img_bytes)) as im:
             w, h = im.size
-            if w > 360:
-                nh = max(1, int(round(h * (360.0 / w))))
-                im = im.resize((360, nh), Image.Resampling.LANCZOS)
+            if w > 640:
+                nh = max(1, int(round(h * (640.0 / w))))
+                im = im.resize((640, nh), Image.Resampling.LANCZOS)
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             elif im.mode == "L":
@@ -94,7 +94,9 @@ def _run_scrape(lib_dir, games, force=False, dry_run=False, prune=False, only=No
             cf = (res or {}).get("coverFile") or ""
             if cf:
                 new_covers.append(cf)
-            print(f"[ok] {code} -> {gid} ({(res or {}).get('circle', '')})")
+            for sf in ((res or {}).get("sampleFiles") or []):
+                new_covers.append(sf)
+            print(f"[ok] {code} -> {gid} ({(res or {}).get('circle', '')}, samples={len((res or {}).get('sampleFiles') or [])})")
         elif st in ("cached", "cooldown"):
             skip_cnt += 1
             print(f"[{st}] {code} -> {gid}")

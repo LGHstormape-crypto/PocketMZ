@@ -16,6 +16,8 @@ import pocketmz_meta as pmz_meta
 
 SCRAPE_VERSION = 1
 MAX_COVER_BYTES = 2 * 1024 * 1024
+MAX_SAMPLES = 5
+MAX_SCREENSHOTS = 6
 REQUEST_TIMEOUT = 6.0
 RATE_LIMIT_SEC = 0.5
 COOLDOWN_NOT_FOUND_SEC = 7 * 86400
@@ -73,6 +75,7 @@ def _empty_scrape_entry():
         "tags": [],
         "releaseDate": "",
         "coverFile": "",
+        "sampleFiles": [],
         "source": "",
         "fetchedAt": 0,
         "cooldownUntil": 0,
@@ -97,6 +100,16 @@ def _norm_scrape_entry(raw):
                 seen.add(ts)
                 out.append(ts)
         e["tags"] = out
+    sf = raw.get("sampleFiles")
+    if isinstance(sf, list):
+        seen_s = set()
+        out_s = []
+        for f in sf:
+            fs = str(f or "").strip()
+            if fs and fs not in seen_s:
+                seen_s.add(fs)
+                out_s.append(fs)
+        e["sampleFiles"] = out_s[:MAX_SAMPLES]
     for k in ("fetchedAt", "cooldownUntil"):
         try:
             n = int(raw.get(k) or 0)
@@ -181,6 +194,116 @@ def _find_plain_game_cover(game):
     return None
 
 
+def default_screenshot_dirs(lib_dir=None):
+    cands = []
+    env_roms = os.environ.get("POCKETMZ_ROMS")
+    if env_roms:
+        cands.append(os.path.join(env_roms, "screenshots"))
+    cands.extend([
+        "/run/sd2/roms/screenshots",
+        "/data/roms/screenshots",
+        "/storage/roms/screenshots",
+    ])
+    if lib_dir:
+        rz = os.path.dirname(os.path.dirname(os.path.abspath(lib_dir)))
+        cands.append(os.path.join(rz, "screenshots"))
+    out = []
+    seen = set()
+    for p in cands:
+        if not p or not os.path.isdir(p):
+            continue
+        rp = os.path.realpath(p)
+        if rp not in seen:
+            seen.add(rp)
+            out.append(p)
+    return out
+
+
+def _find_game_screenshots(gid, screenshot_dirs):
+    if not gid or not screenshot_dirs:
+        return []
+    safe_gid = re.sub(r"[^A-Za-z0-9._\-\u0080-\uffff]", "_", str(gid))
+    prefixes = (str(gid) + "-", safe_gid + "-")
+    found = []
+    for d in screenshot_dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            for fn in os.listdir(d):
+                low = fn.lower()
+                if not low.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                    continue
+                if any(fn.startswith(pf) for pf in prefixes):
+                    fp = os.path.join(d, fn)
+                    if _nonempty_file(fp):
+                        try:
+                            mt = os.path.getmtime(fp)
+                        except OSError:
+                            mt = 0.0
+                        found.append((mt, fp))
+        except OSError:
+            pass
+    found.sort(key=lambda x: -x[0])
+    return [fp for _, fp in found[:MAX_SCREENSHOTS]]
+
+
+def resolve_preview_images(lib_dir, game, scrape_entry=None, screenshot_dirs=None):
+    """Return deduplicated ordered list of (path, kind) for carousel preview.
+
+    kind in ("custom", "cover", "sample", "screenshot", "title").
+    """
+    if not isinstance(game, dict):
+        return []
+    gid = str(game.get("id") or "")
+    covers_dir = os.path.join(lib_dir, "covers") if lib_dir else ""
+    out = []
+    seen = set()
+
+    def _add(p, kind):
+        if not _nonempty_file(p):
+            return
+        rp = os.path.realpath(p)
+        if rp not in seen:
+            seen.add(rp)
+            out.append((p, kind))
+
+    if covers_dir and gid:
+        # 1. Manual custom cover
+        for ext in IMAGE_EXTS:
+            _add(os.path.join(covers_dir, "%s.custom.%s" % (gid, ext)), "custom")
+        # 2. Online scraped main cover
+        cf = str((scrape_entry or {}).get("coverFile") or "").strip()
+        if cf:
+            _add(os.path.join(covers_dir, cf), "cover")
+        for ext in ("jpg", "png", "webp", "jpeg"):
+            _add(os.path.join(covers_dir, "%s.scrape.%s" % (gid, ext)), "cover")
+        # 3. Online scraped sample images
+        sfs = (scrape_entry or {}).get("sampleFiles") or []
+        for sf in sfs:
+            _add(os.path.join(covers_dir, str(sf)), "sample")
+        for i in range(1, MAX_SAMPLES + 1):
+            for ext in ("jpg", "png", "webp", "jpeg"):
+                _add(os.path.join(covers_dir, "%s.sample%d.%s" % (gid, i, ext)), "sample")
+
+    # 4. Player screenshots (newest first, up to 6)
+    dirs = screenshot_dirs if screenshot_dirs is not None else default_screenshot_dirs(lib_dir)
+    for sp in _find_game_screenshots(gid, dirs):
+        _add(sp, "screenshot")
+
+    # 5. Offline extracted title images
+    if covers_dir and gid:
+        for k in ("cover1", "cover2"):
+            ck = str(game.get(k) or "").strip()
+            if ck:
+                _add(os.path.join(covers_dir, ck), "title")
+        _add(os.path.join(covers_dir, "%s-1.png" % gid), "title")
+        _add(os.path.join(covers_dir, "%s-2.png" % gid), "title")
+    plain = _find_plain_game_cover(game)
+    if plain:
+        _add(plain, "title")
+    return out
+
+
 def resolve_cover_path(lib_dir, game, scrape_entry=None):
     """Resolve best cover path: custom > scrape > covers/-1.png > plain img/titles1."""
     if not isinstance(game, dict):
@@ -236,10 +359,10 @@ def _atomic_write_bytes(path, data):
         raise
 
 
-def _remove_old_scrape_covers(covers_dir, gid, keep_name=""):
+def _remove_old_scrape_covers(covers_dir, gid, keep_name="", prefix_mid=".scrape."):
     if not os.path.isdir(covers_dir):
         return
-    prefix = "%s.scrape." % gid
+    prefix = "%s%s" % (gid, prefix_mid)
     try:
         for fn in os.listdir(covers_dir):
             if fn.startswith(prefix) and fn != keep_name:
@@ -320,6 +443,15 @@ def _parse_dlsite_product(item, code):
             tags.append(name)
     img_obj = item.get("image_main")
     img_url = _normalize_image_url(img_obj.get("url") if isinstance(img_obj, dict) else "")
+    sample_urls = []
+    seen_u = set()
+    for s in (item.get("image_samples") or []):
+        su = _normalize_image_url(s.get("url") if isinstance(s, dict) else s)
+        if su and su not in seen_u:
+            seen_u.add(su)
+            sample_urls.append(su)
+            if len(sample_urls) >= MAX_SAMPLES:
+                break
     return {
         "workCode": code,
         "officialTitle": title,
@@ -327,6 +459,7 @@ def _parse_dlsite_product(item, code):
         "tags": tags,
         "releaseDate": release_date,
         "imgUrl": img_url,
+        "sampleUrls": sample_urls,
     }
 
 
@@ -401,6 +534,25 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
         except Exception as e:
             last_err = "cover_%s" % (str(e) or "err")
 
+    sample_files = []
+    for idx, su in enumerate(product.get("sampleUrls") or [], 1):
+        try:
+            s_bytes = _http_get(su, opener=opener, max_bytes=MAX_COVER_BYTES)
+            s_ext = detect_image_ext(s_bytes)
+            if s_ext is None:
+                continue
+            if resize_fn is not None:
+                nb, ne = resize_fn(s_bytes, s_ext)
+                if nb and ne:
+                    s_bytes, s_ext = nb, ne
+            sf_name = "%s.sample%d.%s" % (gid, idx, s_ext)
+            os.makedirs(covers_dir, exist_ok=True)
+            _atomic_write_bytes(os.path.join(covers_dir, sf_name), s_bytes)
+            _remove_old_scrape_covers(covers_dir, gid, keep_name=sf_name, prefix_mid=".sample%d." % idx)
+            sample_files.append(sf_name)
+        except Exception:
+            continue
+
     ent = {
         "workCode": code,
         "officialTitle": product["officialTitle"],
@@ -408,6 +560,7 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
         "tags": product["tags"],
         "releaseDate": product["releaseDate"],
         "coverFile": cover_file,
+        "sampleFiles": sample_files,
         "source": "dlsite",
         "fetchedAt": now,
         "cooldownUntil": 0,
@@ -429,12 +582,16 @@ def prune_orphan_covers(lib_dir, valid_ids):
                     continue
                 if ".scrape." in fn:
                     gid = fn.split(".scrape.", 1)[0]
-                    if gid not in valid:
-                        try:
-                            os.unlink(os.path.join(covers_dir, fn))
-                            removed_files += 1
-                        except OSError:
-                            pass
+                elif re.search(r"\.sample\d+\.", fn):
+                    gid = re.split(r"\.sample\d+\.", fn, maxsplit=1)[0]
+                else:
+                    continue
+                if gid not in valid:
+                    try:
+                        os.unlink(os.path.join(covers_dir, fn))
+                        removed_files += 1
+                    except OSError:
+                        pass
         except OSError:
             pass
     p = scrape_path(lib_dir)
