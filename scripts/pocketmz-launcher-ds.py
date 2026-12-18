@@ -84,6 +84,7 @@ I18N = {
         "lib": "游戏库",
         "all": "全部",
         "fav": "收藏",
+        "fav_badge": "收藏",
         "playing": "在玩",
         "completed": "通关",
         "dropped": "搁置",
@@ -126,6 +127,7 @@ I18N = {
         "lib": "Library",
         "all": "All",
         "fav": "Fav",
+        "fav_badge": "FAV",
         "playing": "Playing",
         "completed": "Cleared",
         "dropped": "Dropped",
@@ -727,6 +729,8 @@ COL_CARD2 = (32, 39, 51)
 COL_BORDER = (52, 62, 80)
 COL_GOLD = (242, 189, 56)
 COL_GOLD_TEXT = (18, 20, 24)
+COL_FAV_BAR = (245, 185, 66)
+COL_FAV_BG = (58, 43, 18)
 COL_TEXT = (232, 238, 247)
 COL_MUTED = (142, 155, 176)
 COL_ACCENT = (86, 156, 255)
@@ -1112,8 +1116,13 @@ class DualLauncher:
         lp_ts = int(ent.get("lastPlayedAt") or 0)
         lp_str = time.strftime("%m-%d %H:%M", time.localtime(lp_ts)) if lp_ts > 0 else self.T["never_played"]
 
-        # Top title + engine pill
-        self._text(title, 28, TOP_Y + 68, 28, COL_TEXT, "left", WIN_W - 180)
+        # Top title + fav pill + engine pill
+        is_fav = bool(ent.get("favorite"))
+        self._text(title, 28, TOP_Y + 68, 28, COL_TEXT, "left", WIN_W - (264 if is_fav else 180))
+        if is_fav:
+            self._fill(WIN_W - 216, TOP_Y + 68, 78, 34, COL_FAV_BG)
+            self._box(WIN_W - 216, TOP_Y + 68, 78, 34, COL_FAV_BAR)
+            self._text(self.T["fav_badge"], WIN_W - 177, TOP_Y + 73, 20, COL_FAV_BAR, "center")
         self._fill(WIN_W - 128, TOP_Y + 68, 100, 34, COL_CARD2)
         self._box(WIN_W - 128, TOP_Y + 68, 100, 34, COL_ACCENT)
         self._text(eng, WIN_W - 78, TOP_Y + 73, 20, COL_ACCENT, "center")
@@ -1140,9 +1149,8 @@ class DualLauncher:
         ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
         cat = g.get("category") or self.T["all"]
         st_part = ("[%s]  " % st_lbl) if st_lbl else ""
-        fav_part = "[*] " if ent.get("favorite") else ""
-        self._text("%s%s%s: %s  |  %s: %s  |  %s: %s  |  %s: %d/%d" % (
-            fav_part, st_part, self.T["playtime"], pt_lbl, self.T["last_played"], lp_str,
+        self._text("%s%s: %s  |  %s: %s  |  %s: %s  |  %s: %d/%d" % (
+            st_part, self.T["playtime"], pt_lbl, self.T["last_played"], lp_str,
             self.T["storage"], detect_storage_label(g.get("dir", "")),
             self.T["saves"], saves, backups
         ), 50, by + 20, 20, COL_MUTED, "left", WIN_W - 100)
@@ -1202,14 +1210,46 @@ class DualLauncher:
                 self._fill(20, ry + 4, WIN_W - 40, row_h - 8, COL_GOLD if sel else COL_CARD)
                 if not sel:
                     self._box(20, ry + 4, WIN_W - 40, row_h - 8, COL_BORDER)
-                star = "[*] " if ent.get("favorite") else ""
-                st_s = pmz_meta.format_status(ent.get("status", ""), self.lang)
-                st_tag = ("[%s] " % st_s) if st_s else ""
-                self._text(star + st_tag + (g.get("title") or gid), 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", WIN_W - 260)
+                is_fav = bool(ent.get("favorite"))
+                if is_fav:
+                    if sel:
+                        self._fill(21, ry + 7, 6, row_h - 14, (36, 28, 12))
+                    self._fill(22, ry + 8, 4, row_h - 16, COL_FAV_BAR)
+
+                # Right-aligned badges: [Playtime] [Status] [FAV] [MZ/MV]
+                rx_cur = WIN_W - 36
                 eng = str(g.get("kind") or g.get("engine") or "MZ").upper()
+                ew = 56
+                rx_cur -= ew
+                self._fill(rx_cur, ry + 17, ew, 30, (32, 39, 51) if sel else COL_CARD2)
+                self._box(rx_cur, ry + 17, ew, 30, COL_ACCENT)
+                self._text(eng, rx_cur + ew // 2, ry + 21, 18, COL_ACCENT, "center", ew - 8)
+                rx_cur -= 8
+
+                if is_fav:
+                    fw = 64
+                    rx_cur -= fw
+                    self._fill(rx_cur, ry + 17, fw, 30, COL_FAV_BG)
+                    self._box(rx_cur, ry + 17, fw, 30, COL_FAV_BAR)
+                    self._text(self.T["fav_badge"], rx_cur + fw // 2, ry + 21, 18, COL_FAV_BAR, "center", fw - 8)
+                    rx_cur -= 8
+
+                st_s = pmz_meta.format_status(ent.get("status", ""), self.lang)
+                if st_s:
+                    sw = 68
+                    rx_cur -= sw
+                    self._fill(rx_cur, ry + 17, sw, 30, (32, 39, 51) if sel else COL_CARD2)
+                    self._box(rx_cur, ry + 17, sw, 30, COL_BORDER)
+                    self._text(st_s, rx_cur + sw // 2, ry + 21, 18, COL_TEXT, "center", sw - 8)
+                    rx_cur -= 8
+
                 pt = pmz_meta.format_playtime(ent.get("playSeconds", 0), self.lang)
-                right_txt = ("%s  %s" % (pt, eng)) if pt else eng
-                self._text(right_txt, WIN_W - 48, ry + 22, 20, COL_GOLD_TEXT if sel else COL_ACCENT, "right")
+                if pt:
+                    self._text(pt, rx_cur, ry + 22, 18, COL_GOLD_TEXT if sel else COL_MUTED, "right")
+                    rx_cur -= (len(pt) * 14 + 16)
+
+                title_max_w = max(240, rx_cur - 44)
+                self._text(g.get("title") or gid, 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", title_max_w)
         elif self.screen in ("settings", "gset"):
             items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
             cur_i = self.set_idx if self.screen == "settings" else self.gset_idx

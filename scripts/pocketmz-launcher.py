@@ -126,12 +126,14 @@ BADGE_TX = (0xcf, 0xd5, 0xe3)
 COVER_BG = (0x1a, 0x1d, 0x26)
 KEY_BORDER = (0x3a, 0x40, 0x54)
 GOLD = (0xff, 0xcf, 0x33)
+FAV_BAR = (245, 185, 66)
+FAV_BG = (58, 43, 18)
 WHITE = (255, 255, 255)
 
 # ---------- i18n (same strings as menu.js) ----------
 I18N = {
     "zh": {
-        "recent": "最近", "all": "全部", "fav": "收藏",
+        "recent": "最近", "all": "全部", "fav": "收藏", "fav_badge": "收藏",
         "playing": "在玩", "completed": "通关", "dropped": "搁置",
         "sort_recent": "最近", "sort_name": "名称", "sort_playtime": "时长",
         "game_opts": "单游戏选项", "g_fav": "收藏此游戏", "g_status": "游玩状态",
@@ -178,7 +180,7 @@ I18N = {
         "dataSize": "数据大小", "free": "剩余空间", "ver_line": "版本 {0}",
     },
     "ja": {
-        "recent": "最近遊んだ", "all": "すべて", "fav": "お気に入り",
+        "recent": "最近遊んだ", "all": "すべて", "fav": "お気に入り", "fav_badge": "FAV",
         "playing": "プレイ中", "completed": "クリア", "dropped": "中断",
         "sort_recent": "最近", "sort_name": "名前", "sort_playtime": "時間",
         "game_opts": "ゲーム別設定", "g_fav": "お気に入り", "g_status": "プレイ状態",
@@ -226,7 +228,7 @@ I18N = {
         "dataSize": "データサイズ", "free": "空き容量", "ver_line": "バージョン {0}",
     },
     "en": {
-        "recent": "Recent", "all": "All", "fav": "Fav",
+        "recent": "Recent", "all": "All", "fav": "Fav", "fav_badge": "FAV",
         "playing": "Playing", "completed": "Cleared", "dropped": "Dropped",
         "sort_recent": "Recent", "sort_name": "Name", "sort_playtime": "Time",
         "game_opts": "Game Options", "g_fav": "Favorite", "g_status": "Play Status",
@@ -1541,12 +1543,16 @@ class Menu:
             vx, vy = cx + self.pad, cy + self.pad
             self.draw_cover(g, vx, vy)
             if self.is_fav(g["id"]):
-                sw = self.text_w("[*]", self.fs(13)) + S(6)
-                sh = self.fs(13) + S(2)
+                if sel:
+                    self.fill(cx + S(2), cy + S(4), S(5), self.card_h - S(8), (36, 28, 12))
+                self.fill(cx + S(3), cy + S(5), S(3), self.card_h - S(10), FAV_BAR)
+                flbl = T["fav_badge"]
+                sw = self.text_w(flbl, self.fs(11)) + S(10)
+                sh = self.fs(11) + S(4)
                 bx = cx + self.card_w - S(8) - sw
                 by = cy + S(7)
-                self.rrect(bx, by, sw, sh, S(3), (0, 0, 0), 170)
-                self.put("[*]", 13, GOLD, bx, by, sh, "c", sw)
+                self.rrect_border(bx, by, sw, sh, S(3), 1, FAV_BAR, FAV_BG)
+                self.put(flbl, 11, FAV_BAR, bx, by, sh, "c", sw)
             title = self.fit(str(g.get("title") or g["id"]), px13, self.cov_w)
             self.put(title, 13, TEXT, vx, vy + self.cov_h + S(3), self.title_h)
 
@@ -1590,11 +1596,14 @@ class Menu:
         if cat:
             badges.append((str(cat), BADGE_BG, BADGE_TX))
         if self.is_fav(g["id"]):
-            badges.append(("[*]", BADGE_BG, GOLD))
+            badges.append((T["fav_badge"], FAV_BG, FAV_BAR))
         self.sdl_clip(ix, by, iw, bh)
         for label, bg, fg in badges:
             bw = self.text_w(label, self.fs(12)) + S(12)
-            self.rrect(bx, by, bw, bh, S(3), bg)
+            if bg == FAV_BG:
+                self.rrect_border(bx, by, bw, bh, S(3), 1, FAV_BAR, FAV_BG)
+            else:
+                self.rrect(bx, by, bw, bh, S(3), bg)
             self.put(label, 12, fg, bx, by, bh, "c", bw)
             bx += bw + S(5)
             if bx > ix + iw:

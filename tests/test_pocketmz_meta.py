@@ -231,6 +231,10 @@ def test_no_unicode_emoji():
             txt = f.read()
         m = emoji_re.search(txt)
         assert m is None, f"Unexpected emoji in {fn}: {m.group(0)!r}"
+        if fn in ("pocketmz-launcher-ds.py", "pocketmz-launcher.py"):
+            assert "[*]" not in txt, f"Legacy [*] prefix must be removed from {fn}"
+            assert "fav_badge" in txt, f"fav_badge pill must exist in {fn}"
+            assert "FAV_BAR" in txt, f"FAV_BAR warm-gold bar must exist in {fn}"
 
 
 def main():
