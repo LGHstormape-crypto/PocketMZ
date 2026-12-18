@@ -70,7 +70,7 @@ echo "[sync-bananaos] Uploading beta/, patches/, and core scripts..."
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/overlay.js" "$REPO/beta/run-pmzrun.sh" "$REMOTE:$REMOTE_DATA/beta/"
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrt/"*.js "$REPO/beta/pmzrt/pmzrt.node" "$REMOTE:$REMOTE_DATA/beta/pmzrt/"
 scp -O "${SSH_OPTS[@]}" "$REPO/patches/PocketMZ_"*.js "$REMOTE:$REMOTE_DATA/patches/"
-scp -O "${SSH_OPTS[@]}" "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-maint.sh" "$REMOTE:$REMOTE_DATA/"
+scp -O "${SSH_OPTS[@]}" "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-maint.sh" "$REPO/scripts/pocketmz-env.sh" "$REPO/scripts/pocketmz-chroot.sh" "$REMOTE:$REMOTE_DATA/"
 
 echo "[sync-bananaos] Verifying MD5 parity..."
 LOCAL_MANIFEST=""
@@ -89,6 +89,8 @@ FILES_TO_CHECK=(
   "beta/pmzrt/pmzrt.node"
   "scripts/pocketmz-run.sh"
   "scripts/pocketmz-maint.sh"
+  "scripts/pocketmz-env.sh"
+  "scripts/pocketmz-chroot.sh"
 )
 for f in "$REPO/beta/pmzrt/"*.js; do
   FILES_TO_CHECK+=("beta/pmzrt/$(basename "$f")")
@@ -109,7 +111,7 @@ REMOTE_MANIFEST="$(rsh <<EOF
 python3 - <<'PY'
 import hashlib, os
 root = "$REMOTE_DATA"
-files = ["beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node", "pocketmz-run.sh", "pocketmz-maint.sh"]
+files = ["beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node", "pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh"]
 for fn in sorted(os.listdir(root + "/beta/pmzrt")):
     if fn.endswith(".js"): files.append("beta/pmzrt/" + fn)
 for fn in sorted(os.listdir(root + "/patches")):
@@ -118,7 +120,7 @@ if $WITH_SQFS == 1:
     files.insert(0, "beta-runtime.sqfs")
 for rel in files:
     p = os.path.join(root, rel)
-    out_rel = "scripts/" + rel if rel in ("pocketmz-run.sh", "pocketmz-maint.sh") else rel
+    out_rel = "scripts/" + rel if rel in ("pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh") else rel
     h = hashlib.md5()
     with open(p, "rb") as f:
         while True:

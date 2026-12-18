@@ -602,14 +602,25 @@
             return base + (b.locked ? L.snapTagLock : "");
         };
         const backupRows = () => {
-            const rows = [{ k: "_create", label: L.snapCreate, act: true }];
-            const totalPages = Math.max(1, Math.ceil(backups.length / 8));
+            const curSlot = resolveActiveSlot();
+            const isMulti = !!(BACKUP_SLOTS.length > 1 && curSlot);
+            const rows = [];
+            if (isMulti) {
+                rows.push({
+                    k: "_switchVol",
+                    label: L.snapSwitchVol,
+                    v: curSlot.label + " (" + (curSlot.isSameAsSave ? L.snapModeSame : L.snapModeOther) + ")",
+                });
+            }
+            rows.push({ k: "_create", label: L.snapCreate, act: true });
+            const pageCap = isMulti ? 6 : 8;
+            const totalPages = Math.max(1, Math.ceil(backups.length / pageCap));
             if (bpage >= totalPages) bpage = totalPages - 1;
             if (bpage < 0) bpage = 0;
             if (totalPages > 1) {
                 rows.push({ k: "_bpage", label: L.pageLabel, v: (bpage + 1) + "/" + totalPages });
             }
-            const slice = backups.slice(bpage * 8, (bpage + 1) * 8);
+            const slice = backups.slice(bpage * pageCap, (bpage + 1) * pageCap);
             slice.forEach(b => {
                 rows.push({
                     k: "backup",
@@ -619,7 +630,7 @@
                     backup: b,
                 });
             });
-            return { rows, totalPages };
+            return { rows, totalPages, curSlot, isMulti };
         };
         if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
             const prompt = page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk)
@@ -641,7 +652,13 @@
             say(box, prebuild.text);
             if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
-            const { rows } = backupRows();
+            const { rows, curSlot, isMulti } = backupRows();
+            if (isMulti && curSlot) {
+                say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label, !curSlot.isSameAsSave, curSlot.freeMB), "note");
+                if (curSlot.hostPath) say(box, curSlot.hostPath, "note");
+            } else if (HOST_SAVE_DIR) {
+                say(box, L.snapHostSave + HOST_SAVE_DIR, "note");
+            }
             if (bsel >= rows.length) bsel = rows.length - 1;
             if (bsel < 0) bsel = 0;
             rows.forEach((it, i) => row(box, it.label, i === bsel, it.v, undefined, i));
@@ -649,9 +666,13 @@
         } else if (page === "backupDetail") {
             const infoText = pick ? (snapTagOf(pick) + " " + pick.label + " · " + (pick.summary || L.files(pick.files))) : "";
             say(box, infoText);
+            const otherSlot = otherBackupSlot();
+            const dlen = otherSlot ? 4 : 3;
+            if (bdsel >= dlen) bdsel = dlen - 1;
             row(box, L.snapDetailRestore, bdsel === 0, undefined, undefined, 0);
             row(box, pick && pick.locked ? L.snapDetailUnlock : L.snapDetailLock, bdsel === 1, undefined, undefined, 1);
             row(box, L.snapDetailDelete, bdsel === 2, undefined, pick && pick.locked ? "dim" : undefined, 2);
+            if (otherSlot) row(box, L.snapCopyTo(otherSlot.label), bdsel === 3, undefined, undefined, 3);
         } else if (page === "numpad") {
             const curG = window.$gameParty && typeof $gameParty.gold === "function" ? $gameParty.gold() : (window.$gameParty ? $gameParty._gold : 0);
             const cur = document.createElement("div"); cur.className = "numcur";
@@ -899,8 +920,10 @@
             draw(); return;
         }
         if (page === "backupDetail") {
-            if (k === "ArrowUp") bdsel = (bdsel + 2) % 3;
-            else if (k === "ArrowDown") bdsel = (bdsel + 1) % 3;
+            const otherSlot = otherBackupSlot();
+            const dlen = otherSlot ? 4 : 3;
+            if (k === "ArrowUp") bdsel = (bdsel + dlen - 1) % dlen;
+            else if (k === "ArrowDown") bdsel = (bdsel + 1) % dlen;
             else if (k === "Escape") page = "backups";
             else if (isOk(k) && pick) {
                 if (bdsel === 0) { page = "askRestore"; askYes = false; }
@@ -922,24 +945,46 @@
                         page = "askDelete";
                         askYes = false;
                     }
+                } else if (bdsel === 3 && otherSlot) {
+                    try {
+                        copyBackupToSlot(pick, otherSlot);
+                        toast(L.snapCopiedTo(otherSlot.label));
+                    } catch (err) {
+                        message = L.failed + ((err && err.message) || err);
+                        page = "msg";
+                    }
                 }
             }
             draw(); return;
         }
         if (page === "backups") {
-            const totalPages = Math.max(1, Math.ceil(backups.length / 8));
+            const curSlot = resolveActiveSlot();
+            const isMulti = !!(BACKUP_SLOTS.length > 1 && curSlot);
+            const pageCap = isMulti ? 6 : 8;
+            const totalPages = Math.max(1, Math.ceil(backups.length / pageCap));
             if (bpage >= totalPages) bpage = totalPages - 1;
-            const rowsLen = 1 + (totalPages > 1 ? 1 : 0) + backups.slice(bpage * 8, (bpage + 1) * 8).length;
+            const bkRows = [];
+            if (isMulti) bkRows.push({ k: "_switchVol" });
+            bkRows.push({ k: "_create" });
+            if (totalPages > 1) bkRows.push({ k: "_bpage" });
+            backups.slice(bpage * pageCap, (bpage + 1) * pageCap).forEach(b => bkRows.push({ k: "backup", backup: b }));
+            const rowsLen = bkRows.length;
+            if (bsel >= rowsLen) bsel = Math.max(0, rowsLen - 1);
+            const curRow = bkRows[bsel];
             if (k === "ArrowUp" && rowsLen) bsel = (bsel + rowsLen - 1) % rowsLen;
             else if (k === "ArrowDown" && rowsLen) bsel = (bsel + 1) % rowsLen;
             else if (isPagePrevKey(k) || isPageNextKey(k)) {
                 if (totalPages > 1) {
                     bpage = (bpage + (isPagePrevKey(k) ? totalPages - 1 : 1)) % totalPages;
-                    bsel = Math.min(bsel, 1);
                 }
             }
             else if (k === "ArrowLeft" || k === "ArrowRight") {
-                if (totalPages > 1 && bsel === 1) {
+                if (curRow && curRow.k === "_switchVol") {
+                    cycleBackupSlot();
+                    save();
+                    try { backups = listBackups(); } catch (_) { backups = []; }
+                    bpage = 0;
+                } else if (curRow && curRow.k === "_bpage" && totalPages > 1) {
                     bpage = (bpage + (k === "ArrowLeft" ? totalPages - 1 : 1)) % totalPages;
                 }
             }
@@ -947,28 +992,30 @@
                 if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
                 page = "main";
             }
-            else if (isOk(k)) {
-                if (bsel === 0) {
+            else if (isOk(k) && curRow) {
+                if (curRow.k === "_switchVol") {
+                    cycleBackupSlot();
+                    save();
+                    try { backups = listBackups(); } catch (_) { backups = []; }
+                    bpage = 0;
+                } else if (curRow.k === "_create") {
                     try {
                         createBackupSnapshot("manual", true);
                         backups = listBackups();
                         bpage = 0;
-                        bsel = Math.min(totalPages > 1 ? 2 : 1, Math.max(0, backups.length ? (backups.length > 8 ? 2 : 1) : 0));
+                        const ntp = Math.max(1, Math.ceil(backups.length / pageCap));
+                        bsel = backups.length ? ((isMulti ? 1 : 0) + 1 + (ntp > 1 ? 1 : 0)) : (isMulti ? 1 : 0);
                         toast(L.snapCreated);
                     } catch (err) {
                         message = L.failed + ((err && err.message) || err);
                         page = "msg";
                     }
-                } else if (totalPages > 1 && bsel === 1) {
+                } else if (curRow.k === "_bpage") {
                     bpage = (bpage + 1) % totalPages;
-                } else {
-                    const offset = bsel - (totalPages > 1 ? 2 : 1);
-                    const slice = backups.slice(bpage * 8, (bpage + 1) * 8);
-                    if (offset >= 0 && offset < slice.length) {
-                        pick = slice[offset];
-                        bdsel = 0;
-                        page = "backupDetail";
-                    }
+                } else if (curRow.k === "backup" && curRow.backup) {
+                    pick = curRow.backup;
+                    bdsel = 0;
+                    page = "backupDetail";
                 }
             }
             draw(); return;

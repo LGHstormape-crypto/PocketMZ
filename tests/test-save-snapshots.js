@@ -126,7 +126,7 @@ function testRotationScriptLogic() {
 
     // Extract the rotation python block from pocketmz-run.sh and execute it
     const shSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-run.sh'), 'utf8');
-    const m = /python3 - "\$BKDIR" <<'PY'[^\n]*\r?\n(import json, os, re, shutil, sys[\s\S]*?)\r?\nPY/.exec(shSrc);
+    const m = /python3 - "\$BKDIR(?:_AUTO)?" <<'PY'[^\n]*\r?\n(import json, os, re, shutil, sys[\s\S]*?)\r?\nPY/.exec(shSrc);
     assert.ok(m, 'rotation python block not found in pocketmz-run.sh');
     execFileSync(process.env.PYTHON || 'python3', ['-c', m[1], bkDir], { stdio: 'inherit' });
 

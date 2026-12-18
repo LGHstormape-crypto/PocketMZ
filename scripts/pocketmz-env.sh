@@ -204,3 +204,181 @@ if ! pmz_can_write "${HOME:-/root}/.cache"; then
   mkdir -p "$XDG_CACHE_HOME" "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
   export XDG_CACHE_HOME MESA_SHADER_CACHE_DIR
 fi
+
+pmz_detect_storage_vols() {
+  local game_id="${1:-}" save_dir="${2:-}"
+  [ -n "$save_dir" ] || return 0
+  export POCKETMZ_HOST_SAVE_DIR="$save_dir"
+  unset POCKETMZ_BACKUP_SLOTS POCKETMZ_BACKUP_BINDS 2>/dev/null || true
+  command -v python3 >/dev/null 2>&1 || return 0
+  local _out
+  _out=$(python3 - "$game_id" "$save_dir" <<'PY' 2>/dev/null || true
+import json, os, posixpath, re, sys
+
+game_id = sys.argv[1]
+save_dir = posixpath.normpath(sys.argv[2].replace("\\", "/"))
+mounts_file = os.environ.get("PMZ_TEST_MOUNTS_FILE", "/proc/mounts")
+test_stats = None
+if os.environ.get("PMZ_TEST_STAT_JSON"):
+    try:
+        test_stats = json.loads(os.environ["PMZ_TEST_STAT_JSON"])
+    except Exception:
+        test_stats = None
+
+SKIP_FS = {"squashfs", "tmpfs", "devtmpfs", "proc", "sysfs", "overlay", "devpts", "cgroup", "cgroup2", "pstore", "debugfs", "tracefs", "securityfs", "fusectl", "autofs"}
+
+def unesc(s):
+    return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), s)
+
+def parent_dev(src):
+    if not src:
+        return ""
+    b = os.path.basename(src)
+    m = re.match(r'^(mmcblk\d+|nvme\d+n\d+)p\d+$', b)
+    if m:
+        return m.group(1)
+    m = re.match(r'^([a-zA-Z]+)\d+$', b)
+    if m:
+        return m.group(1)
+    return b
+
+mounts = []
+try:
+    with open(mounts_file, "r", encoding="utf-8") as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) < 4:
+                continue
+            src, mnt, fstype, opts = parts[0], unesc(parts[1]), parts[2], parts[3].split(",")
+            mounts.append((src, posixpath.normpath(mnt), fstype, opts))
+except Exception:
+    pass
+
+def find_mount_for(path):
+    p = posixpath.normpath(path.replace("\\", "/"))
+    best = None
+    for src, mnt, fstype, opts in mounts:
+        if p == mnt or (mnt == "/" and p.startswith("/")) or p.startswith(mnt.rstrip("/") + "/"):
+            if best is None or len(mnt) > len(best[1]):
+                best = (src, mnt, fstype, opts)
+    return best
+
+def label_for(mnt):
+    if mnt == "/run/sd2":
+        return "TF2 (/run/sd2)"
+    if mnt == "/data":
+        return "TF1 (/data)"
+    return mnt
+
+def id_for(mnt, used):
+    base_map = {
+        "/run/sd2": "sd2",
+        "/data": "data",
+        "/storage": "storage",
+        "/userdata": "userdata",
+        "/roms": "roms",
+        "/roms2": "roms2",
+    }
+    cand = base_map.get(mnt) or re.sub(r'[^a-zA-Z0-9_-]+', '_', mnt.strip("/")) or "vol"
+    cand = cand[:24]
+    if cand not in used:
+        used.add(cand)
+        return cand
+    i = 2
+    while f"{cand}_{i}" in used:
+        i += 1
+    used.add(f"{cand}_{i}")
+    return f"{cand}_{i}"
+
+def get_free_mb(path):
+    if test_stats is not None:
+        for k in sorted(test_stats.keys(), key=len, reverse=True):
+            kn = posixpath.normpath(k)
+            if path == kn or path.startswith(kn.rstrip("/") + "/"):
+                return int(test_stats[k].get("freeMB", 0))
+    try:
+        st = os.statvfs(path)
+        return int((st.f_bavail * st.f_frsize) // (1024 * 1024))
+    except Exception:
+        return 0
+
+def is_writable(path):
+    if test_stats is not None:
+        for k in sorted(test_stats.keys(), key=len, reverse=True):
+            kn = posixpath.normpath(k)
+            if path == kn or path.startswith(kn.rstrip("/") + "/"):
+                return bool(test_stats[k].get("writable", True))
+    return os.path.isdir(path) and os.access(path, os.W_OK)
+
+save_mnt = find_mount_for(save_dir)
+save_parent = parent_dev(save_mnt[0]) if save_mnt else ""
+save_label = label_for(save_mnt[1]) if save_mnt else "local"
+
+candidates = ["/data", "/run/sd2", "/storage", "/userdata", "/roms", "/roms2", "/mnt/mmc", "/mnt/sdcard", "/mnt/usb"]
+for src, mnt, fstype, opts in mounts:
+    if any(mnt.startswith(pfx) for pfx in ("/mnt/", "/media/", "/run/media/")):
+        if mnt not in candidates:
+            candidates.append(mnt)
+
+seen_sources = set()
+used_ids = set()
+vols = []
+
+for c in candidates:
+    if test_stats is None and not os.path.isdir(c):
+        continue
+    mi = find_mount_for(c)
+    if not mi:
+        continue
+    src, mnt, fstype, opts = mi
+    if mnt == "/boot" or mnt == "/" or fstype in SKIP_FS:
+        continue
+    if "ro" in opts:
+        continue
+    if not src.startswith("/dev/"):
+        continue
+    if src in seen_sources:
+        continue
+    if not is_writable(mnt):
+        continue
+    free_mb = get_free_mb(mnt)
+    if free_mb < 50:
+        continue
+    seen_sources.add(src)
+    vid = id_for(mnt, used_ids)
+    if mnt.endswith("/roms") or mnt.endswith("/ROMS") or mnt.endswith("/Roms"):
+        host_base = posixpath.join(mnt, "savestates", "rpgmz")
+    elif os.path.isdir(os.path.join(mnt, "roms")) or mnt in ("/data", "/run/sd2", "/storage", "/userdata"):
+        host_base = posixpath.join(mnt, "roms", "savestates", "rpgmz")
+    else:
+        host_base = posixpath.join(mnt, "roms", "savestates", "rpgmz")
+    host_path = posixpath.join(host_base, game_id, "save-backups") if game_id else host_base
+    p_dev = parent_dev(src)
+    same = bool(save_parent and p_dev == save_parent)
+    vols.append({
+        "id": vid,
+        "label": label_for(mnt),
+        "hostPath": host_path,
+        "mountPath": f"/tmp/pmz-backup-vols/{vid}",
+        "freeMB": free_mb,
+        "isSameAsSave": same,
+    })
+
+print("SAVE_LABEL=" + save_label)
+if len(vols) >= 2:
+    print("SLOTS=" + json.dumps(vols, ensure_ascii=False, separators=(",", ":")))
+    binds = "|".join(f"{v['id']}={v['hostPath']}" for v in vols)
+    print("BINDS=" + binds)
+PY
+)
+  local _line
+  while IFS= read -r _line; do
+    case "$_line" in
+      SAVE_LABEL=*) export POCKETMZ_SAVE_VOL_LABEL="${_line#SAVE_LABEL=}" ;;
+      SLOTS=*) export POCKETMZ_BACKUP_SLOTS="${_line#SLOTS=}" ;;
+      BINDS=*) export POCKETMZ_BACKUP_BINDS="${_line#BINDS=}" ;;
+    esac
+  done <<EOF_VOLS
+$_out
+EOF_VOLS
+}

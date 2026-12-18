@@ -324,8 +324,45 @@ if [ -z "$MENU" ]; then
   export POCKETMZ_CACHE_DIR="$CACHEDIR"
   [ -f "$PMZ/pocketmz-cache-trim.py" ] && python3 "$PMZ/pocketmz-cache-trim.py" "$CACHE_BASE" "${POCKETMZ_CACHE_MAX_MB:-512}" 2>/dev/null || true
 
+  if command -v pmz_detect_storage_vols >/dev/null 2>&1; then
+    pmz_detect_storage_vols "$ID" "$SAVEDIR"
+  fi
+  BKDIR_AUTO="$BKDIR"
+  if [ -n "${POCKETMZ_BACKUP_SLOTS:-}" ]; then
+    _resolved_bk=$(python3 - "$POCKETMZ_BACKUP_SLOTS" "$POCKETMZ_GAME/pocketmz.json" "$BKDIR" <<'PY' 2>/dev/null || true
+import json, os, sys
+slots = json.loads(sys.argv[1])
+cfg_path, fallback = sys.argv[2], sys.argv[3]
+target = "other"
+if os.path.isfile(cfg_path):
+    try:
+        cfg = json.load(open(cfg_path, "r", encoding="utf-8"))
+        if isinstance(cfg, dict) and isinstance(cfg.get("backupTarget"), str) and cfg["backupTarget"]:
+            target = cfg["backupTarget"]
+    except Exception:
+        pass
+picked = None
+if target == "other":
+    picked = next((s for s in slots if not s.get("isSameAsSave") and s.get("freeMB", 0) >= 50), None)
+elif target == "same":
+    picked = next((s for s in slots if s.get("isSameAsSave") and s.get("freeMB", 0) >= 50), None)
+else:
+    picked = next((s for s in slots if s.get("id") == target and s.get("freeMB", 0) >= 50), None)
+if picked and picked.get("hostPath"):
+    try:
+        os.makedirs(picked["hostPath"], exist_ok=True)
+        print(picked["hostPath"])
+        sys.exit(0)
+    except Exception:
+        pass
+print(fallback)
+PY
+)
+    [ -n "$_resolved_bk" ] && BKDIR_AUTO="$_resolved_bk"
+  fi
+
   if [ -d "$SAVEDIR" ] && [ -n "$(find "$SAVEDIR" -type f -size +0c ! -name '*.tmp' ! -name '*.pmz.tmp' 2>/dev/null | head -n1)" ]; then
-    LASTBK=$(python3 - "$BKDIR" <<'PY' 2>/dev/null || true
+    LASTBK=$(python3 - "$BKDIR_AUTO" <<'PY' 2>/dev/null || true
 import os, re, sys
 bk = sys.argv[1]
 pat = re.compile(r'^\d{8}-\d{6}(?:_\d+)?$')
@@ -334,7 +371,7 @@ print(os.path.join(bk, cands[-1]) if cands else "")
 PY
 )
     if [ -z "$LASTBK" ] || ! diff -r -x 'snapshot.json' -x '*.pmz.tmp' -x '*.tmp' "$SAVEDIR" "$LASTBK" >/dev/null 2>&1; then
-      NEWBK="$BKDIR/$(date +%Y%m%d-%H%M%S)"
+      NEWBK="$BKDIR_AUTO/$(date +%Y%m%d-%H%M%S)"
       mkdir -p "$NEWBK" && cp -r "$SAVEDIR/." "$NEWBK/" && echo "save backup: $NEWBK"
       python3 - "$NEWBK" <<'PY' 2>/dev/null || true
 import json, os, sys, time
@@ -353,7 +390,7 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, os.path.join(d, "snapshot.json"))
 PY
     fi
-    python3 - "$BKDIR" <<'PY' 2>/dev/null || true
+    python3 - "$BKDIR_AUTO" <<'PY' 2>/dev/null || true
 import json, os, re, shutil, sys
 bk = sys.argv[1]
 pat = re.compile(r'^\d{8}-\d{6}')

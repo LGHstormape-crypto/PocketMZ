@@ -45,6 +45,12 @@
         snapEmptyOrCorrupt: "有効なセーブファイルが見つかりません",
         snapTagManual: "[手動]", snapTagPreCheat: "[チート前]", snapTagBeforeRestore: "[復元前]", snapTagAuto: "[自動]",
         snapTagLock: "・鍵", snapSlotPrefix: "槽",
+        snapHostSave: "セーブ先: ",
+        snapVolLine: (saveLbl, curLbl, isOther, freeMB) => "現在: " + saveLbl + " | 先: " + curLbl + " (" + (isOther ? "別カード保護" : "同カード") + ") · " + freeMB + "MB",
+        snapSwitchVol: "保存カード切替", snapModeOther: "別カード保護", snapModeSame: "同カード",
+        snapCopyTo: lbl => "別カードへコピー -> " + lbl,
+        snapCopiedTo: lbl => lbl + " にコピーしました",
+        snapVolUnavail: "対象カードが書込不可または容量不足です",
         prebuild: "画像の事前処理（一回だけ）", prebuildNote: "大きな画像を画面サイズで保存し、次からの読み込みを速く・軽くします。ゲームは一時停止のまま。", prebuildRun: n => "処理中… " + n, prebuildDone: r => "完了：" + r.built + " 作成、" + r.skipped + " 済み、" + r.failed + " 失敗", prebuildNone: "このゲームには不要です（画像が小さい）",
         keymap: "キー割り当て", note1: "変更はすぐ反映されます（このゲームだけ）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 でこのメニューを開きます。" : "Select + X でこのメニューを開きます。",
         stick: "右スティック", mouseSpd: "マウス速度", vmouse: "仮想マウス (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "遅い", spNormal: "標準", spFast: "速い", dpad: "十字キー / 左スティック", select: "Select", start: "Start",
@@ -99,6 +105,12 @@
         snapEmptyOrCorrupt: "Snapshot has no valid non-empty save files",
         snapTagManual: "[Manual]", snapTagPreCheat: "[PreCheat]", snapTagBeforeRestore: "[PreRestore]", snapTagAuto: "[Auto]",
         snapTagLock: "·Lock", snapSlotPrefix: "Slot",
+        snapHostSave: "Live save: ",
+        snapVolLine: (saveLbl, curLbl, isOther, freeMB) => "Save: " + saveLbl + " | Snap: " + curLbl + " (" + (isOther ? "Cross-card" : "Same card") + ") · " + freeMB + "MB",
+        snapSwitchVol: "Switch snapshot card", snapModeOther: "Cross-card", snapModeSame: "Same card",
+        snapCopyTo: lbl => "Copy to -> " + lbl,
+        snapCopiedTo: lbl => "Copied to " + lbl,
+        snapVolUnavail: "Target card is read-only or out of space",
         prebuild: "Precompile images (once)", prebuildNote: "Saves big images at screen size so later loads are faster and lighter. The game stays paused.", prebuildRun: n => "Working… " + n, prebuildDone: r => "Done: " + r.built + " made, " + r.skipped + " already there, " + r.failed + " failed", prebuildNone: "Not needed for this game (small images)",
         keymap: "Key mapping", note1: "Changes take effect at once (this game only).", note2: HANDHELD_HOTKEYS ? "F2 + F1 opens this menu." : "Select + X opens this menu.",
         stick: "Right stick", mouseSpd: "Mouse speed", vmouse: "Virtual mouse (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "Slow", spNormal: "Normal", spFast: "Fast", dpad: "D-pad / left stick", select: "Select", start: "Start",
@@ -153,6 +165,12 @@
         snapEmptyOrCorrupt: "快照为空或无有效存档文件，已拒绝恢复",
         snapTagManual: "[手动]", snapTagPreCheat: "[改前]", snapTagBeforeRestore: "[还原前]", snapTagAuto: "[自动]",
         snapTagLock: "·锁", snapSlotPrefix: "槽",
+        snapHostSave: "实时存档: ",
+        snapVolLine: (saveLbl, curLbl, isOther, freeMB) => "实时: " + saveLbl + " | 快照: " + curLbl + " (" + (isOther ? "异卡互保" : "同卡") + ") · " + freeMB + "MB",
+        snapSwitchVol: "切换快照卡", snapModeOther: "异卡互保", snapModeSame: "同卡",
+        snapCopyTo: lbl => "复制到其他卡 -> " + lbl,
+        snapCopiedTo: lbl => "已复制到 " + lbl,
+        snapVolUnavail: "目标存储卡不可写或空间不足",
         prebuild: "预处理图片（一次性）", prebuildNote: "把大图按屏幕尺寸存下来，以后载入更快、更省内存。处理时游戏保持暂停。", prebuildRun: n => "处理中… " + n, prebuildDone: r => "完成：新建 " + r.built + "，已有 " + r.skipped + "，失败 " + r.failed, prebuildNone: "这个游戏不需要（图片都不大）",
         keymap: "按键映射", note1: "修改立即生效（仅此游戏）。", note2: HANDHELD_HOTKEYS ? "F2 + F1 打开本菜单。" : "Select + X 打开本菜单。",
         stick: "右摇杆", mouseSpd: "鼠标速度", vmouse: "虚拟鼠标模式 (" + (HANDHELD_HOTKEYS ? "F2+B" : "Select+L1") + ")", spSlow: "慢", spNormal: "标准", spFast: "快", dpad: "方向键 / 左摇杆", select: "Select", start: "Start",
@@ -196,7 +214,7 @@
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
     const RS_OPTS = ["screen", "native", "0.75"];
     const normRenderScale = v => (v === "native" || v === "0.75") ? v : "screen";
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, favorites: {} }, diskSet);
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", favorites: {} }, diskSet);
     set.renderScale = normRenderScale(set.renderScale);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
@@ -308,8 +326,68 @@
         };
     })();
 
-    // save backups: POCKETMZ_BACKUP_DIR > <thin copy>/save-backups/<YYYYmmdd-HHMMSS[-type]>/
-    const BKDIR = (penv.POCKETMZ_BACKUP_DIR && String(penv.POCKETMZ_BACKUP_DIR)) || (fs && APPDIR ? path.join(APPDIR, "save-backups") : null);
+    // save backups: POCKETMZ_BACKUP_SLOTS (multi-vol) > POCKETMZ_BACKUP_DIR > <thin copy>/save-backups/
+    const DEFAULT_BKDIR = (penv.POCKETMZ_BACKUP_DIR && String(penv.POCKETMZ_BACKUP_DIR)) || (fs && APPDIR ? path.join(APPDIR, "save-backups") : null);
+    const HOST_SAVE_DIR = (penv.POCKETMZ_HOST_SAVE_DIR && String(penv.POCKETMZ_HOST_SAVE_DIR)) || null;
+    const SAVE_VOL_LABEL = (penv.POCKETMZ_SAVE_VOL_LABEL && String(penv.POCKETMZ_SAVE_VOL_LABEL)) || "";
+    const parseBackupSlots = () => {
+        const raw = penv.POCKETMZ_BACKUP_SLOTS;
+        if (!raw || typeof raw !== "string") return [];
+        try {
+            const arr = JSON.parse(raw);
+            if (!Array.isArray(arr) || arr.length <= 1) return [];
+            return arr.filter(s => s && s.id && (s.mountPath || s.hostPath)).map(s => {
+                const useMount = !!(s.mountPath && fs && fs.existsSync(s.mountPath));
+                return {
+                    id: String(s.id),
+                    label: String(s.label || s.id),
+                    hostPath: String(s.hostPath || ""),
+                    mountPath: String(s.mountPath || ""),
+                    dir: useMount ? String(s.mountPath) : String(s.hostPath || s.mountPath),
+                    freeMB: Number(s.freeMB) || 0,
+                    isSameAsSave: !!s.isSameAsSave,
+                };
+            });
+        } catch (_) {
+            return [];
+        }
+    };
+    const BACKUP_SLOTS = parseBackupSlots();
+    const resolveActiveSlot = () => {
+        if (BACKUP_SLOTS.length <= 1) return null;
+        const pref = String(set.backupTarget || "other");
+        let picked = null;
+        if (pref === "other") picked = BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
+        else if (pref === "same") picked = BACKUP_SLOTS.find(s => s.isSameAsSave) || BACKUP_SLOTS[0];
+        else picked = BACKUP_SLOTS.find(s => s.id === pref) || BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
+        return picked || null;
+    };
+    const activeBkDir = () => {
+        const sl = resolveActiveSlot();
+        return (sl && sl.dir) || DEFAULT_BKDIR;
+    };
+    const otherBackupSlot = () => {
+        if (BACKUP_SLOTS.length <= 1) return null;
+        const cur = resolveActiveSlot();
+        if (!cur) return null;
+        return BACKUP_SLOTS.find(s => s.id !== cur.id && s.isSameAsSave !== cur.isSameAsSave) ||
+            BACKUP_SLOTS.find(s => s.id !== cur.id) || null;
+    };
+    const cycleBackupSlot = () => {
+        if (BACKUP_SLOTS.length <= 1) return null;
+        const cur = resolveActiveSlot();
+        const idx = cur ? BACKUP_SLOTS.findIndex(s => s.id === cur.id) : 0;
+        const next = BACKUP_SLOTS[(idx + 1) % BACKUP_SLOTS.length];
+        set.backupTarget = next.id;
+        return next;
+    };
+    const wrapVolWriteError = err => {
+        const code = err && err.code;
+        if (code === "EROFS" || code === "ENOSPC" || code === "ENOENT" || code === "EACCES") {
+            return new Error(L.snapVolUnavail + " (" + code + ")");
+        }
+        return err;
+    };
     const saveDir = () => {
         try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
     };
@@ -416,9 +494,10 @@
         if (name.endsWith("-before-restore")) return { type: "before-restore", locked: false };
         return { type: "auto", locked: false };
     };
-    const readSnapshotMeta = name => {
+    const readSnapshotMeta = (name, bkRoot) => {
+        const root = bkRoot || activeBkDir();
         const inferred = inferSnapType(name);
-        const metaPath = path.join(BKDIR, name, "snapshot.json");
+        const metaPath = path.join(root, name, "snapshot.json");
         try {
             if (fs.existsSync(metaPath)) {
                 const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
@@ -465,8 +544,9 @@
         parts.push(formatSizeKB(totalBytes));
         return parts.join(" · ");
     };
-    const createBackupSnapshot = (type, locked) => {
-        if (!fs || !BKDIR) throw new Error("no backup folder");
+    const createBackupSnapshot = (type, locked, bkRootOverride) => {
+        const bkRoot = bkRootOverride || activeBkDir();
+        if (!fs || !bkRoot) throw new Error("no backup folder");
         const dir = saveDir();
         if (!dir || !fs.existsSync(dir)) throw new Error(L.snapEmptySave);
         const scan = scanSaveTree(dir, true);
@@ -474,29 +554,35 @@
         const baseName = stamp() + (type && type !== "auto" ? "-" + type : "");
         let name = baseName;
         let seq = 1;
-        while (fs.existsSync(path.join(BKDIR, name))) { name = baseName + "_" + (seq++); }
-        const dst = path.join(BKDIR, name);
-        copyDir(dir, dst, { skipMeta: true, useAtomic: true });
-        const dstScan = scanSaveTree(dst, true);
-        const latestSlot = detectLatestSlotInfo(dstScan.files);
-        const meta = {
-            version: 1,
-            type: type || "manual",
-            locked: !!locked,
-            createdAt: Date.now(),
-            engine: IS_MZ ? "MZ" : "MV",
-            fileCount: dstScan.fileCount,
-            totalBytes: dstScan.totalBytes,
-            latestSlot,
-            summary: buildSnapSummary(dstScan.fileCount, dstScan.totalBytes, latestSlot),
-        };
-        writeSnapshotMeta(dst, meta);
-        return { name, label: name.slice(4, 6) + "-" + name.slice(6, 8) + " " + name.slice(9, 11) + ":" + name.slice(11, 13), files: dstScan.fileCount, totalBytes: dstScan.totalBytes, type: meta.type, locked: meta.locked, latestSlot, summary: meta.summary, meta };
+        while (fs.existsSync(path.join(bkRoot, name))) { name = baseName + "_" + (seq++); }
+        const dst = path.join(bkRoot, name);
+        try {
+            copyDir(dir, dst, { skipMeta: true, useAtomic: true });
+            const dstScan = scanSaveTree(dst, true);
+            const latestSlot = detectLatestSlotInfo(dstScan.files);
+            const meta = {
+                version: 1,
+                type: type || "manual",
+                locked: !!locked,
+                createdAt: Date.now(),
+                engine: IS_MZ ? "MZ" : "MV",
+                fileCount: dstScan.fileCount,
+                totalBytes: dstScan.totalBytes,
+                latestSlot,
+                summary: buildSnapSummary(dstScan.fileCount, dstScan.totalBytes, latestSlot),
+            };
+            writeSnapshotMeta(dst, meta);
+            return { name, bkDir: bkRoot, label: name.slice(4, 6) + "-" + name.slice(6, 8) + " " + name.slice(9, 11) + ":" + name.slice(11, 13), files: dstScan.fileCount, totalBytes: dstScan.totalBytes, type: meta.type, locked: meta.locked, latestSlot, summary: meta.summary, meta };
+        } catch (err) {
+            rmDirSafe(dst);
+            throw wrapVolWriteError(err);
+        }
     };
     const setBackupLocked = (b, locked) => {
-        if (!fs || !BKDIR || !b || !b.name) return;
-        const dirPath = path.join(BKDIR, b.name);
-        const meta = readSnapshotMeta(b.name);
+        const bkRoot = (b && b.bkDir) || activeBkDir();
+        if (!fs || !bkRoot || !b || !b.name) return;
+        const dirPath = path.join(bkRoot, b.name);
+        const meta = readSnapshotMeta(b.name, bkRoot);
         meta.locked = !!locked;
         if (!meta.fileCount) {
             const sc = scanSaveTree(dirPath, true);
@@ -505,24 +591,26 @@
             meta.latestSlot = detectLatestSlotInfo(sc.files);
             meta.summary = buildSnapSummary(sc.fileCount, sc.totalBytes, meta.latestSlot);
         }
-        writeSnapshotMeta(dirPath, meta);
+        try { writeSnapshotMeta(dirPath, meta); } catch (err) { throw wrapVolWriteError(err); }
         b.locked = meta.locked;
         b.meta = meta;
     };
     const deleteBackup = b => {
-        if (!fs || !BKDIR || !b || !b.name) return;
-        const meta = readSnapshotMeta(b.name);
+        const bkRoot = (b && b.bkDir) || activeBkDir();
+        if (!fs || !bkRoot || !b || !b.name) return;
+        const meta = readSnapshotMeta(b.name, bkRoot);
         if (meta.locked) throw new Error(L.snapLockedNoDel);
-        rmDirSafe(path.join(BKDIR, b.name));
+        try { rmDirSafe(path.join(bkRoot, b.name)); } catch (err) { throw wrapVolWriteError(err); }
     };
-    const listBackups = () => {
-        if (!BKDIR || !fs.existsSync(BKDIR)) return [];
-        return fs.readdirSync(BKDIR).filter(n => {
+    const listBackups = bkRootOverride => {
+        const bkRoot = bkRootOverride || activeBkDir();
+        if (!bkRoot || !fs.existsSync(bkRoot)) return [];
+        return fs.readdirSync(bkRoot).filter(n => {
             if (!/^\d{8}-\d{6}/.test(n)) return false;
-            try { return fs.statSync(path.join(BKDIR, n)).isDirectory(); } catch (_) { return false; }
+            try { return fs.statSync(path.join(bkRoot, n)).isDirectory(); } catch (_) { return false; }
         }).sort().reverse().map(n => {
-            const dirPath = path.join(BKDIR, n);
-            const meta = readSnapshotMeta(n);
+            const dirPath = path.join(bkRoot, n);
+            const meta = readSnapshotMeta(n, bkRoot);
             let files = meta.fileCount || 0;
             let totalBytes = meta.totalBytes || 0;
             let latestSlot = meta.latestSlot || 0;
@@ -536,20 +624,59 @@
             }
             const t = n.slice(4, 6) + "-" + n.slice(6, 8) + " " + n.slice(9, 11) + ":" + n.slice(11, 13);
             const summary = meta.summary || buildSnapSummary(files, totalBytes, latestSlot);
-            return { name: n, label: t, files, totalBytes, type: meta.type, locked: !!meta.locked, latestSlot, summary, meta };
+            return { name: n, bkDir: bkRoot, label: t, files, totalBytes, type: meta.type, locked: !!meta.locked, latestSlot, summary, meta };
         });
+    };
+    const copyBackupToSlot = (b, targetSlot) => {
+        if (!fs || !b || !b.name || !targetSlot || !targetSlot.dir) throw new Error(L.snapVolUnavail);
+        const srcRoot = (b && b.bkDir) || activeBkDir();
+        const srcDir = path.join(srcRoot, b.name);
+        if (!fs.existsSync(srcDir)) throw new Error(L.snapEmptyOrCorrupt);
+        const srcScan = scanSaveTree(srcDir, true);
+        if (!srcScan.files.some(f => f.size > 0)) throw new Error(L.snapEmptyOrCorrupt);
+        const dstRoot = targetSlot.dir;
+        let dstName = b.name;
+        let seq = 1;
+        while (fs.existsSync(path.join(dstRoot, dstName))) {
+            dstName = b.name + "_copy" + (seq > 1 ? seq : "");
+            seq++;
+        }
+        const dstDir = path.join(dstRoot, dstName);
+        try {
+            copyDir(srcDir, dstDir, { skipMeta: false, useAtomic: true });
+            return { name: dstName, slot: targetSlot };
+        } catch (err) {
+            rmDirSafe(dstDir);
+            throw wrapVolWriteError(err);
+        }
     };
     const restoreBackup = b => {
         const dir = saveDir();
         if (!dir) throw new Error("no save folder");
-        const srcDir = path.join(BKDIR, b.name);
+        const srcRoot = (b && b.bkDir) || activeBkDir();
+        const srcDir = path.join(srcRoot, b.name);
         if (!fs.existsSync(srcDir)) throw new Error(L.snapEmptyOrCorrupt);
         const srcScan = scanSaveTree(srcDir, true);
         if (!srcScan.files.some(f => f.size > 0)) throw new Error(L.snapEmptyOrCorrupt);
         if (fs.existsSync(dir)) {
             const curScan = scanSaveTree(dir, true);
             if (curScan.files.some(f => f.size > 0)) {
-                createBackupSnapshot("before-restore", false);
+                const tryRoots = [];
+                const curBk = activeBkDir();
+                if (curBk) tryRoots.push(curBk);
+                for (const sl of BACKUP_SLOTS) {
+                    if (sl.dir && !tryRoots.includes(sl.dir)) tryRoots.push(sl.dir);
+                }
+                if (DEFAULT_BKDIR && !tryRoots.includes(DEFAULT_BKDIR)) tryRoots.push(DEFAULT_BKDIR);
+                let snapped = false, lastErr = null;
+                for (const r of tryRoots) {
+                    try {
+                        createBackupSnapshot("before-restore", false, r);
+                        snapped = true;
+                        break;
+                    } catch (e) { lastErr = e; }
+                }
+                if (!snapped && lastErr) throw lastErr;
             }
         }
         fs.mkdirSync(dir, { recursive: true });
@@ -575,10 +702,11 @@
     const triggerPreCheatSnapshot = () => {
         if (preCheatSnapDone) return false;
         preCheatSnapDone = true;
-        if (!fs || !BKDIR) return false;
+        const bkRoot = activeBkDir();
+        if (!fs || !bkRoot) return false;
         const dir = saveDir();
         if (!dir) return false;
-        const dst = path.join(BKDIR, stamp() + "-pre-cheat");
+        const dst = path.join(bkRoot, stamp() + "-pre-cheat");
         const notify = () => {
             const custom = window.PMZ_CHEATS && window.PMZ_CHEATS._onPreCheat;
             if (typeof custom === "function") { try { custom(dst); } catch (e) {} }
