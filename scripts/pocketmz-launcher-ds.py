@@ -27,6 +27,9 @@ import traceback
 import zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import pocketmz_meta as pmz_meta
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")
 LIB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.join(RZ, "launcher", "library")
 SELFTEST = "--selftest" in sys.argv[1:]
@@ -66,7 +69,7 @@ GAMEPAD_DB = os.environ.get("SDL_GAMECONTROLLERCONFIG_FILE") or "/tmp/pmz-gameco
 
 DEFAULTS = {
     "defaultFps": 30,
-    "renderScale": "auto",
+    "renderScale": "screen",
     "displayMode": "fit",
     "smooth": False,
     "stopES": False,
@@ -81,16 +84,25 @@ I18N = {
         "lib": "游戏库",
         "all": "全部",
         "fav": "收藏",
+        "playing": "在玩",
+        "completed": "通关",
+        "dropped": "搁置",
+        "sort_recent": "排序:最近",
+        "sort_name": "排序:名称",
+        "sort_playtime": "排序:时长",
+        "never_played": "未游玩",
+        "playtime": "累计",
+        "last_played": "最近",
         "empty": "未发现 RPG Maker MV/MZ 游戏\n请将游戏目录放入 TF1/TF2 的 roms/rpgmaker/ 后刷新",
-        "no_fav": "暂无收藏游戏\n选中游戏后按 X 或进入单游戏设置可加入收藏",
+        "no_fav": "暂无符合当前筛选的游戏\n可用 L1/R1 切换分类，或按 Y 快速收藏",
         "global_settings": "全局设置",
         "game_settings": "单游戏设置",
         "confirm": "确认操作",
         "yes": "确认",
         "no": "取消",
         "btn_play": "A 启动",
-        "btn_gset": "X 详情/收藏",
-        "btn_set": "Start 全局设置",
+        "btn_gset": "X 参数",
+        "btn_set": "Start 设置",
         "btn_exit": "B 退出",
         "btn_back": "B 返回",
         "btn_toggle": "A / <> 切换",
@@ -102,7 +114,7 @@ I18N = {
         "on": "开启",
         "off": "关闭",
         "auto": "自动",
-        "scan_ing": "正在扫描游戏库…",
+        "scan_ing": "正在扫描游戏库...",
         "export_ok": "存档已导出",
         "trim_ok": "缓存清理完成",
         "reset_ok": "已重置设置（存档已保留）",
@@ -113,16 +125,25 @@ I18N = {
         "app": "PocketMZ Dual-Screen",
         "lib": "Library",
         "all": "All",
-        "fav": "Favorites",
+        "fav": "Fav",
+        "playing": "Playing",
+        "completed": "Cleared",
+        "dropped": "Dropped",
+        "sort_recent": "Sort:Recent",
+        "sort_name": "Sort:Name",
+        "sort_playtime": "Sort:Time",
+        "never_played": "Never",
+        "playtime": "Time",
+        "last_played": "Last",
         "empty": "No RPG Maker MV/MZ games found.\nCopy games to roms/rpgmaker/ on TF1 or TF2.",
-        "no_fav": "No favorite games yet.\nPress X to favorite or configure a game.",
+        "no_fav": "No games in this filter.\nUse L1/R1 to switch tabs or Y to favorite.",
         "global_settings": "Global Settings",
         "game_settings": "Game Settings",
         "confirm": "Confirm",
         "yes": "Confirm",
         "no": "Cancel",
         "btn_play": "A Play",
-        "btn_gset": "X Options/Fav",
+        "btn_gset": "X Options",
         "btn_set": "Start Settings",
         "btn_exit": "B Exit",
         "btn_back": "B Back",
@@ -135,7 +156,7 @@ I18N = {
         "on": "On",
         "off": "Off",
         "auto": "Auto",
-        "scan_ing": "Scanning games…",
+        "scan_ing": "Scanning games...",
         "export_ok": "Saves exported",
         "trim_ok": "Cache trimmed",
         "reset_ok": "Settings reset (saves kept)",
@@ -159,8 +180,8 @@ def load_settings():
             return s
         if d.get("defaultFps") in (30, 60):
             s["defaultFps"] = d["defaultFps"]
-        if d.get("renderScale") in ("auto", "off", "0.75", "0.6", "0.5"):
-            s["renderScale"] = d["renderScale"]
+        if d.get("renderScale") in ("screen", "native", "0.75", "auto", "off", "0.6", "0.5"):
+            s["renderScale"] = pmz_meta.norm_render_scale(d["renderScale"])
         if d.get("displayMode") in ("fit", "cover", "integer"):
             s["displayMode"] = d["displayMode"]
         if isinstance(d.get("smooth"), bool):
@@ -220,19 +241,11 @@ def game_cfg_path(gid):
 
 
 def load_game_cfg(gid):
-    d = read_json(game_cfg_path(gid), {})
-    return d if isinstance(d, dict) else {}
+    return pmz_meta.load_game_config(RZ, gid)
 
 
 def save_game_cfg(gid, cfg):
-    p = game_cfg_path(gid)
-    if not cfg:
-        try:
-            os.unlink(p)
-        except FileNotFoundError:
-            pass
-        return
-    write_json(p, cfg)
+    return pmz_meta.save_game_config(RZ, gid, cfg)
 
 
 def reset_game_settings(gid):
@@ -656,9 +669,9 @@ GLOBAL_ITEMS = [
     ("displayMode", "画面显示", "Display Mode", ["fit", "cover", "integer"],
      "fit：保持原始比例居中显示；cover：拉伸铺满屏幕；integer：整数倍像素对齐（最锐利但可能有黑边）。",
      "fit: keep aspect ratio; cover: fill screen; integer: sharp integer scaling."),
-    ("renderScale", "渲染缩放", "Render Scale", ["auto", "off", "0.75", "0.6", "0.5"],
-     "降低内部分辨率可明显提升复杂地图帧率与续航。auto 会按游戏分辨率自动选择合适倍率。",
-     "Lower internal resolution improves FPS on heavy maps."),
+    ("renderScale", "渲染缩放", "Render Scale", ["screen", "native", "0.75"],
+     "screen：屏幕直绘；native：游戏原生 1:1 离屏渲染（推荐）；0.75：75% 均衡缩放。",
+     "screen: screen direct; native: 1:1 offscreen (recommended); 0.75: balanced."),
     ("smooth", "平滑过滤", "Bilinear Filter", [False, True],
      "开启双线性过滤使像素边缘更柔和；关闭则保留清晰的像素锐利感。",
      "Enable bilinear smoothing; off keeps crisp pixels."),
@@ -683,12 +696,18 @@ GAME_ITEMS = [
     ("fav", "收藏此游戏", "Favorite Game", [False, True],
      "加入收藏后，可在下屏顶部的 [收藏] 标签页快速找到该游戏。",
      "Pin this game in the Favorites tab."),
+    ("status", "游玩状态", "Play Status", ["", "playing", "completed", "dropped"],
+     "标记当前游玩进度（无 / 在玩 / 通关 / 搁置），可按状态筛选。",
+     "Tag progress (none / playing / completed / dropped)."),
+    ("runtime", "单游戏核心", "Game Runtime", ["default", "auto", "beta", "nw"],
+     "仅针对当前游戏覆写运行核心；选 default 则跟随全局默认。",
+     "Override runtime core (default / auto / beta / nw)."),
+    ("renderScale", "单游戏渲染缩放", "Game Render Scale", ["default", "screen", "native", "0.75"],
+     "仅针对当前游戏覆写渲染缩放（screen 直绘 / native 原生 1:1 / 0.75 均衡）。",
+     "Override render scale (screen / native / 0.75)."),
     ("displayMode", "单游戏画面显示", "Game Display Mode", ["default", "fit", "cover", "integer"],
      "仅针对当前游戏覆写画面缩放模式，选 default 则跟随全局默认。",
      "Override display mode for this game only."),
-    ("renderScale", "单游戏渲染缩放", "Game Render Scale", ["default", "auto", "off", "0.75", "0.6", "0.5"],
-     "仅针对当前游戏覆写内部分辨率缩放；卡顿时建议设为 0.75 或 0.6。",
-     "Override render scale for this game only."),
     ("smooth", "单游戏平滑过滤", "Game Bilinear", ["default", False, True],
      "仅针对当前游戏覆写画面过滤方式。",
      "Override bilinear filter for this game only."),
@@ -696,8 +715,8 @@ GAME_ITEMS = [
      "为当前游戏启用轻量 GLES 后处理滤镜（sharp 像素锐化 / lcd 掌机点阵 / crt / cas 细节增强）。",
      "Apply GLES post-processing shader to this game."),
     ("act_reset_game", "重置本游戏设置", "Reset Game Settings", None,
-     "清除当前游戏的全部覆写设置（恢复跟随全局），游戏存档完整保留。",
-     "Reset overrides for this game. Saves are kept."),
+     "清除当前游戏的全部覆写设置（恢复跟随全局），游戏存档与游玩时长完整保留。",
+     "Reset overrides for this game. Saves & playtime are kept."),
 ]
 
 
@@ -718,12 +737,12 @@ class DualLauncher:
         self.cfg = load_settings()
         self.lang = pick_lang(self.cfg)
         self.T = I18N[self.lang]
-        self.st = read_json(os.path.join(LIB, "state.json"), {}) or {}
-        if not isinstance(self.st.get("favs"), list):
-            self.st["favs"] = []
+        self.meta_path = os.path.join(LIB, "library-meta.json")
+        self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
+        self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
         self.games = []
         self.lib_mtime = 0
-        self.tabs = [("all", self.T["all"]), ("fav", self.T["fav"])]
+        self.tabs = self._build_tabs()
         self.tab_idx = 0
         self.sel_idx = 0
         self.scroll_y = 0.0
@@ -743,6 +762,7 @@ class DualLauncher:
         self.fonts = {}
         self.touch = EvdevTouch(WIN_W, PANEL_H)
         self.pad_down = set()
+        self.back_combo_used = False
         self.controllers = {}
         self.drag_active = False
         self.drag_moved = 0.0
@@ -846,6 +866,16 @@ class DualLauncher:
                 self._text(line, x, cur_y, size, color)
                 cur_y += lh
 
+    def _build_tabs(self):
+        return [
+            ("all", self.T["all"]),
+            ("fav", self.T["fav"]),
+            ("playing", self.T["playing"]),
+            ("completed", self.T["completed"]),
+            ("mv", "MV"),
+            ("mz", "MZ"),
+        ]
+
     def reload_library(self, force=False):
         lp = os.path.join(LIB, "library.json")
         if not os.path.exists(lp):
@@ -854,24 +884,38 @@ class DualLauncher:
         if not force and mt == self.lib_mtime:
             return
         self.lib_mtime = mt
+        self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
         d = read_json(lp, {}) or {}
         gs = d.get("games")
         if isinstance(gs, list):
             self.games = gs
-            cats = sorted({g.get("category") for g in gs if g.get("category")})
-            self.tabs = [("all", self.T["all"]), ("fav", self.T["fav"])] + [(c, c) for c in cats]
+            self.tabs = self._build_tabs()
             if self.tab_idx >= len(self.tabs):
                 self.tab_idx = 0
             self.dirty = True
 
     def current_games(self):
         tk = self.tabs[self.tab_idx][0]
-        if tk == "all":
-            return self.games
-        if tk == "fav":
-            fs = set(self.st.get("favs") or [])
-            return [g for g in self.games if g.get("id") in fs]
-        return [g for g in self.games if g.get("category") == tk]
+        return pmz_meta.filter_and_sort_games(self.games, self.meta, filter_key=tk, sort_key=self.sort_key, fav_first=True)
+
+    def _cycle_sort(self):
+        cur = self.sort_key if self.sort_key in pmz_meta.SORT_VALUES else "recent"
+        nxt = pmz_meta.SORT_VALUES[(pmz_meta.SORT_VALUES.index(cur) + 1) % len(pmz_meta.SORT_VALUES)]
+        self.sort_key = nxt
+        self.sel_idx = 0
+        self.scroll_y = 0.0
+        self.meta = pmz_meta.save_meta_prefs(self.meta_path, sort=nxt)
+        self.set_toast(self.T["sort_" + nxt], 1.6)
+        self.dirty = True
+
+    def _toggle_fav_selected(self):
+        gs = self.current_games()
+        if not gs or self.sel_idx >= len(gs):
+            return
+        gid = gs[self.sel_idx]["id"]
+        cur = pmz_meta.get_entry(self.meta, gid).get("favorite", False)
+        self.meta = pmz_meta.update_game_meta(self.meta_path, gid, favorite=not cur)
+        self.dirty = True
 
     def set_toast(self, msg, sec=2.2):
         self.toast_msg = msg
@@ -933,14 +977,23 @@ class DualLauncher:
             return self.T["off"]
         if val == "auto":
             return self.T["auto"]
+        if val == "":
+            return self.T["off"]
+        if val in ("playing", "completed", "dropped"):
+            return self.T[val]
         return str(val)
 
     def _get_setting_val(self, key, gid=None):
         if gid:
             if key == "fav":
-                return gid in (self.st.get("favs") or [])
+                return pmz_meta.get_entry(self.meta, gid).get("favorite", False)
+            if key == "status":
+                return pmz_meta.get_entry(self.meta, gid).get("status", "")
             gcfg = load_game_cfg(gid)
-            return gcfg.get(key, "default")
+            v = gcfg.get(key, "default")
+            if key == "renderScale" and v != "default":
+                return pmz_meta.norm_render_scale(v, allow_default=True)
+            return v
         return self.cfg.get(key)
 
     def _cycle_setting(self, items, idx, delta, gid=None):
@@ -969,26 +1022,18 @@ class DualLauncher:
         nxt = opts[(pos + delta) % len(opts)]
         if gid:
             if key == "fav":
-                favs = list(self.st.get("favs") or [])
-                if nxt and gid not in favs:
-                    favs.append(gid)
-                elif not nxt and gid in favs:
-                    favs.remove(gid)
-                self.st["favs"] = favs
-                write_json(os.path.join(LIB, "state.json"), self.st)
+                self.meta = pmz_meta.update_game_meta(self.meta_path, gid, favorite=bool(nxt))
+            elif key == "status":
+                self.meta = pmz_meta.update_game_meta(self.meta_path, gid, status=str(nxt))
             else:
-                gcfg = load_game_cfg(gid)
-                if nxt == "default":
-                    gcfg.pop(key, None)
-                else:
-                    gcfg[key] = nxt
-                save_game_cfg(gid, gcfg)
+                save_game_cfg(gid, {key: nxt})
         else:
             self.cfg[key] = nxt
             save_settings(self.cfg)
             if key == "language":
                 self.lang = pick_lang(self.cfg)
                 self.T = I18N[self.lang]
+                self.tabs = self._build_tabs()
         self.dirty = True
 
     def launch_selected(self):
@@ -1060,7 +1105,12 @@ class DualLauncher:
         g = gs[self.sel_idx]
         gid = g.get("id", "")
         title = g.get("title") or gid
-        eng = "MV" if detect_game_base(g).endswith("www") else (g.get("engine") or "MZ")
+        eng = "MV" if detect_game_base(g).endswith("www") else str(g.get("kind") or g.get("engine") or "MZ").upper()
+        ent = pmz_meta.get_entry(self.meta, gid)
+        st_lbl = pmz_meta.format_status(ent.get("status", ""), self.lang)
+        pt_lbl = pmz_meta.format_playtime(ent.get("playSeconds", 0), self.lang) or self.T["never_played"]
+        lp_ts = int(ent.get("lastPlayedAt") or 0)
+        lp_str = time.strftime("%m-%d %H:%M", time.localtime(lp_ts)) if lp_ts > 0 else self.T["never_played"]
 
         # Top title + engine pill
         self._text(title, 28, TOP_Y + 68, 28, COL_TEXT, "left", WIN_W - 180)
@@ -1089,26 +1139,46 @@ class DualLauncher:
         gcfg = load_game_cfg(gid)
         ov_str = ", ".join("%s=%s" % (k, v) for k, v in gcfg.items()) if gcfg else self.T["none"]
         cat = g.get("category") or self.T["all"]
-        self._text("%s: %s    |    %s: %s    |    %s: %d / %d" % (
-            self.T["lib"], cat, self.T["storage"], detect_storage_label(g.get("dir", "")),
+        st_part = ("[%s]  " % st_lbl) if st_lbl else ""
+        fav_part = "[*] " if ent.get("favorite") else ""
+        self._text("%s%s%s: %s  |  %s: %s  |  %s: %s  |  %s: %d/%d" % (
+            fav_part, st_part, self.T["playtime"], pt_lbl, self.T["last_played"], lp_str,
+            self.T["storage"], detect_storage_label(g.get("dir", "")),
             self.T["saves"], saves, backups
         ), 50, by + 20, 20, COL_MUTED, "left", WIN_W - 100)
         self._text("%s: %s" % (self.T["overrides"], ov_str), 50, by + 64, 22, COL_GOLD if gcfg else COL_TEXT, "left", WIN_W - 100)
+
+    def _topbar_layout(self):
+        sort_rect = (WIN_W - 176, 10, 156, 44)
+        n = max(1, min(6, len(self.tabs)))
+        avail_w = (WIN_W - 192) - 20
+        gap = 10
+        bw = max(72, (avail_w - (n - 1) * gap) // n)
+        tab_rects = []
+        tx = 20
+        for i in range(n):
+            tab_rects.append((i, tx, 10, bw, 44))
+            tx += bw + gap
+        return tab_rects, sort_rect
 
     def _render_bottom(self):
         # Top category / header bar on bottom panel
         self._fill(0, BOT_Y, WIN_W, 64, COL_CARD)
         self._fill(0, BOT_Y + 63, WIN_W, 1, COL_BORDER)
         if self.screen == "list":
-            tx = 20
-            for i, (_, name) in enumerate(self.tabs[:6]):
-                bw = min(152, max(96, len(name) * 20 + 32))
+            tab_rects, sort_rect = self._topbar_layout()
+            for i, rx, ry, bw, bh in tab_rects:
+                name = self.tabs[i][1]
                 sel = (i == self.tab_idx)
-                self._fill(tx, BOT_Y + 10, bw, 44, COL_GOLD if sel else COL_CARD2)
+                self._fill(rx, BOT_Y + ry, bw, bh, COL_GOLD if sel else COL_CARD2)
                 if not sel:
-                    self._box(tx, BOT_Y + 10, bw, 44, COL_BORDER)
-                self._text(name, tx + bw // 2, BOT_Y + 20, 20, COL_GOLD_TEXT if sel else COL_TEXT, "center", bw - 12)
-                tx += bw + 12
+                    self._box(rx, BOT_Y + ry, bw, bh, COL_BORDER)
+                self._text(name, rx + bw // 2, BOT_Y + ry + 10, 20, COL_GOLD_TEXT if sel else COL_TEXT, "center", bw - 12)
+            sx, sy, sw, sh = sort_rect
+            self._fill(sx, BOT_Y + sy, sw, sh, COL_CARD2)
+            self._box(sx, BOT_Y + sy, sw, sh, COL_ACCENT)
+            s_lbl = self.T["sort_" + (self.sort_key if self.sort_key in pmz_meta.SORT_VALUES else "recent")]
+            self._text(s_lbl, sx + sw // 2, BOT_Y + sy + 11, 18, COL_ACCENT, "center", sw - 12)
         else:
             title = self.T["global_settings"] if self.screen == "settings" else (self.T["game_settings"] if self.screen == "gset" else self.T["confirm"])
             self._text(title, 28, BOT_Y + 18, 24, COL_GOLD)
@@ -1118,7 +1188,6 @@ class DualLauncher:
         row_h = 72
         if self.screen == "list":
             gs = self.current_games()
-            favs = set(self.st.get("favs") or [])
             max_vis = 8
             max_scr = max(0, len(gs) - max_vis)
             self.scroll_y = max(0.0, min(float(max_scr), self.scroll_y))
@@ -1126,15 +1195,21 @@ class DualLauncher:
             for vi in range(min(max_vis, len(gs) - first)):
                 idx = first + vi
                 g = gs[idx]
+                gid = g.get("id", "")
+                ent = pmz_meta.get_entry(self.meta, gid)
                 ry = list_y0 + vi * row_h
                 sel = (idx == self.sel_idx)
                 self._fill(20, ry + 4, WIN_W - 40, row_h - 8, COL_GOLD if sel else COL_CARD)
                 if not sel:
                     self._box(20, ry + 4, WIN_W - 40, row_h - 8, COL_BORDER)
-                star = "★ " if g.get("id") in favs else ""
-                self._text(star + (g.get("title") or g["id"]), 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", WIN_W - 180)
-                eng = g.get("engine") or "MZ"
-                self._text(eng, WIN_W - 48, ry + 22, 20, COL_GOLD_TEXT if sel else COL_ACCENT, "right")
+                star = "[*] " if ent.get("favorite") else ""
+                st_s = pmz_meta.format_status(ent.get("status", ""), self.lang)
+                st_tag = ("[%s] " % st_s) if st_s else ""
+                self._text(star + st_tag + (g.get("title") or gid), 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", WIN_W - 260)
+                eng = str(g.get("kind") or g.get("engine") or "MZ").upper()
+                pt = pmz_meta.format_playtime(ent.get("playSeconds", 0), self.lang)
+                right_txt = ("%s  %s" % (pt, eng)) if pt else eng
+                self._text(right_txt, WIN_W - 48, ry + 22, 20, COL_GOLD_TEXT if sel else COL_ACCENT, "right")
         elif self.screen in ("settings", "gset"):
             items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
             cur_i = self.set_idx if self.screen == "settings" else self.gset_idx
@@ -1226,6 +1301,10 @@ class DualLauncher:
             elif act == "fav" and gs:
                 self.gset_idx = 0
                 self.screen = "gset"
+            elif act == "toggle_fav" and gs:
+                self._toggle_fav_selected()
+            elif act == "sort":
+                self._cycle_sort()
             elif act == "settings":
                 self.set_idx = 0
                 self.screen = "settings"
@@ -1295,15 +1374,17 @@ class DualLauncher:
             return
 
         if self.screen == "list" and y < 64:
-            tx = 20
-            for i, (_, name) in enumerate(self.tabs[:6]):
-                bw = min(152, max(96, len(name) * 20 + 32))
-                if tx <= x <= tx + bw:
+            tab_rects, sort_rect = self._topbar_layout()
+            sx, sy, sw, sh = sort_rect
+            if sx <= x <= sx + sw and sy <= y <= sy + sh:
+                self._cycle_sort()
+                return
+            for i, rx, ry, bw, bh in tab_rects:
+                if rx <= x <= rx + bw and ry <= y <= ry + bh:
                     self.tab_idx = i
                     self.sel_idx = 0
                     self.scroll_y = 0.0
                     return
-                tx += bw + 12
             return
 
         if 76 <= y < bar_y:
@@ -1343,6 +1424,7 @@ class DualLauncher:
             sdl2.SDL_CONTROLLER_BUTTON_A: "ok",
             sdl2.SDL_CONTROLLER_BUTTON_B: "back",
             sdl2.SDL_CONTROLLER_BUTTON_X: "fav",
+            sdl2.SDL_CONTROLLER_BUTTON_Y: "toggle_fav",
             sdl2.SDL_CONTROLLER_BUTTON_START: "settings",
             sdl2.SDL_CONTROLLER_BUTTON_LEFTSHOULDER: "prev",
             sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: "next",
@@ -1356,13 +1438,22 @@ class DualLauncher:
                     elif ev.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                         b = ev.cbutton.button
                         self.pad_down.add(b)
+                        if b == sdl2.SDL_CONTROLLER_BUTTON_BACK:
+                            self.back_combo_used = (sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down)
+                        elif sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down:
+                            self.back_combo_used = True
                         if (sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down
                                 and sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down):
                             self.exit_launcher()
                         elif b in btn_map:
                             self._on_action(btn_map[b])
                     elif ev.type == sdl2.SDL_CONTROLLERBUTTONUP:
-                        self.pad_down.discard(ev.cbutton.button)
+                        b = ev.cbutton.button
+                        self.pad_down.discard(b)
+                        if b == sdl2.SDL_CONTROLLER_BUTTON_BACK:
+                            if not self.back_combo_used and self.screen == "list":
+                                self._on_action("sort")
+                            self.back_combo_used = False
                     elif ev.type == sdl2.SDL_KEYDOWN and not ev.key.repeat:
                         k = ev.key.keysym.sym
                         km = {

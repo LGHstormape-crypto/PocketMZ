@@ -81,6 +81,7 @@ function main() {
   for (const st of ['scripts/pocketmz-cache-trim.py', 'scripts/pocketmz-launcher.py', 'scripts/pocketmz-probe.py', 'scripts/pocketmz-compat-aggregate.py']) {
     execFileSync(py, [path.join(REPO, st), '--selftest'], { stdio: 'inherit' });
   }
+  execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_meta.py')], { stdio: 'inherit' });
   console.log('[ci-fast] Python selftests OK');
 }
 

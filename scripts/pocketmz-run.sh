@@ -187,10 +187,47 @@ swap_tune_off() {
   fi
 }
 HK_PID=""
+PLAY_T0=""
+PLAY_T1=""
+PLAY_DONE=0
+pmz_mono_now() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import time; print(int(time.monotonic()))' 2>/dev/null && return 0
+  fi
+  awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s
+}
+pmz_play_start() {
+  [ -n "$MENU" ] && return 0
+  [ -n "$PLAY_T0" ] && return 0
+  PLAY_T0="$(pmz_mono_now)"
+  PLAY_T1=""
+  PLAY_DONE=0
+}
+pmz_play_finish() {
+  [ -n "$MENU" ] && return 0
+  [ "$PLAY_DONE" = 1 ] && return 0
+  [ -z "$PLAY_T0" ] && return 0
+  PLAY_DONE=1
+  local t1 dt meta_py meta_json
+  t1="${PLAY_T1:-$(pmz_mono_now)}"
+  dt=$((t1 - PLAY_T0))
+  [ "$dt" -lt 5 ] && return 0
+  [ "$dt" -gt 86400 ] && return 0
+  meta_py="$PMZ/pocketmz_meta.py"
+  [ -f "$meta_py" ] || meta_py="$RZ/pocketmz_meta.py"
+  [ -f "$meta_py" ] || return 0
+  meta_json="$RZ/launcher/library/library-meta.json"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 2 3 python3 "$meta_py" record --meta "$meta_json" --id "$ID" --sec "$dt" 2>/dev/null || true
+  else
+    python3 "$meta_py" record --meta "$meta_json" --id "$ID" --sec "$dt" 2>/dev/null || true
+  fi
+}
 CLEANED=0
 cleanup() {
   [ "$CLEANED" = 1 ] && return 0
   CLEANED=1
+  pmz_play_finish
   if [ -n "$HK_PID" ]; then
     kill "$HK_PID" 2>/dev/null || true
     wait "$HK_PID" 2>/dev/null || true
@@ -591,14 +628,16 @@ if [ "$RT" != nw ]; then
   echo 1 > /proc/sys/debug/exception-trace 2>/dev/null || true
   probe_start beta
   hotkeys_start "MainThread node"
+  pmz_play_start
   ts "beta start"; BT0=$SECONDS
   POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
     PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" "$RZ/beta/run-pmzrun.sh"
-  BRC=$?; BDT=$((SECONDS - BT0))
+  BRC=$?; BDT=$((SECONDS - BT0)); PLAY_T1="$(pmz_mono_now)"
   ts "beta exit $BRC after ${BDT}s"
   hotkeys_stop
   probe_stop
   if [ -f "$BETA_WD_MARKER" ]; then
+    pmz_play_finish
     echo "β stopped by memory watchdog ($(head -c 240 "$BETA_WD_MARKER" 2>/dev/null)) - skipping NW.js fallback"
     rm -f "$BETA_WD_MARKER" "$BFAIL" /tmp/pmz-beta-compat.txt
     if [ -n "$CG" ] && [ -f "$CG/memory.events" ]; then
@@ -614,6 +653,7 @@ if [ "$RT" != nw ]; then
   fi
   rm -f "$BFAIL" /tmp/pmz-beta-compat.txt
   if [ -z "$BWHY" ]; then
+    pmz_play_finish
     if [ -n "$CG" ] && [ -f "$CG/memory.events" ]; then
       echo "cgroup peak: $(cat "$CG/memory.peak" 2>/dev/null) events: $(tr '\n' ' ' < "$CG/memory.events")"
       [ "$(sed -n 's/^oom_kill //p' "$CG/memory.events")" != "${OOM_BEFORE:-0}" ] && { msg "内存不足，游戏已退出（请把当前情况告诉开发者）"; sleep 4; }
@@ -623,13 +663,16 @@ if [ "$RT" != nw ]; then
   echo "β failed: $BWHY - marking the game and starting it on NW.js"
   bs_write false "$BWHY"
   if [ "$HAS_NW" != 1 ]; then
+    pmz_play_finish
     msg "当前为 β 单核心版，游戏运行失败：$BWHY（如需 NW.js 兜底请在开源驱动系统安装双核心完整版）"
     sleep 5; exit 1
   fi
   if [ -n "$GPU_DRV" ] && [ "$GPU_DRV" != "panfrost" ]; then
+    pmz_play_finish
     msg "β 运行时不兼容这个游戏，且 NW.js 需要 panfrost 驱动"
     sleep 5; exit 1
   fi
+  PLAY_T1=""
   msg "β 运行时不兼容这个游戏，改用 NW.js 重新启动"
 fi
 # ---- NW.js path (α, unchanged) ----
@@ -772,10 +815,12 @@ echo "args: $(echo $NW_ARGS)"
 hotkeys_start "-9 nw"
 set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
+pmz_play_start
 ts "nw start"
 "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
-NW_RC=$?
+NW_RC=$?; PLAY_T1="$(pmz_mono_now)"
 ts "nw exit $NW_RC"
+pmz_play_finish
 if [ -n "$HK_PID" ]; then
   hotkeys_stop
   $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true

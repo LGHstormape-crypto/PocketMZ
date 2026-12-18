@@ -27,6 +27,9 @@ import time
 import zlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import pocketmz_meta as pmz_meta
 RZ = os.environ.get("POCKETMZ_DATA", "/storage/pocketmz")
 LIB = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.join(RZ, "launcher", "library")
 SELFTEST = "--selftest" in sys.argv[1:]
@@ -129,7 +132,11 @@ WHITE = (255, 255, 255)
 I18N = {
     "zh": {
         "recent": "最近", "all": "全部", "fav": "收藏",
-        "hints": "A 启动 · X 收藏 · Y 删除 · Start 设置 · L1/R1 分类 · B 退出",
+        "playing": "在玩", "completed": "通关", "dropped": "搁置",
+        "sort_recent": "最近", "sort_name": "名称", "sort_playtime": "时长",
+        "game_opts": "单游戏选项", "g_fav": "收藏此游戏", "g_status": "游玩状态",
+        "g_shader": "画面滤镜", "g_follow": "跟随全局", "g_del_menu": "重置 / 删除游戏...",
+        "hints": "A 启动 · X 收藏 · Y 选项 · Select 排序 · L1/R1 分类 · B 退出",
         "convBadge": "需要转换",
         "convWarn": "此游戏的脚本被打包在 Game.exe 里，需要先在电脑上用 PocketMZ 转换器处理",
         "convMsg": "此游戏需要先在电脑上用 PocketMZ 转换器处理，才能在这里运行。",
@@ -155,7 +162,7 @@ I18N = {
         "runtime": "运行环境", "about": "关于", "exit": "返回游戏列表",
         "hint": "A 确定  B 返回", "hint_cycle": "左右 修改  A 切换  B 返回",
         "d_fps": "默认帧率", "d_scale": "渲染缩放", "d_disp": "画面显示", "d_smooth": "平滑游戏（双线性过滤）", "d_stopes": "运行时关闭 ES", "d_runtime": "游戏运行时（下次启动生效）", "d_test": "测试模式（录制性能数据）", "d_lang": "界面语言", "lang_auto": "跟随系统", "rt_auto": "自动（默认 β）",
-        "scale_auto": "自动缩小", "scale_off": "原生分辨率", "disp_fit": "适应", "disp_cover": "覆盖", "disp_integer": "整数倍", "on": "开", "off": "关",
+        "scale_auto": "屏幕直绘(screen)", "scale_off": "原生(native)", "scale_75": "均衡 75%", "disp_fit": "适应", "disp_cover": "覆盖", "disp_integer": "整数倍", "on": "开", "off": "关",
         "d_note": "只对没有单独设置的游戏生效；游戏内菜单 (Select+X) 可单独覆盖",
         "s_export": "导出全部存档", "s_clean": "清理游戏副本缓存",
         "r_info": "信息", "r_update": "检查更新包", "r_uninstall": "卸载 PocketMZ",
@@ -172,7 +179,11 @@ I18N = {
     },
     "ja": {
         "recent": "最近遊んだ", "all": "すべて", "fav": "お気に入り",
-        "hints": "A 起動 · X お気に入り · Y 削除 · Start 設定 · L1/R1 分類 · B 終了",
+        "playing": "プレイ中", "completed": "クリア", "dropped": "中断",
+        "sort_recent": "最近", "sort_name": "名前", "sort_playtime": "時間",
+        "game_opts": "ゲーム別設定", "g_fav": "お気に入り", "g_status": "プレイ状態",
+        "g_shader": "シェーダー", "g_follow": "既定に従う", "g_del_menu": "リセット / 削除...",
+        "hints": "A 起動 · X お気に入り · Y 設定 · Select 並替 · L1/R1 分類 · B 終了",
         "convBadge": "変換が必要",
         "convWarn": "このゲームのスクリプトは Game.exe に埋め込まれています。先にパソコンで PocketMZ コンバーターを実行してください",
         "convMsg": "このゲームは、先にパソコンで PocketMZ コンバーターを実行しないと起動できません。",
@@ -198,7 +209,7 @@ I18N = {
         "runtime": "実行環境", "about": "このアプリについて", "exit": "ゲーム一覧に戻る",
         "hint": "A 決定  B 戻る", "hint_cycle": "左右 変更  A 切替  B 戻る",
         "d_fps": "既定フレームレート", "d_scale": "描画スケール", "d_disp": "画面表示", "d_smooth": "画面の平滑化（バイリニア）", "d_stopes": "実行中に ES を停止", "d_runtime": "ゲームの実行環境（次回起動から）", "d_test": "テストモード（性能記録）", "d_lang": "言語", "lang_auto": "システムに合わせる", "rt_auto": "自動（β 優先）",
-        "scale_auto": "自動縮小", "scale_off": "ネイティブ解像度", "disp_fit": "フィット", "disp_cover": "引き伸ばし", "disp_integer": "整数倍", "on": "オン", "off": "オフ",
+        "scale_auto": "画面直描(screen)", "scale_off": "ネイティブ(native)", "scale_75": "バランス 75%", "disp_fit": "フィット", "disp_cover": "引き伸ばし", "disp_integer": "整数倍", "on": "オン", "off": "オフ",
         "d_note": "個別設定のないゲームに適用されます。ゲーム内 (Select+X) で個別に変更可",
         "s_export": "セーブデータをすべて書き出す", "s_clean": "ゲームのコピーキャッシュを削除",
         "r_info": "情報", "r_update": "更新パッケージを確認", "r_uninstall": "PocketMZ をアンインストール",
@@ -215,8 +226,12 @@ I18N = {
         "dataSize": "データサイズ", "free": "空き容量", "ver_line": "バージョン {0}",
     },
     "en": {
-        "recent": "Recent", "all": "All", "fav": "Favorites",
-        "hints": "A Play · X Fav · Y Delete · Start Settings · L1/R1 Tabs · B Exit",
+        "recent": "Recent", "all": "All", "fav": "Fav",
+        "playing": "Playing", "completed": "Cleared", "dropped": "Dropped",
+        "sort_recent": "Recent", "sort_name": "Name", "sort_playtime": "Time",
+        "game_opts": "Game Options", "g_fav": "Favorite", "g_status": "Play Status",
+        "g_shader": "Post Shader", "g_follow": "Default", "g_del_menu": "Reset / Delete...",
+        "hints": "A Play · X Fav · Y Options · Select Sort · L1/R1 Tabs · B Exit",
         "convBadge": "Needs conversion",
         "convWarn": "This game's scripts are packed inside Game.exe. Process it on a PC with the PocketMZ converter first.",
         "convMsg": "This game must be processed on a PC with the PocketMZ converter before it can run here.",
@@ -242,7 +257,7 @@ I18N = {
         "runtime": "Runtime", "about": "About", "exit": "Back to games",
         "hint": "A OK  B Back", "hint_cycle": "Left/Right Change  A Toggle  B Back",
         "d_fps": "Default FPS", "d_scale": "Render scale", "d_disp": "Display mode", "d_smooth": "Smooth games (bilinear)", "d_stopes": "Stop ES while playing", "d_runtime": "Game runtime (next start)", "d_test": "Test mode (record telemetry)", "d_lang": "Language", "lang_auto": "Auto (System)", "rt_auto": "Auto (β default)",
-        "scale_auto": "Auto downscale", "scale_off": "Native resolution", "disp_fit": "Fit", "disp_cover": "Cover", "disp_integer": "Integer", "on": "On", "off": "Off",
+        "scale_auto": "Screen (screen)", "scale_off": "Native 1:1", "scale_75": "Balanced 75%", "disp_fit": "Fit", "disp_cover": "Cover", "disp_integer": "Integer", "on": "On", "off": "Off",
         "d_note": "Applies when per-game settings are unset; change per game via Select+X",
         "s_export": "Export all saves", "s_clean": "Clean game copy cache",
         "r_info": "Info", "r_update": "Check for update package", "r_uninstall": "Uninstall PocketMZ",
@@ -275,7 +290,7 @@ def pick_lang(cfg=None):
 INFO_KEYS = ("version", "games", "withSaves", "dataSize", "free")
 
 # ---------- settings.json & maint helpers (unified with pocketmz-maint.sh) ----------
-DEFAULTS = {"defaultFps": 30, "renderScale": "auto", "displayMode": "fit", "smooth": False, "stopES": False, "runtime": "auto", "testMode": False, "language": "auto"}
+DEFAULTS = {"defaultFps": 30, "renderScale": "screen", "displayMode": "fit", "smooth": False, "stopES": False, "runtime": "auto", "testMode": False, "language": "auto"}
 
 
 def has_nw():
@@ -302,8 +317,8 @@ def load_settings():
         return s
     if d.get("defaultFps") in (30, 60) and not isinstance(d.get("defaultFps"), bool):
         s["defaultFps"] = int(d["defaultFps"])
-    if d.get("renderScale") in ("auto", "off"):
-        s["renderScale"] = d["renderScale"]
+    if d.get("renderScale") in ("screen", "native", "0.75", "auto", "off"):
+        s["renderScale"] = pmz_meta.norm_render_scale(d["renderScale"])
     if d.get("displayMode") in ("fit", "cover", "integer"):
         s["displayMode"] = d["displayMode"]
     if isinstance(d.get("smooth"), bool):
@@ -464,7 +479,7 @@ def selftest():
     s = load_settings()
     s["defaultFps"], s["renderScale"], s["displayMode"], s["smooth"], s["stopES"], s["testMode"], s["language"] = 60, "off", "cover", True, True, True, "ja"
     assert save_settings(s)
-    assert load_settings() == {"defaultFps": 60, "renderScale": "off", "displayMode": "cover", "smooth": True, "stopES": True, "runtime": "auto", "testMode": True, "language": "ja"}
+    assert load_settings() == {"defaultFps": 60, "renderScale": "screen", "displayMode": "cover", "smooth": True, "stopES": True, "runtime": "auto", "testMode": True, "language": "ja"}
     assert pick_lang({"language": "ja"}) == "ja" and pick_lang({"language": "en"}) == "en" and pick_lang({"language": "zh"}) == "zh"
     assert not os.path.exists(settings_path() + ".tmp")
     with open(settings_path(), "w") as f:
@@ -731,6 +746,10 @@ class Menu:
         self.load_error = None
         self.scanning = False
         self.st = {"favorites": [], "tab": "", "selected": {}}
+        self.meta_path = os.path.join(LIB, "library-meta.json")
+        self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
+        self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
+        self.back_combo_used = False
         self.tabs = []
         self.tab_key = "all"
         self.list = []
@@ -1044,36 +1063,32 @@ class Menu:
 
     # ================= library / tabs =================
     def is_fav(self, gid):
-        return gid in self.st["favorites"]
+        return pmz_meta.get_entry(self.meta, gid).get("favorite", False)
 
     def build_tabs(self):
-        out = []
-        if any(num(g.get("lastPlayed")) > 0 for g in self.games):
-            out.append(("recent", T["recent"]))
-        out.append(("all", T["all"]))
-        cats = []
-        for g in self.games:
-            c = g.get("category")
-            if c and c not in cats:
-                cats.append(c)
-        cats.sort(key=lambda c: str(c).casefold())
-        for c in cats:
-            out.append(("cat:" + str(c), str(c)))
-        if any(self.is_fav(g["id"]) for g in self.games):
-            out.append(("fav", T["fav"]))
-        return out
+        return [
+            ("all", T["all"]),
+            ("fav", T["fav"]),
+            ("playing", T["playing"]),
+            ("completed", T["completed"]),
+            ("mv", "MV"),
+            ("mz", "MZ"),
+        ]
 
     def list_for(self, key):
-        if key == "recent":
-            lst = [g for g in self.games if num(g.get("lastPlayed")) > 0]
-            lst.sort(key=lambda g: -num(g.get("lastPlayed")))
-            return lst[:RECENT_MAX]
-        if key == "fav":
-            return [g for g in self.games if self.is_fav(g["id"])]
-        if key.startswith("cat:"):
-            c = key[4:]
-            return [g for g in self.games if str(g.get("category")) == c and g.get("category")]
-        return list(self.games)
+        return pmz_meta.filter_and_sort_games(self.games, self.meta, filter_key=key, sort_key=self.sort_key, fav_first=True)
+
+    def cycle_sort(self):
+        cur = self.sort_key if self.sort_key in pmz_meta.SORT_VALUES else "recent"
+        nxt = pmz_meta.SORT_VALUES[(pmz_meta.SORT_VALUES.index(cur) + 1) % len(pmz_meta.SORT_VALUES)]
+        self.sort_key = nxt
+        self.meta = pmz_meta.save_meta_prefs(self.meta_path, sort=nxt)
+        self.list = self.list_for(self.tab_key)
+        self.idx = 0
+        self.top_row = 0
+        self.ensure_visible()
+        self.remember()
+        self.dirty = True
 
     def has_tab(self, key):
         return any(k == key for k, _ in self.tabs)
@@ -1117,21 +1132,14 @@ class Menu:
         if not (0 <= self.idx < len(self.list)):
             return
         gid = self.list[self.idx]["id"]
-        favs = self.st["favorites"]
-        if gid in favs:
-            favs.remove(gid)
-        else:
-            favs.append(gid)
+        cur = self.is_fav(gid)
+        self.meta = pmz_meta.update_game_meta(self.meta_path, gid, favorite=not cur)
         self.tabs = self.build_tabs()
-        if not self.has_tab(self.tab_key):
-            self.set_tab("all")
-            return
         self.list = self.list_for(self.tab_key)
         self.idx = max(0, min(len(self.list) - 1, self.idx))
         self.ensure_visible()
         self.remember()
         self.dirty = True
-        self.save_state()
 
     def select(self, n):
         if not self.list:
@@ -1158,6 +1166,7 @@ class Menu:
 
     def apply_library(self, lib):
         sel = self.list[self.idx]["id"] if 0 <= self.idx < len(self.list) else None
+        self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
         self.games = [g for g in lib["games"] if isinstance(g, dict) and g.get("id") is not None]
         self.load_error = None
         self.scanning = False
@@ -1420,12 +1429,18 @@ class Menu:
         mh = S(18)
         lw = self.text_w("L1", self.fs(10)) + S(8)
         rw = self.text_w("R1", self.fs(10)) + S(8)
+        s_lbl = "[" + T["sort_" + (self.sort_key if self.sort_key in pmz_meta.SORT_VALUES else "recent")] + "]"
+        sw = self.text_w(s_lbl, self.fs(11)) + S(10)
         right = self.px + self.pw
-        for mx, mw, label in ((x0, lw, "L1"), (right - rw, rw, "R1")):
+        sx = right - sw
+        self.rrect_border(sx, hy + (hh - mh) // 2, sw, mh, S(4), 1, ACCENT, PANEL)
+        self.put(s_lbl, 11, ACCENT, sx, hy + (hh - mh) // 2, mh, "c", sw)
+        r1x = sx - S(6) - rw
+        for mx, mw, label in ((x0, lw, "L1"), (r1x, rw, "R1")):
             self.rrect_border(mx, hy + (hh - mh) // 2, mw, mh, S(4), 1, KEY_BORDER, BG)
             self.put(label, 10, SECOND, mx, hy + (hh - mh) // 2, mh, "c", mw)
         vx0 = x0 + lw + S(6)
-        vx1 = right - rw - S(6)
+        vx1 = r1x - S(6)
         px14 = self.fs(14)
         gap = S(4)
         th = S(24)
@@ -1526,12 +1541,12 @@ class Menu:
             vx, vy = cx + self.pad, cy + self.pad
             self.draw_cover(g, vx, vy)
             if self.is_fav(g["id"]):
-                sw = self.text_w("★", self.fs(16)) + S(6)
-                sh = self.fs(16) + S(2)
+                sw = self.text_w("[*]", self.fs(13)) + S(6)
+                sh = self.fs(13) + S(2)
                 bx = cx + self.card_w - S(8) - sw
                 by = cy + S(7)
                 self.rrect(bx, by, sw, sh, S(3), (0, 0, 0), 170)
-                self.put("★", 16, GOLD, bx, by, sh, "c", sw)
+                self.put("[*]", 13, GOLD, bx, by, sh, "c", sw)
             title = self.fit(str(g.get("title") or g["id"]), px13, self.cov_w)
             self.put(title, 13, TEXT, vx, vy + self.cov_h + S(3), self.title_h)
 
@@ -1556,20 +1571,26 @@ class Menu:
         bh = S(16)
         bx = ix
         badges = []
+        ent = pmz_meta.get_entry(self.meta, g["id"])
         if g.get("missing"):
             badges.append((T["missBadge"], WARN_BG, WHITE))
         elif g.get("needsConversion"):
             badges.append((T["convBadge"], WARN_BG, WHITE))
         else:
             badges.append((str(g.get("kind") or "?"), ACCENT, WHITE))
-        if g.get("width") and g.get("height"):
-            badges.append(("%s×%s" % (g["width"], g["height"]), BADGE_BG, BADGE_TX))
-        badges.append((last_played_text(g.get("lastPlayed")), BADGE_BG, BADGE_TX))
+        st_lbl = pmz_meta.format_status(ent.get("status", ""), "en" if pick_lang(self.cfg) == "en" else "zh")
+        if st_lbl:
+            badges.append((st_lbl, BADGE_BG, GOLD))
+        pt_lbl = pmz_meta.format_playtime(ent.get("playSeconds", 0), "en" if pick_lang(self.cfg) == "en" else "zh")
+        if pt_lbl:
+            badges.append((pt_lbl, BADGE_BG, BADGE_TX))
+        lp_ts = ent.get("lastPlayedAt") or g.get("lastPlayed")
+        badges.append((last_played_text(lp_ts), BADGE_BG, BADGE_TX))
         cat = g.get("category") or g.get("folder")
         if cat:
             badges.append((str(cat), BADGE_BG, BADGE_TX))
         if self.is_fav(g["id"]):
-            badges.append(("★", BADGE_BG, BADGE_TX))
+            badges.append(("[*]", BADGE_BG, GOLD))
         self.sdl_clip(ix, by, iw, bh)
         for label, bg, fg in badges:
             bw = self.text_w(label, self.fs(12)) + S(12)
@@ -1651,8 +1672,8 @@ class Menu:
         return self.page(T["defaults"], [
             {"label": T["d_fps"], "cycle": "defaultFps", "opts": [30, 60],
              "show": lambda v: str(v)},
-            {"label": T["d_scale"], "cycle": "renderScale", "opts": ["auto", "off"],
-             "show": lambda v: T["scale_auto"] if v == "auto" else T["scale_off"]},
+            {"label": T["d_scale"], "cycle": "renderScale", "opts": ["screen", "native", "0.75"],
+             "show": lambda v: {"screen": T["scale_auto"], "native": T["scale_off"], "0.75": T["scale_75"]}.get(pmz_meta.norm_render_scale(v), T["scale_auto"])},
             {"label": T["d_disp"], "cycle": "displayMode", "opts": ["fit", "cover", "integer"],
              "show": lambda v: {"fit": T["disp_fit"], "cover": T["disp_cover"], "integer": T["disp_integer"]}.get(v, T["disp_fit"])},
             {"label": T["d_smooth"], "cycle": "smooth", "opts": [False, True],
@@ -1822,6 +1843,12 @@ class Menu:
 
     def cycle_setting(self, item, d):
         opts = item["opts"]
+        if "get" in item and "set" in item:
+            cur = item["get"]()
+            i = opts.index(cur) if cur in opts else 0
+            item["set"](opts[(i + d) % len(opts)])
+            self.dirty = True
+            return
         key = item["cycle"]
         cur = self.cfg.get(key)
         i = opts.index(cur) if cur in opts else 0
@@ -1830,6 +1857,48 @@ class Menu:
         if key == "language":
             self.apply_language()
         self.dirty = True
+
+    def game_options_page(self, g):
+        gid = str(g["id"])
+        title = str(g.get("title") or gid)
+        lang_code = "en" if pick_lang(self.cfg) == "en" else "zh"
+
+        def gget(k, default="default"):
+            v = pmz_meta.load_game_config(RZ, gid).get(k, default)
+            if k == "renderScale" and v != "default":
+                return pmz_meta.norm_render_scale(v, allow_default=True)
+            return v
+
+        def gset(k, v):
+            pmz_meta.save_game_config(RZ, gid, {k: v})
+
+        rt_opts = ["default", "nw", "beta", "auto"] if has_nw() else ["default", "beta"]
+        return self.page(title, [
+            {"label": T["g_fav"], "cycle": "fav", "opts": [False, True],
+             "get": lambda: self.is_fav(gid),
+             "set": lambda v: setattr(self, "meta", pmz_meta.update_game_meta(self.meta_path, gid, favorite=bool(v))),
+             "show": lambda v: T["on"] if v else T["off"]},
+            {"label": T["g_status"], "cycle": "status", "opts": list(pmz_meta.STATUS_VALUES),
+             "get": lambda: pmz_meta.get_entry(self.meta, gid).get("status", ""),
+             "set": lambda v: setattr(self, "meta", pmz_meta.update_game_meta(self.meta_path, gid, status=str(v))),
+             "show": lambda v: pmz_meta.format_status(v, lang_code) or T["off"]},
+            {"label": T["d_runtime"], "cycle": "runtime", "opts": rt_opts,
+             "get": lambda: gget("runtime"), "set": lambda v: gset("runtime", v),
+             "show": lambda v: T["g_follow"] if v == "default" else str(v)},
+            {"label": T["d_scale"], "cycle": "renderScale", "opts": ["default", "screen", "native", "0.75"],
+             "get": lambda: gget("renderScale"), "set": lambda v: gset("renderScale", v),
+             "show": lambda v: T["g_follow"] if v == "default" else {"screen": T["scale_auto"], "native": T["scale_off"], "0.75": T["scale_75"]}.get(v, str(v))},
+            {"label": T["d_disp"], "cycle": "displayMode", "opts": ["default", "fit", "cover", "integer"],
+             "get": lambda: gget("displayMode"), "set": lambda v: gset("displayMode", v),
+             "show": lambda v: T["g_follow"] if v == "default" else {"fit": T["disp_fit"], "cover": T["disp_cover"], "integer": T["disp_integer"]}.get(v, str(v))},
+            {"label": T["d_smooth"], "cycle": "smooth", "opts": ["default", False, True],
+             "get": lambda: gget("smooth"), "set": lambda v: gset("smooth", v),
+             "show": lambda v: T["g_follow"] if v == "default" else (T["on"] if v else T["off"])},
+            {"label": T["g_shader"], "cycle": "shader", "opts": ["default", "off", "sharp", "lcd", "crt", "cas"],
+             "get": lambda: gget("shader"), "set": lambda v: gset("shader", v),
+             "show": lambda v: T["g_follow"] if v == "default" else str(v)},
+            {"label": T["g_del_menu"], "fn": self.prompt_delete_game},
+        ], hint=T["hint_cycle"])
 
     def prompt_delete_game(self):
         if not (0 <= self.idx < len(self.list)):
@@ -1900,7 +1969,8 @@ class Menu:
                 self.rrect(px, y, pw, row_h, S(6), CARD)
             v_str = ""
             if "cycle" in it:
-                v_str = it["show"](self.cfg.get(it["cycle"]))
+                cur_val = it["get"]() if "get" in it else self.cfg.get(it["cycle"])
+                v_str = it["show"](cur_val)
                 if i == pg["idx"]:
                     v_str = "◀  " + v_str + "  ▶"
             val_max = max(S(80), pw // 2 - S(16))
@@ -2068,7 +2138,8 @@ class Menu:
             self.open_settings()
             return
         if a == "del":
-            self.prompt_delete_game()
+            if 0 <= self.idx < len(self.list):
+                self.push_page(self.game_options_page(self.list[self.idx]))
             return
         if a == "left":
             self.move(-1, 0)
@@ -2150,6 +2221,10 @@ class Menu:
         elif t == sdl2.SDL_CONTROLLERBUTTONDOWN:
             b = e.cbutton.button
             self.pad_down.add(b)
+            if b == sdl2.SDL_CONTROLLER_BUTTON_BACK:
+                self.back_combo_used = (sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down)
+            elif sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down:
+                self.back_combo_used = True
             if (sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down
                     and sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down):
                 self.finish = ("exit", None)
@@ -2160,6 +2235,10 @@ class Menu:
         elif t == sdl2.SDL_CONTROLLERBUTTONUP:
             b = e.cbutton.button
             self.pad_down.discard(b)
+            if b == sdl2.SDL_CONTROLLER_BUTTON_BACK:
+                if not self.back_combo_used and self.mode == "grid" and not self.stack and not self.modal and not self.busy:
+                    self.cycle_sort()
+                self.back_combo_used = False
             a = PADMAP.get(b)
             if a in DIRS:
                 self.release(a, "pad")

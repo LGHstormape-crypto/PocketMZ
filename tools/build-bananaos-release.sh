@@ -63,7 +63,7 @@ done
 
 cp -f "$WORK/beta-runtime.sqfs" "$DATA/beta-runtime.sqfs"
 
-for f in "$REPO_DIR/scripts/"pocketmz-*.sh "$REPO_DIR/scripts/"pocketmz-*.py; do
+for f in "$REPO_DIR/scripts/"pocketmz-*.sh "$REPO_DIR/scripts/"pocketmz-*.py "$REPO_DIR/scripts/"pocketmz_*.py; do
   [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
