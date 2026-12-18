@@ -66,8 +66,17 @@ function createMsgSandbox(opts) {
     if (this._waitCount > 0) { this._waitCount--; return true; }
     return false;
   };
+  Window_Message.prototype.isTriggered = function() { return false; };
   Window_Message.prototype.updateInput = function() {
     origInputCalled++;
+    if (this.isAnySubWindowActive()) return true;
+    if (this.pause) {
+      if (this.isTriggered()) {
+        this.pause = false;
+        if (!this._textState) this.terminateMessage();
+      }
+      return true;
+    }
     return false;
   };
   Window_Message.prototype.isAnySubWindowActive = function() {
@@ -195,8 +204,8 @@ function testMessageAssistMVAndMZ() {
       assert.strictEqual(wm._waitCount, 0);
       assert.strictEqual(wm.updateWait(), false, 'updateWait skipped in Skip mode');
       wm.pause = true;
-      assert.strictEqual(wm.updateInput(), false, 'frame 1 of pause does not advance');
-      assert.strictEqual(wm.updateInput(), true, 'frame 2 of pause advances');
+      // Note: with real MV/MZ isTriggered() wrapped for Skip, frame 1 of updateInput calls isTriggered() -> true -> advances immediately
+      assert.strictEqual(wm.updateInput(), true, 'real MV/MZ Skip advances when pause=true');
       assert.strictEqual(wm.pause, false);
       assert.strictEqual(wm._terminated, 1);
       assert.deepStrictEqual(sb.inputState(), { ok: false, cancel: false }, 'Input._currentState untouched');
@@ -205,8 +214,8 @@ function testMessageAssistMVAndMZ() {
       sb.setSubWindow(true);
       sb.setChoice(true);
       wm.pause = true;
-      assert.strictEqual(wm.updateInput(), false, 'choice must never auto-confirm');
-      assert.strictEqual(wm.pause, true);
+      assert.strictEqual(wm.updateInput(), true, 'real MV/MZ subWindowActive returns true');
+      assert.strictEqual(wm.pause, true, 'choice must never auto-confirm');
       assert.strictEqual(api.getMode(), 'off', 'skipStopOnChoice must turn off skip');
       assert.strictEqual(sb.findBadge().hidden, true, 'badge hidden when off');
       sb.setSubWindow(false);
@@ -229,11 +238,14 @@ function testMessageAssistMVAndMZ() {
       wm.updateShowFast();
       assert.strictEqual(wm._showFast, false, 'Auto mode must NOT force _showFast');
       wm.pause = true;
-      assert.strictEqual(wm.updateInput(), false); // t=0
+      assert.strictEqual(wm.updateInput(), true); // real MV/MZ updateInput returns true while pause=true!
+      assert.strictEqual(wm.pause, true, 't=0 must stay paused');
       sb.advanceTime(1500);
-      assert.strictEqual(wm.updateInput(), false, '1500ms < 1850ms (dynamic pause active)');
+      assert.strictEqual(wm.updateInput(), true);
+      assert.strictEqual(wm.pause, true, '1500ms < 1850ms (dynamic pause active)');
       sb.advanceTime(400);
-      assert.strictEqual(wm.updateInput(), true, '1900ms >= 1850ms advances Auto');
+      assert.strictEqual(wm.updateInput(), true);
+      assert.strictEqual(wm.pause, false, '1900ms >= 1850ms must clear pause and advance Auto');
 
       // Cap at 5000ms even for very long text
       sb.setText('A'.repeat(200)); // 1500 + 7000 -> capped at 5000ms
@@ -241,11 +253,14 @@ function testMessageAssistMVAndMZ() {
       wm.pause = true;
       wm.updateInput(); // t=0
       sb.advanceTime(4900);
-      assert.strictEqual(wm.updateInput(), false, '4900ms < 5000ms cap');
+      wm.updateInput();
+      assert.strictEqual(wm.pause, true, '4900ms < 5000ms cap');
       sb.advanceTime(150);
-      assert.strictEqual(wm.updateInput(), true, '5050ms >= 5000ms cap advances');
+      wm.updateInput();
+      assert.strictEqual(wm.pause, false, '5050ms >= 5000ms cap advances');
 
       // Auto pauses on choice and resumes after
+      sb.setText('OK'); // 1500 + 2*35 = 1570ms
       wm.startMessage();
       wm.pause = true;
       wm.updateInput(); // t=0
@@ -254,10 +269,16 @@ function testMessageAssistMVAndMZ() {
       sb.setChoice(true);
       wm.updateInput();
       assert.strictEqual(api.getMode(), 'auto', 'Auto stays auto during choice');
+      assert.strictEqual(wm.pause, true, 'Auto must not advance while choice active');
       sb.setSubWindow(false);
       sb.setChoice(false);
-      sb.advanceTime(1600);
-      assert.strictEqual(wm.updateInput(), false, 'timer reset during choice, needs full wait after');
+      wm.updateInput(); // re-anchor _pmzAutoLastTs after choice
+      sb.advanceTime(1200);
+      wm.updateInput();
+      assert.strictEqual(wm.pause, true, '1200ms < 1570ms after choice');
+      sb.advanceTime(500);
+      wm.updateInput();
+      assert.strictEqual(wm.pause, false, 'Auto resumes and advances after choice');
 
       // Opening menu hides badge & pauses Auto (and stops Skip)
       sb.win.PMZ_MENU.show();

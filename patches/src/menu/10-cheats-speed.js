@@ -230,12 +230,6 @@
                     return _updateInput.apply(this, arguments);
                 }
                 const handled = _updateInput.apply(this, arguments);
-                if (handled) {
-                    this._pmzAutoElapsedMs = 0;
-                    this._pmzAutoLastTs = 0;
-                    this._pmzSkipWaitFrames = 0;
-                    return true;
-                }
                 if (this.pause) {
                     if (msgMode === "skip") {
                         this._pmzSkipWaitFrames = (this._pmzSkipWaitFrames || 0) + 1;
@@ -249,19 +243,20 @@
                         }
                     } else if (msgMode === "auto") {
                         const now = Date.now();
-                        if (!this._pmzAutoLastTs) {
+                        if (!Number.isFinite(this._pmzAutoLastTs) || this._pmzAutoLastTs <= 0) {
                             this._pmzAutoLastTs = now;
                         } else {
-                            if (now > this._pmzAutoLastTs) {
-                                this._pmzAutoElapsedMs = (this._pmzAutoElapsedMs || 0) + (now - this._pmzAutoLastTs);
+                            if (Number.isFinite(now) && now > this._pmzAutoLastTs) {
+                                this._pmzAutoElapsedMs = (Number.isFinite(this._pmzAutoElapsedMs) ? this._pmzAutoElapsedMs : 0) + (now - this._pmzAutoLastTs);
                             }
                             this._pmzAutoLastTs = now;
                         }
                         const rawDelay = Number(set.autoMsgDelayMs);
                         const base = MSG_DELAY_OPTS.includes(rawDelay) ? rawDelay : 1500;
-                        const dyn = set.autoMsgDynamic ? ((this._pmzCharCount || 0) * 35) : 0;
-                        const target = Math.min(5000, base + dyn);
-                        if ((this._pmzAutoElapsedMs || 0) >= target) {
+                        const charCount = Number.isFinite(this._pmzCharCount) && this._pmzCharCount > 0 ? this._pmzCharCount : 0;
+                        const dyn = set.autoMsgDynamic ? (charCount * 35) : 0;
+                        const target = Math.min(5000, Math.max(0, base + dyn));
+                        if (Number.isFinite(this._pmzAutoElapsedMs) && this._pmzAutoElapsedMs >= target) {
                             this._pmzAutoElapsedMs = 0;
                             this._pmzAutoLastTs = 0;
                             this.pause = false;
@@ -271,12 +266,12 @@
                             return true;
                         }
                     }
-                } else {
-                    this._pmzAutoElapsedMs = 0;
-                    this._pmzAutoLastTs = 0;
-                    this._pmzSkipWaitFrames = 0;
+                    return handled;
                 }
-                return false;
+                this._pmzAutoElapsedMs = 0;
+                this._pmzAutoLastTs = 0;
+                this._pmzSkipWaitFrames = 0;
+                return handled;
             };
             WM.updateInput._pmzMsgAssist = true;
         }
