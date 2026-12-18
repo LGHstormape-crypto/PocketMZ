@@ -136,7 +136,7 @@ def _run_remote_bench(host, key_path, data_dir, autoquit_ms, timeout_s):
         cmd = (
             f"if [ ! -d '{src_dir}' ]; then echo 'MISSING_BENCH_DIR'; exit 2; fi; "
             f"export POCKETMZ_DATA='{data_dir}' POCKETMZ_BENCH_METRICS=1 POCKETMZ_BENCH_AUTOQUIT_MS={autoquit_ms} "
-            f"POCKETMZ_STOP_ES=0 SDL_VIDEODRIVER=offscreen; "
+            f"POCKETMZ_STOP_ES=0 PMZ_BANANA_DUAL=0 SDL_VIDEODRIVER=offscreen; "
             f"timeout -k 5 {timeout_s} bash '{data_dir}/pocketmz-run.sh' '{src_dir}' '{gid}' 2>&1; "
             f"RC=$?; echo \"BENCH_RC=$RC\"; "
             f"cat '{data_dir}/games/{gid}/run.log' 2>/dev/null || true"
