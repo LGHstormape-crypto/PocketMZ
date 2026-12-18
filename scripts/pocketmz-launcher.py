@@ -1389,13 +1389,12 @@ class Menu:
         if prio and (".custom." in os.path.basename(prio) or ".scrape." in os.path.basename(prio)):
             return [prio]
         out = []
-        for k in ("cover1", "cover2"):
-            f = g.get(k)
-            if f:
-                p = self.cover_file(str(f))
-                if p:
-                    out.append(p)
-        if g.get("cover1") and out:
+        f = g.get("cover1")
+        if f:
+            p = self.cover_file(str(f))
+            if p:
+                out.append(p)
+        if out:
             return out
         return [prio] if prio else []
 

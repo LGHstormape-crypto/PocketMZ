@@ -177,7 +177,16 @@ def test_cover_priority_and_prune():
             f.write(PNG_BYTES)
         assert pmz_scrape.resolve_cover_path(d, g, {"coverFile": "Game1.scrape.webp"}) == cu
 
-        # Multi-image preview order: custom > cover > sample > screenshot > title
+        # Legacy -2.png / -3.png / cover2 must be strictly ignored
+        c2 = os.path.join(cov, "Game1-2.png")
+        c3 = os.path.join(cov, "Game1-3.png")
+        with open(c2, "wb") as f:
+            f.write(PNG_BYTES)
+        with open(c3, "wb") as f:
+            f.write(PNG_BYTES)
+        g["cover2"] = "Game1-2.png"
+
+        # Multi-image preview order: custom > cover > sample > screenshot > single title
         shot_dir = os.path.join(d, "shots")
         os.makedirs(shot_dir, exist_ok=True)
         shot_p = os.path.join(shot_dir, "Game1-20261201-120000.png")
@@ -188,7 +197,32 @@ def test_cover_priority_and_prune():
             f.write(JPG_BYTES)
         pv = pmz_scrape.resolve_preview_images(d, g, {"coverFile": "Game1.scrape.webp", "sampleFiles": ["Game1.sample1.jpg"]}, screenshot_dirs=[shot_dir])
         kinds = [k for _, k in pv]
-        assert kinds == ["custom", "cover", "sample", "screenshot", "title", "title"], (kinds, pv)
+        paths = [os.path.basename(p) for p, _ in pv]
+        assert kinds == ["custom", "cover", "sample", "screenshot", "title"], (kinds, pv)
+        assert "Game1-2.png" not in paths and "Game1-3.png" not in paths, paths
+
+        # Hotkeys 40-char truncated screenshot name matching
+        long_id = "A" * 55
+        long_shot = os.path.join(shot_dir, ("A" * 40) + "-20261202-010203.png")
+        with open(long_shot, "wb") as f:
+            f.write(PNG_BYTES)
+        pv_long = pmz_scrape.resolve_preview_images(d, {"id": long_id}, screenshot_dirs=[shot_dir])
+        assert pv_long == [(long_shot, "screenshot")], pv_long
+
+        # Verify pocketmz-library.py only extracts titles1 (no titles2 / pictures)
+        import importlib.util
+        lib_spec = importlib.util.spec_from_file_location("pmz_lib_mod", os.path.join(SCRIPTS, "pocketmz-library.py"))
+        pmz_lib = importlib.util.module_from_spec(lib_spec)
+        lib_spec.loader.exec_module(pmz_lib)
+        web = os.path.join(d, "mock_game")
+        for sub, fn in (("titles1", "MainTitle.png"), ("titles2", "FrameOverlay.png"), ("pictures", "Layer.png")):
+            os.makedirs(os.path.join(web, "img", sub), exist_ok=True)
+            with open(os.path.join(web, "img", sub, fn), "wb") as f:
+                f.write(PNG_BYTES)
+        out_c1 = os.path.join(cov, "MockG-1.png")
+        res_c1 = pmz_lib.cover(web, {"title1Name": "MainTitle", "title2Name": "FrameOverlay"}, "MainTitle", "titles1", out_c1)
+        assert res_c1 == "MockG-1.png" and os.path.isfile(out_c1)
+        assert not os.path.exists(os.path.join(cov, "MockG-2.png"))
 
         # Orphan prune: GameOrphan.scrape.jpg & GameOrphan.sample1.jpg removed, .custom.* kept
         orphan_sc = os.path.join(cov, "GameOrphan.scrape.jpg")

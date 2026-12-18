@@ -258,15 +258,31 @@ def decrypt(data, key_hex):
 
 
 def cover(web, system, name, folder, out_file):
-    """Copy img/<folder>/<name> (decrypted) to out_file when it is missing or older."""
-    if not name:
-        return None
+    """Copy img/<folder>/<name> (decrypted) to out_file when it is missing or older.
+
+    If folder == 'titles1' and name is empty/missing, falls back to at most 1 image in titles1/.
+    """
     img = os.path.join(web, "img", folder)
-    for ext in (".png", ".png_", ".rpgmvp"):
-        src = os.path.join(img, name + ext)
-        if os.path.isfile(src):
-            break
-    else:
+    if not os.path.isdir(img):
+        return None
+    src = None
+    if name:
+        for ext in (".png", ".png_", ".rpgmvp"):
+            cand = os.path.join(img, name + ext)
+            if os.path.isfile(cand):
+                src = cand
+                break
+    if not src and folder == "titles1":
+        try:
+            for fn in sorted(os.listdir(img)):
+                if fn.lower().endswith((".png", ".png_", ".rpgmvp")):
+                    cand = os.path.join(img, fn)
+                    if os.path.isfile(cand):
+                        src = cand
+                        break
+        except OSError:
+            return None
+    if not src:
         return None
     try:
         if not os.path.isfile(out_file) or os.path.getmtime(out_file) < os.path.getmtime(src):
@@ -481,8 +497,7 @@ def main():
             if system:
                 entry["cover1"] = cover(web, system, system.get("title1Name"), "titles1",
                                         os.path.join(OUT, "covers", gid + "-1.png"))
-                entry["cover2"] = cover(web, system, system.get("title2Name"), "titles2",
-                                        os.path.join(OUT, "covers", gid + "-2.png"))
+                entry["cover2"] = None
             games.append(entry)
     sync_res = sync_rpgmz_launchers(games)
     # Also surface stale .rpgmz launchers whose original game folder is gone (only in ES .rpgmz sync mode)

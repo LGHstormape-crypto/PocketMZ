@@ -222,8 +222,11 @@ def default_screenshot_dirs(lib_dir=None):
 def _find_game_screenshots(gid, screenshot_dirs):
     if not gid or not screenshot_dirs:
         return []
-    safe_gid = re.sub(r"[^A-Za-z0-9._\-\u0080-\uffff]", "_", str(gid))
-    prefixes = (str(gid) + "-", safe_gid + "-")
+    raw_gid = str(gid)
+    safe_gid = re.sub(r"[^A-Za-z0-9._\-\u0080-\uffff]", "_", raw_gid)
+    # Match pocketmz-hotkeys.py naming: strips /\\:*?"<>| and truncates to 40 chars
+    hk_safe = "".join(c for c in raw_gid if c not in '/\\:*?"<>|').strip()[:40]
+    prefixes = tuple({p + "-" for p in (raw_gid, safe_gid, hk_safe) if p})
     found = []
     for d in screenshot_dirs:
         if not d or not os.path.isdir(d):
@@ -290,17 +293,24 @@ def resolve_preview_images(lib_dir, game, scrape_entry=None, screenshot_dirs=Non
     for sp in _find_game_screenshots(gid, dirs):
         _add(sp, "screenshot")
 
-    # 5. Offline extracted title images
+    # 5. Offline extracted primary title image ONLY (at most 1; NEVER cover2 / -2.png / titles2 / pictures)
+    title_added = False
     if covers_dir and gid:
-        for k in ("cover1", "cover2"):
-            ck = str(game.get(k) or "").strip()
-            if ck:
-                _add(os.path.join(covers_dir, ck), "title")
-        _add(os.path.join(covers_dir, "%s-1.png" % gid), "title")
-        _add(os.path.join(covers_dir, "%s-2.png" % gid), "title")
-    plain = _find_plain_game_cover(game)
-    if plain:
-        _add(plain, "title")
+        c1 = str(game.get("cover1") or "").strip()
+        if c1 and not re.search(r"-[2-9]\d*\.(?:png|jpg|jpeg|webp)$", c1, re.IGNORECASE):
+            cand = os.path.join(covers_dir, c1)
+            if _nonempty_file(cand):
+                _add(cand, "title")
+                title_added = True
+        if not title_added:
+            cand = os.path.join(covers_dir, "%s-1.png" % gid)
+            if _nonempty_file(cand):
+                _add(cand, "title")
+                title_added = True
+    if not title_added:
+        plain = _find_plain_game_cover(game)
+        if plain:
+            _add(plain, "title")
     return out
 
 
