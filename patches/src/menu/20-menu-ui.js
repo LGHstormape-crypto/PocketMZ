@@ -84,11 +84,32 @@
         const d = MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500;
         return (L.autoMsgDelayLabels && L.autoMsgDelayLabels[d]) || (d + "ms");
     };
+    const msgKeyLabel = v => {
+        if (v === "off") return L.off;
+        if (v === "select+r1") return "Select+R1";
+        if (v === "select+r2") return "Select+R2";
+        if (v === "select+l2") return "Select+L2";
+        if (v === "l2") return "L2";
+        return "R2";
+    };
+    const cycleMsgKey = (cur, other, d) => {
+        const len = MSG_KEY_OPTS.length;
+        let idx = MSG_KEY_OPTS.indexOf(cur);
+        if (idx < 0) idx = 0;
+        for (let step = 0; step < len; step++) {
+            idx = (idx + (d || 1) + len) % len;
+            const cand = MSG_KEY_OPTS[idx];
+            if (cand === "off" || cand !== other) return cand;
+        }
+        return "off";
+    };
     const msgAssistItems = () => [
         { k: "msgMode", label: L.msgMode, v: msgModeLabel() },
         { k: "autoMsgDelay", label: L.autoMsgDelay, v: msgDelayLabel() },
         { k: "autoMsgDynamic", label: L.autoMsgDynamic, v: set.autoMsgDynamic ? L.on : L.off },
         { k: "skipStopOnChoice", label: L.skipStopOnChoice, v: set.skipStopOnChoice ? L.on : L.off },
+        { k: "skipToggleKey", label: L.skipToggleKey, v: msgKeyLabel(set.skipToggleKey) },
+        { k: "autoToggleKey", label: L.autoToggleKey, v: msgKeyLabel(set.autoToggleKey) },
     ];
     let msgBadge = null;
     const syncMsgBadge = () => {
@@ -871,6 +892,12 @@
         } else if (k === "skipStopOnChoice") {
             set.skipStopOnChoice = !set.skipStopOnChoice;
             save("skipStopOnChoice");
+        } else if (k === "skipToggleKey") {
+            set.skipToggleKey = cycleMsgKey(set.skipToggleKey, set.autoToggleKey, d);
+            save("skipToggleKey");
+        } else if (k === "autoToggleKey") {
+            set.autoToggleKey = cycleMsgKey(set.autoToggleKey, set.skipToggleKey, d);
+            save("autoToggleKey");
         }
     };
     const cheatChange = (k, d, isSubmit) => {
@@ -1365,14 +1392,31 @@
     }
     if (!HANDHELD_HOTKEYS && !window.pmz && navigator && typeof navigator.getGamepads === "function") {
         let prevMenuCombo = false, prevQuitCombo = false, prevTitleCombo = false;
+        let prevSkipKey = false, prevAutoKey = false;
+        const isW3CBtn = (g, idx) => !!(g && g.buttons && g.buttons[idx] && (g.buttons[idx].pressed || g.buttons[idx].value > 0.5));
+        const matchW3CKey = (g, k) => {
+            if (!k || k === "off") return false;
+            const selBtn = isW3CBtn(g, 8);
+            if (k === "r2") return !selBtn && isW3CBtn(g, 7);
+            if (k === "l2") return !selBtn && isW3CBtn(g, 6);
+            if (k === "select+r1") return selBtn && isW3CBtn(g, 5);
+            if (k === "select+r2") return selBtn && isW3CBtn(g, 7);
+            if (k === "select+l2") return selBtn && isW3CBtn(g, 6);
+            return false;
+        };
         setInterval(() => {
             let pads;
             try { pads = navigator.getGamepads(); } catch (e) { return; }
             if (!pads) return;
             let menuCombo = false, quitCombo = false, titleCombo = false;
+            let skipNow = false, autoNow = false;
             for (let i = 0; i < pads.length; i++) {
                 const g = pads[i];
                 if (!g || !g.buttons || g.buttons.length < 10) continue;
+                if (!open) {
+                    if (matchW3CKey(g, set.skipToggleKey)) skipNow = true;
+                    if (matchW3CKey(g, set.autoToggleKey)) autoNow = true;
+                }
                 const selBtn = !!(g.buttons[8] && g.buttons[8].pressed);
                 if (!selBtn) continue;
                 if (g.buttons[9] && g.buttons[9].pressed) quitCombo = true;
@@ -1388,10 +1432,15 @@
             } else if (titleCombo && !prevTitleCombo) {
                 if (window.Input) Input.clear();
                 command("title");
+            } else if (!open) {
+                if (skipNow && !prevSkipKey) toggleSkipMode(true);
+                else if (autoNow && !prevAutoKey) toggleAutoMode(true);
             }
             prevQuitCombo = quitCombo;
             prevMenuCombo = menuCombo;
             prevTitleCombo = titleCombo;
+            prevSkipKey = skipNow;
+            prevAutoKey = autoNow;
         }, 80);
     }
 

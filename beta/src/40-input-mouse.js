@@ -313,6 +313,30 @@ function toggleMenuCombo() {
     try { menuApi.command('menu'); } catch (e) {}
   }
 }
+function checkMsgToggleKey(btn) {
+  const menuApi = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
+  if (menuApi && typeof menuApi.state === 'function') {
+    try { if (menuApi.state().open) return false; } catch (_) {}
+  }
+  const msgApi = globalThis.PMZ_MSG_ASSIST || (globalThis.window && globalThis.window.PMZ_MSG_ASSIST);
+  if (!msgApi || typeof msgApi.getConfig !== 'function') return false;
+  const cfg = msgApi.getConfig();
+  const selHeld = btnDown.has('back');
+  let evKey = null;
+  if (btn === 'righttrigger') evKey = selHeld ? 'select+r2' : 'r2';
+  else if (btn === 'lefttrigger') evKey = selHeld ? 'select+l2' : 'l2';
+  else if (btn === 'rightshoulder' && selHeld) evKey = 'select+r1';
+  if (!evKey) return false;
+  if (cfg.skipToggleKey && cfg.skipToggleKey !== 'off' && evKey === cfg.skipToggleKey) {
+    if (typeof msgApi.toggleSkip === 'function') msgApi.toggleSkip(true);
+    return true;
+  }
+  if (cfg.autoToggleKey && cfg.autoToggleKey !== 'off' && evKey === cfg.autoToggleKey) {
+    if (typeof msgApi.toggleAuto === 'function') msgApi.toggleAuto(true);
+    return true;
+  }
+  return false;
+}
 function titleCombo() {
   if (!PLAY) return;
   const menuApi = globalThis.PMZ_MENU || (globalThis.window && globalThis.window.PMZ_MENU);
@@ -354,6 +378,9 @@ function handleInput(e) {
             if (typeof setVirtualMouseMode === 'function') setVirtualMouseMode(!vmouseMode);
             return;
           }
+          if (checkMsgToggleKey(b)) {
+            return;
+          }
         }
       } else {
         btnDown.delete(b);
@@ -372,6 +399,7 @@ function handleInput(e) {
       const v = e.value, a = e.axis;
       if (a === 'lefttrigger' || a === 'righttrigger') {
         const on = trig[a] ? v > 8000 : v > 16000; if (on === trig[a]) return; trig[a] = on;
+        if (on && checkMsgToggleKey(a)) return;
         handleMapped(a, on); return;
       }
       if (a === 'leftx' || a === 'lefty') {

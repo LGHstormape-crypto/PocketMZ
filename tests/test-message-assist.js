@@ -78,6 +78,8 @@ function createMsgSandbox(opts) {
   };
 
   let curText = '';
+  let padButtons = Array.from({ length: 12 }, () => ({ pressed: false, value: 0 }));
+  const intervalCbs = [];
   const win = {
     Utils: { RPGMAKER_NAME: opts.isMZ ? 'MZ' : 'MV' },
     ConfigManager: { gkdFrameRate: 60 },
@@ -108,13 +110,16 @@ function createMsgSandbox(opts) {
       mainModule: { filename: path.join(opts.appDir, 'index.html') },
     },
     nw: { __dirname: opts.appDir, App: { quit() {} } },
-    navigator: { language: 'zh-CN' },
+    navigator: {
+      language: 'zh-CN',
+      getGamepads: () => [{ buttons: padButtons }],
+    },
     document: { head, body, createElement: makeEl, getElementById: () => null },
     Date: { now: () => nowMs },
     addEventListener(ev, fn) { if (listeners[ev]) listeners[ev].push(fn); },
     setTimeout,
     clearTimeout,
-    setInterval: () => 0,
+    setInterval: fn => { intervalCbs.push(fn); return intervalCbs.length; },
     clearInterval: () => {},
   };
   win.window = win;
@@ -154,6 +159,8 @@ function createMsgSandbox(opts) {
     advanceTime: ms => { nowMs += ms; },
     inputState: () => inputCurrentState,
     getOrigInputCalled: () => origInputCalled,
+    setPadBtn: (idx, pressed) => { padButtons[idx] = { pressed: !!pressed, value: pressed ? 1 : 0 }; },
+    pollPads: () => { for (const fn of intervalCbs) fn(); },
   };
 }
 
@@ -275,12 +282,28 @@ function testMessageAssistMVAndMZ() {
       sb.sendKey('Enter'); // true -> false
       sb.sendKey('ArrowDown'); // skipStopOnChoice
       sb.sendKey('Enter'); // true -> false
+      sb.sendKey('ArrowDown'); // skipToggleKey (default r2)
+      sb.sendKey('ArrowRight'); // must skip l2 (bound to autoToggleKey) -> select+r1
+      sb.sendKey('ArrowDown'); // autoToggleKey (default l2)
+      sb.sendKey('ArrowRight'); // must skip select+r1 (bound to skipToggleKey) -> select+r2
 
       const pj = JSON.parse(fs.readFileSync(path.join(appDir, 'pocketmz.json'), 'utf8'));
       assert.strictEqual(pj.autoMsgDelayMs, 2500);
       assert.strictEqual(pj.autoMsgDynamic, false);
       assert.strictEqual(pj.skipStopOnChoice, false);
+      assert.strictEqual(pj.skipToggleKey, 'select+r1', 'mutual exclusion must skip l2');
+      assert.strictEqual(pj.autoToggleKey, 'select+r2', 'mutual exclusion must skip select+r1');
       assert.strictEqual(pj.msgMode, undefined, 'runtime msgMode must NEVER be persisted');
+
+      // While menu is open, gamepad toggle keys must be ignored
+      sb.win.PMZ_MSG_ASSIST.setMode('off');
+      sb.setPadBtn(8, true); // Select
+      sb.setPadBtn(7, true); // R2 (autoToggleKey = select+r2)
+      sb.pollPads();
+      assert.strictEqual(sb.win.PMZ_MSG_ASSIST.getMode(), 'off', 'toggle keys ignored while menu is open');
+      sb.setPadBtn(8, false);
+      sb.setPadBtn(7, false);
+      sb.pollPads();
 
       // Fresh boot loads persisted config but resets msgMode to off
       const sb2 = createMsgSandbox({ isMZ, appDir, saveDir });
@@ -289,15 +312,55 @@ function testMessageAssistMVAndMZ() {
         autoMsgDelayMs: 2500,
         autoMsgDynamic: false,
         skipStopOnChoice: false,
+        skipToggleKey: 'select+r1',
+        autoToggleKey: 'select+r2',
       });
+
+      // Edge-trigger & direct switch test on sb2 (skipToggleKey='select+r1', autoToggleKey='select+r2')
+      sb2.setPadBtn(8, true); // Select
+      sb2.setPadBtn(5, true); // R1
+      sb2.pollPads();
+      assert.strictEqual(sb2.win.PMZ_MSG_ASSIST.getMode(), 'skip');
+      // Holding Select+R1 across multiple polls must NOT jitter
+      sb2.pollPads();
+      sb2.pollPads();
+      assert.strictEqual(sb2.win.PMZ_MSG_ASSIST.getMode(), 'skip', 'holding key must not jitter');
+      sb2.setPadBtn(5, false);
+      sb2.pollPads();
+
+      // Direct switch skip -> auto via Select+R2 (btn 8 + btn 7)
+      sb2.setPadBtn(7, true);
+      sb2.pollPads();
+      assert.strictEqual(sb2.win.PMZ_MSG_ASSIST.getMode(), 'auto', 'skip -> auto direct switch');
+      sb2.pollPads();
+      assert.strictEqual(sb2.win.PMZ_MSG_ASSIST.getMode(), 'auto', 'holding Select+R2 must not jitter');
+      sb2.setPadBtn(7, false);
+      sb2.pollPads();
+
+      // Press Select+R2 again -> off
+      sb2.setPadBtn(7, true);
+      sb2.pollPads();
+      assert.strictEqual(sb2.win.PMZ_MSG_ASSIST.getMode(), 'off', 'auto -> off');
+      sb2.setPadBtn(8, false);
+      sb2.setPadBtn(7, false);
+      sb2.pollPads();
     } finally {
       rmrf(dir);
     }
   }
 }
 
+function testBetaToggleKeyContract() {
+  const pmzrun = fs.readFileSync(path.join(REPO, 'beta', 'pmzrun.js'), 'utf8');
+  assert.ok(pmzrun.includes('function checkMsgToggleKey'), 'beta/pmzrun.js must include checkMsgToggleKey');
+  assert.ok(pmzrun.includes("btn === 'righttrigger'"), 'beta must handle R2 trigger/button');
+  assert.ok(pmzrun.includes("btn === 'lefttrigger'"), 'beta must handle L2 trigger/button');
+  assert.ok(pmzrun.includes("if (on && checkMsgToggleKey(a)) return;"), 'beta axis triggers must edge-trigger checkMsgToggleKey');
+}
+
 function main() {
   testMessageAssistMVAndMZ();
+  testBetaToggleKeyContract();
   console.log('[test-message-assist] ALL PASS');
 }
 

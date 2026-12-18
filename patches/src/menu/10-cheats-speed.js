@@ -18,6 +18,13 @@
     let msgMode = "off"; // runtime only ("off" | "auto" | "skip"), never persisted
     const MSG_MODE_ORDER = ["off", "auto", "skip"];
     const MSG_DELAY_OPTS = [800, 1500, 2500, 4000];
+    const MSG_KEY_OPTS = ["r2", "l2", "select+r1", "select+r2", "select+l2", "off"];
+    const normMsgKey = (v, fb) => MSG_KEY_OPTS.includes(v) ? v : fb;
+    set.skipToggleKey = normMsgKey(set.skipToggleKey, "r2");
+    set.autoToggleKey = normMsgKey(set.autoToggleKey, "l2");
+    if (set.skipToggleKey !== "off" && set.skipToggleKey === set.autoToggleKey) {
+        set.autoToggleKey = MSG_KEY_OPTS.find(k => k !== set.skipToggleKey && k !== "off") || "off";
+    }
     let onMsgModeChange = null;
     const setMsgMode = m => {
         const next = (m === "auto" || m === "skip") ? m : "off";
@@ -32,6 +39,20 @@
     const cycleMsgMode = () => {
         const idx = MSG_MODE_ORDER.indexOf(msgMode);
         return setMsgMode(MSG_MODE_ORDER[(idx + 1) % MSG_MODE_ORDER.length]);
+    };
+    const toggleSkipMode = withToast => {
+        const next = setMsgMode(msgMode === "skip" ? "off" : "skip");
+        if (withToast && typeof toast === "function") {
+            toast(next === "skip" ? L.msgSwitchedSkip : L.msgSwitchedOff);
+        }
+        return next;
+    };
+    const toggleAutoMode = withToast => {
+        const next = setMsgMode(msgMode === "auto" ? "off" : "auto");
+        if (withToast && typeof toast === "function") {
+            toast(next === "auto" ? L.msgSwitchedAuto : L.msgSwitchedOff);
+        }
+        return next;
     };
     Object.defineProperty(cheats, "fastForward", {
         enumerable: true,
@@ -264,11 +285,15 @@
         getMode: () => msgMode,
         setMode: setMsgMode,
         cycleMode: cycleMsgMode,
+        toggleSkip: toggleSkipMode,
+        toggleAuto: toggleAutoMode,
         stripMessageCodes,
         getConfig: () => ({
             autoMsgDelayMs: MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500,
             autoMsgDynamic: !!set.autoMsgDynamic,
             skipStopOnChoice: !!set.skipStopOnChoice,
+            skipToggleKey: normMsgKey(set.skipToggleKey, "r2"),
+            autoToggleKey: normMsgKey(set.autoToggleKey, "l2"),
         }),
     };
 

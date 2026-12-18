@@ -84,6 +84,8 @@
         autoMsgDelayLabels: { 800: "速い (0.8s)", 1500: "標準 (1.5s)", 2500: "遅い (2.5s)", 4000: "最遅 (4.0s)" },
         autoMsgDynamic: "文字数で待機調整", skipStopOnChoice: "選択肢で早送り停止",
         msgSkipStoppedChoice: "選択肢のため早送りを停止しました",
+        skipToggleKey: "早送り切替ボタン", autoToggleKey: "オート切替ボタン",
+        msgSwitchedSkip: "会話早送り: オン", msgSwitchedAuto: "オート再生: オン", msgSwitchedOff: "会話補助: オフ",
         fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
         dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
         noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
@@ -151,6 +153,8 @@
         autoMsgDelayLabels: { 800: "Fast (0.8s)", 1500: "Normal (1.5s)", 2500: "Slow (2.5s)", 4000: "Slowest (4.0s)" },
         autoMsgDynamic: "Dynamic text pause", skipStopOnChoice: "Stop skip on choice",
         msgSkipStoppedChoice: "Choice reached: skip stopped",
+        skipToggleKey: "Skip toggle button", autoToggleKey: "Auto toggle button",
+        msgSwitchedSkip: "Dialogue Skip: ON", msgSwitchedAuto: "Auto-Play: ON", msgSwitchedOff: "Dialogue Assist: OFF",
         fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
         dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
         noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
@@ -218,6 +222,8 @@
         autoMsgDelayLabels: { 800: "快 (0.8s)", 1500: "标准 (1.5s)", 2500: "慢 (2.5s)", 4000: "极慢 (4.0s)" },
         autoMsgDynamic: "按字数微调停顿", skipStopOnChoice: "快进遇选项自动停",
         msgSkipStoppedChoice: "遇到选项，已停止对话快进",
+        skipToggleKey: "快进开关实体键", autoToggleKey: "自动播放开关实体键",
+        msgSwitchedSkip: "对话快进: 开", msgSwitchedAuto: "自动播放: 开", msgSwitchedOff: "对话辅助: 关",
         fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
         dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
         noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
@@ -235,7 +241,7 @@
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
     const RS_OPTS = ["screen", "native", "0.75"];
     const normRenderScale = v => (v === "native" || v === "0.75") ? v : "screen";
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, favorites: {} }, diskSet);
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, skipToggleKey: "r2", autoToggleKey: "l2", favorites: {} }, diskSet);
     set.renderScale = normRenderScale(set.renderScale);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
@@ -804,6 +810,13 @@
     let msgMode = "off"; // runtime only ("off" | "auto" | "skip"), never persisted
     const MSG_MODE_ORDER = ["off", "auto", "skip"];
     const MSG_DELAY_OPTS = [800, 1500, 2500, 4000];
+    const MSG_KEY_OPTS = ["r2", "l2", "select+r1", "select+r2", "select+l2", "off"];
+    const normMsgKey = (v, fb) => MSG_KEY_OPTS.includes(v) ? v : fb;
+    set.skipToggleKey = normMsgKey(set.skipToggleKey, "r2");
+    set.autoToggleKey = normMsgKey(set.autoToggleKey, "l2");
+    if (set.skipToggleKey !== "off" && set.skipToggleKey === set.autoToggleKey) {
+        set.autoToggleKey = MSG_KEY_OPTS.find(k => k !== set.skipToggleKey && k !== "off") || "off";
+    }
     let onMsgModeChange = null;
     const setMsgMode = m => {
         const next = (m === "auto" || m === "skip") ? m : "off";
@@ -818,6 +831,20 @@
     const cycleMsgMode = () => {
         const idx = MSG_MODE_ORDER.indexOf(msgMode);
         return setMsgMode(MSG_MODE_ORDER[(idx + 1) % MSG_MODE_ORDER.length]);
+    };
+    const toggleSkipMode = withToast => {
+        const next = setMsgMode(msgMode === "skip" ? "off" : "skip");
+        if (withToast && typeof toast === "function") {
+            toast(next === "skip" ? L.msgSwitchedSkip : L.msgSwitchedOff);
+        }
+        return next;
+    };
+    const toggleAutoMode = withToast => {
+        const next = setMsgMode(msgMode === "auto" ? "off" : "auto");
+        if (withToast && typeof toast === "function") {
+            toast(next === "auto" ? L.msgSwitchedAuto : L.msgSwitchedOff);
+        }
+        return next;
     };
     Object.defineProperty(cheats, "fastForward", {
         enumerable: true,
@@ -1050,11 +1077,15 @@
         getMode: () => msgMode,
         setMode: setMsgMode,
         cycleMode: cycleMsgMode,
+        toggleSkip: toggleSkipMode,
+        toggleAuto: toggleAutoMode,
         stripMessageCodes,
         getConfig: () => ({
             autoMsgDelayMs: MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500,
             autoMsgDynamic: !!set.autoMsgDynamic,
             skipStopOnChoice: !!set.skipStopOnChoice,
+            skipToggleKey: normMsgKey(set.skipToggleKey, "r2"),
+            autoToggleKey: normMsgKey(set.autoToggleKey, "l2"),
         }),
     };
 
@@ -1647,11 +1678,32 @@
         const d = MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500;
         return (L.autoMsgDelayLabels && L.autoMsgDelayLabels[d]) || (d + "ms");
     };
+    const msgKeyLabel = v => {
+        if (v === "off") return L.off;
+        if (v === "select+r1") return "Select+R1";
+        if (v === "select+r2") return "Select+R2";
+        if (v === "select+l2") return "Select+L2";
+        if (v === "l2") return "L2";
+        return "R2";
+    };
+    const cycleMsgKey = (cur, other, d) => {
+        const len = MSG_KEY_OPTS.length;
+        let idx = MSG_KEY_OPTS.indexOf(cur);
+        if (idx < 0) idx = 0;
+        for (let step = 0; step < len; step++) {
+            idx = (idx + (d || 1) + len) % len;
+            const cand = MSG_KEY_OPTS[idx];
+            if (cand === "off" || cand !== other) return cand;
+        }
+        return "off";
+    };
     const msgAssistItems = () => [
         { k: "msgMode", label: L.msgMode, v: msgModeLabel() },
         { k: "autoMsgDelay", label: L.autoMsgDelay, v: msgDelayLabel() },
         { k: "autoMsgDynamic", label: L.autoMsgDynamic, v: set.autoMsgDynamic ? L.on : L.off },
         { k: "skipStopOnChoice", label: L.skipStopOnChoice, v: set.skipStopOnChoice ? L.on : L.off },
+        { k: "skipToggleKey", label: L.skipToggleKey, v: msgKeyLabel(set.skipToggleKey) },
+        { k: "autoToggleKey", label: L.autoToggleKey, v: msgKeyLabel(set.autoToggleKey) },
     ];
     let msgBadge = null;
     const syncMsgBadge = () => {
@@ -2434,6 +2486,12 @@
         } else if (k === "skipStopOnChoice") {
             set.skipStopOnChoice = !set.skipStopOnChoice;
             save("skipStopOnChoice");
+        } else if (k === "skipToggleKey") {
+            set.skipToggleKey = cycleMsgKey(set.skipToggleKey, set.autoToggleKey, d);
+            save("skipToggleKey");
+        } else if (k === "autoToggleKey") {
+            set.autoToggleKey = cycleMsgKey(set.autoToggleKey, set.skipToggleKey, d);
+            save("autoToggleKey");
         }
     };
     const cheatChange = (k, d, isSubmit) => {
@@ -2928,14 +2986,31 @@
     }
     if (!HANDHELD_HOTKEYS && !window.pmz && navigator && typeof navigator.getGamepads === "function") {
         let prevMenuCombo = false, prevQuitCombo = false, prevTitleCombo = false;
+        let prevSkipKey = false, prevAutoKey = false;
+        const isW3CBtn = (g, idx) => !!(g && g.buttons && g.buttons[idx] && (g.buttons[idx].pressed || g.buttons[idx].value > 0.5));
+        const matchW3CKey = (g, k) => {
+            if (!k || k === "off") return false;
+            const selBtn = isW3CBtn(g, 8);
+            if (k === "r2") return !selBtn && isW3CBtn(g, 7);
+            if (k === "l2") return !selBtn && isW3CBtn(g, 6);
+            if (k === "select+r1") return selBtn && isW3CBtn(g, 5);
+            if (k === "select+r2") return selBtn && isW3CBtn(g, 7);
+            if (k === "select+l2") return selBtn && isW3CBtn(g, 6);
+            return false;
+        };
         setInterval(() => {
             let pads;
             try { pads = navigator.getGamepads(); } catch (e) { return; }
             if (!pads) return;
             let menuCombo = false, quitCombo = false, titleCombo = false;
+            let skipNow = false, autoNow = false;
             for (let i = 0; i < pads.length; i++) {
                 const g = pads[i];
                 if (!g || !g.buttons || g.buttons.length < 10) continue;
+                if (!open) {
+                    if (matchW3CKey(g, set.skipToggleKey)) skipNow = true;
+                    if (matchW3CKey(g, set.autoToggleKey)) autoNow = true;
+                }
                 const selBtn = !!(g.buttons[8] && g.buttons[8].pressed);
                 if (!selBtn) continue;
                 if (g.buttons[9] && g.buttons[9].pressed) quitCombo = true;
@@ -2951,10 +3026,15 @@
             } else if (titleCombo && !prevTitleCombo) {
                 if (window.Input) Input.clear();
                 command("title");
+            } else if (!open) {
+                if (skipNow && !prevSkipKey) toggleSkipMode(true);
+                else if (autoNow && !prevAutoKey) toggleAutoMode(true);
             }
             prevQuitCombo = quitCombo;
             prevMenuCombo = menuCombo;
             prevTitleCombo = titleCombo;
+            prevSkipKey = skipNow;
+            prevAutoKey = autoNow;
         }, 80);
     }
 
