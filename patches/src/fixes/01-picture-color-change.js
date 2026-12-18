@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "picture-color-change",
+        engines: ["mv"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PictureColorChange"),
+        apply: () => {
     // ---- PictureColorChange (MV; picture hue / tint) ---------------------------
     //   Its Sprite_Picture#updateBitmap copies every newly shown picture into a new
     //   canvas Bitmap (so the cached image is never tinted in place), even when the
@@ -112,3 +118,5 @@
             }
         };
     }
+        },
+    });

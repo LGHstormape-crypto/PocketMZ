@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "ll-variable-window",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => ["LL_VariableWindow","LL_VariableWindowMV","LL_VariableWindowMV2","LL_VariableWindowMV3"].some(hasPlugin),
+        apply: () => {
     // ---- LL_VariableWindow (MZ) & LL_VariableWindowMV / MV2 / MV3 (MV) ----
     //   1. Avoid 4x full-screen Window bitmaps on Scene_Map init (Rectangle on MZ, w/h on MV)
     //   2. Dirty-check Window_ExVariableWindow.update() -> refresh() to avoid per-frame clear()+drawText()
@@ -108,3 +114,5 @@
         wrappedLlWbInit._pmzLlVarFix = true;
         Window_Base.prototype.initialize = wrappedLlWbInit;
     }
+        },
+    });

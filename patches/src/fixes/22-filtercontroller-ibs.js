@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filtercontroller-ibs",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("FilterControllerMZ") || hasPlugin("InterventionBattleSystem"),
+        apply: () => {
     // ---- FilterControllerMZ: restore Tilemap.Layer batch render when unfiltered + empty updateTKMfilters early exit ----
     if (String((window.process && process.env && process.env.POCKETMZ_FILTER_CTRL_OPT) || "on").toLowerCase() !== "off" &&
         hasPlugin("FilterControllerMZ")) {
@@ -130,3 +136,5 @@
         wrappedSbCreate._pmzIbsDirty = true;
         Scene_Battle.prototype.create = wrappedSbCreate;
     }
+        },
+    });

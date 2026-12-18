@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "sor-minimap-ev-index",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Game_Map && !Game_Map.prototype._pmzFindEv),
+        apply: () => {
     // ---- SoR_MiniMap O(1) event lookup index by _eventId (POCKETMZ_SOR_MINIMAP_FIX=off disables) ----
     // The index lives in a module-level WeakMap (Game_Map -> { m, src, len }), never on $gameMap itself (JsonEx would save it).
     if (String((window.process && process.env && process.env.POCKETMZ_SOR_MINIMAP_FIX) || "on").toLowerCase() !== "off" &&
@@ -43,3 +49,5 @@
             }
         }
     }
+        },
+    });

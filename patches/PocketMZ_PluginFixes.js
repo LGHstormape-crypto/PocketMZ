@@ -4,23 +4,73 @@
  * @author PocketMZ (GPL-3.0-only)
  *
  * @help
- * Each fix only applies when its plugin is present and its parameters are plain values;
- * otherwise the plugin's own code is used unchanged. Plugin files are not modified.
- *
- * ARTM_PlayerSensorMZ (enemy sight, <PsensorF:...> etc.)
- *   Every sensing event rebuilds its view area every frame and calls
- *   isMapPassableEx() for each tile (~400 calls per frame on a map with 10 sensing
- *   monsters). Each call re-parsed plugin parameters (regex + escape expansion) and
- *   rebuilt the region list: ~25 of ~45 ms per frame on the RK3566 -> big maps ran at
- *   40 % speed. Same logic here with the constant parts parsed once; values that use
- *   \V[n] / \S[n] escapes still go through the plugin's own code.
+ * Each fix registers via registerFix({ id, engines, defaultEnabled, detect, apply }).
+ * Per-game overrides in pocketmz.json:
+ *   "pluginFixes": { "disable": ["fix-id"], "enable": ["fix-id"] }
+ * Or via env vars: POCKETMZ_FIXES_DISABLE / POCKETMZ_FIXES_ENABLE (comma-separated).
  */
 
 (() => {
     "use strict";
 
-    const hasPlugin = name => $plugins.some(p => p.name === name && p.status);
+    const hasPlugin = name => Array.isArray(window.$plugins) && $plugins.some(p => p && p.name === name && p.status);
+    const __pmzEnv = (window.process && window.process.env) || {};
+    const __pmzEng = (window.Utils && Utils.RPGMAKER_NAME === "MV") ? "mv" : "mz";
+
+    function __pmzParseList(val) {
+        if (Array.isArray(val)) return val.map(x => String(x || "").trim().toLowerCase()).filter(Boolean);
+        if (typeof val === "string") return val.split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+        return [];
+    }
+
+    function __pmzReadPluginFixesCfg() {
+        const out = { disable: [], enable: [] };
+        const merge = src => {
+            if (!src || typeof src !== "object") return;
+            if (Array.isArray(src.disable)) out.disable.push(...__pmzParseList(src.disable));
+            if (Array.isArray(src.enable)) out.enable.push(...__pmzParseList(src.enable));
+        };
+        try {
+            const req = typeof window.require === "function" ? window.require : (typeof require === "function" ? require : null);
+            if (req) {
+                const fs = req("fs");
+                const path = req("path");
+                const appDir = (typeof nw !== "undefined" && nw && nw.__dirname)
+                    || (window.process && window.process.mainModule && window.process.mainModule.filename
+                        ? path.dirname(window.process.mainModule.filename) : null);
+                if (appDir) {
+                    const cfgPath = path.join(appDir, "pocketmz.json");
+                    if (fs.existsSync(cfgPath)) {
+                        const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+                        if (raw && raw.pluginFixes) merge(raw.pluginFixes);
+                    }
+                }
+            }
+        } catch (_) {}
+        if (globalThis.__pmzPluginFixes && typeof globalThis.__pmzPluginFixes === "object") {
+            merge(globalThis.__pmzPluginFixes);
+        }
+        if (__pmzEnv.POCKETMZ_FIXES_DISABLE) out.disable.push(...__pmzParseList(__pmzEnv.POCKETMZ_FIXES_DISABLE));
+        if (__pmzEnv.POCKETMZ_FIXES_ENABLE) out.enable.push(...__pmzParseList(__pmzEnv.POCKETMZ_FIXES_ENABLE));
+        return {
+            disable: new Set(out.disable),
+            enable: new Set(out.enable),
+        };
+    }
+
+    const __pmzFixes = [];
+    const registerFix = spec => {
+        if (!spec || !spec.id || typeof spec.apply !== "function") return;
+        __pmzFixes.push(spec);
+    };
+    globalThis.__pmzRegisterFix = registerFix;
 // --- module: patches/src/fixes/01-picture-color-change.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "picture-color-change",
+        engines: ["mv"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PictureColorChange"),
+        apply: () => {
     // ---- PictureColorChange (MV; picture hue / tint) ---------------------------
     //   Its Sprite_Picture#updateBitmap copies every newly shown picture into a new
     //   canvas Bitmap (so the cached image is never tinted in place), even when the
@@ -135,7 +185,15 @@
             }
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/02-filter-selectable-items.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filter-selectable-items",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("FilterSelectableItems"),
+        apply: () => {
     // ---- FilterSelectableItems (game data bug, same on PC) --------------------
     //   "SetSelectableItems" restricts the Select Item window to a list of item IDs.
     //   2 of its 71 uses in this game have an empty list (e.g. map 118 EV002, the
@@ -155,7 +213,15 @@
             };
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/03-artm-player-sensor.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "artm-player-sensor",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("ARTM_PlayerSensorMZ"),
+        apply: () => {
     // ---- ARTM_PlayerSensorMZ -------------------------------------------------
     if (hasPlugin("ARTM_PlayerSensorMZ") && Game_CharacterBase.prototype.isMapPassableEx) {
         const P = PluginManager.parameters("ARTM_PlayerSensorMZ");
@@ -332,7 +398,15 @@
             }
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/04-character-picture-manager.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "character-picture-manager",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("CharacterPictureManager"),
+        apply: () => {
     // ---- CharacterPictureManager (triacontane, stand pictures) -----------------
     //   Every frame, for every picture layer of every shown actor, the plugin copies and
     //   reverses the layer's file list and tests each file with 10 new closures, one of
@@ -460,7 +534,15 @@
             }
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/05-panda-resource-preload.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "panda-resource-preload",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PANDA_ResourcePreLoad"),
+        apply: () => {
     // ---- PANDA_ResourcePreLoad (MZ; preloads the audio of every event) --------
     //   Its Game_Interpreter#loadImages calls AudioManager.preloadAudio for every BGM / BGS /
     //   ME / SE an event mentions, and preloadAudio keeps each WebAudio (decoded PCM) in
@@ -483,7 +565,15 @@
             buffer.addLoadListener(() => buffer.destroy());    // the cache keeps the decoded PCM
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/06-apng-picture.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "apng-picture",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("ApngPicture"),
+        apply: () => {
     // ---- ApngPicture / PixiApngAndGif (MZ; startup pre-decode OOM & canvas bloat) -
     //   1) CachePolicy=2 decodes every registered APNG at Scene_Boot (e.g. 31 files,
     //      795 frames, 485 MB raw RGBA -> >740 MB with per-frame <canvas> -> OOM).
@@ -941,7 +1031,15 @@
             Sprite.prototype.update = fastUpdate;
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/07-nuun-state-icons.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "nuun-state-turn",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("NUUN_StateTurn"),
+        apply: () => {
     // ---- NUUN_StateTurn + NUUN_StateIconSideBySide (14.88 MB IconSet clones) -
     //   NUUN_StateTurn.js:275 allocates `new Bitmap(this.bitmap.width, this.bitmap.height)`
     //   for `textSprite` even though updateFrame() only draws a 1-digit turn number inside
@@ -993,7 +1091,15 @@
             return origStateIconUpdateFrame.apply(this, arguments);
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/08-plugin-common-base.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "plugin-common-base",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PluginCommonBase"),
+        apply: () => {
     // ---- PluginCommonBase (per-frame getter regex churn) -----------------------
     //   PluginParam accessors call PluginManagerEx.convertVariables() on every read
     //   (e.g. ApngPicture Sprite.update reading param.FrameCount, PhantomEvent reading
@@ -1088,7 +1194,15 @@
             } catch (e) {}
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/09-passive-skill.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "passive-skill-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PassiveSkill") || hasPlugin("NUUN_PassiveSkill"),
+        apply: () => {
     // ---- PassiveSkill (Game_Actor.enableSkills O(N^2) concat churn) ----------
     //   PassiveSkill.js:624 runs `this._enableSkills.reduce((r, id) => r.concat([$dataSkills[id]]), [])`
     //   on every Game_Actor.traitObjects() call. Cache the resolved array between refreshes.
@@ -1454,7 +1568,15 @@
         wrappedGetPassiveObject._pmzNuunCache = true;
         Game_Actor.prototype.getPassiveObject = wrappedGetPassiveObject;
     }
+        },
+    });
 // --- module: patches/src/fixes/10-phantom-event.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "phantom-event",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PhantomEvent"),
+        apply: () => {
     // ---- PhantomEvent (per-frame party trait scan for every phantom event) ---
     //   Map events with <VisibleDistance> call $gameParty.findVisibleDistanceRate()
     //   for every event on every frame, re-scanning actor.traitObjects() + meta tags.
@@ -1471,7 +1593,15 @@
             return v;
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/11-ll-variable-window.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "ll-variable-window",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => ["LL_VariableWindow","LL_VariableWindowMV","LL_VariableWindowMV2","LL_VariableWindowMV3"].some(hasPlugin),
+        apply: () => {
     // ---- LL_VariableWindow (MZ) & LL_VariableWindowMV / MV2 / MV3 (MV) ----
     //   1. Avoid 4x full-screen Window bitmaps on Scene_Map init (Rectangle on MZ, w/h on MV)
     //   2. Dirty-check Window_ExVariableWindow.update() -> refresh() to avoid per-frame clear()+drawText()
@@ -1582,7 +1712,15 @@
         wrappedLlWbInit._pmzLlVarFix = true;
         Window_Base.prototype.initialize = wrappedLlWbInit;
     }
+        },
+    });
 // --- module: patches/src/fixes/12-tm-name-pop.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "tm-name-pop",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("TMNamePop"),
+        apply: () => {
     // ---- TMNamePop (MV & MZ: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
     if (String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("TMNamePop") && window.Sprite_Character &&
@@ -1650,7 +1788,15 @@
         wrappedUpdateNp._pmzNpFix = true;
         Sprite_Character.prototype.updateNamePop = wrappedUpdateNp;
     }
+        },
+    });
 // --- module: patches/src/fixes/13-111-input-form.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "input-form-111",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("111_InputForm"),
+        apply: () => {
     // ---- 111_InputForm (MV & MZ on β: bridge HTML <input> form to native gamepad Scene_Name) ----
     if (String((window.process && process.env && process.env.POCKETMZ_INPUTFORM_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("111_InputForm") &&
@@ -1839,7 +1985,15 @@
             };
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/14-ftkr-ex-message-window2.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "ftkr-ex-message-window2",
+        engines: ["mv"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("FTKR_ExMessageWindow2"),
+        apply: () => {
     // ---- FTKR_ExMessageWindow2 (MV: skip closed-idle Window_MessageEx updates) ----
     if (Utils.RPGMAKER_NAME === "MV" &&
         String((window.process && process.env && process.env.POCKETMZ_FTKR_MSG_FIX) || "on").toLowerCase() !== "off" &&
@@ -1858,7 +2012,15 @@
         wrappedWmExUpdate._pmzFtkrSkip = true;
         Window_MessageEx.prototype.update = wrappedWmExUpdate;
     }
+        },
+    });
 // --- module: patches/src/fixes/15-dtext-picture.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "dtext-picture",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("DTextPicture"),
+        apply: () => {
     // ---- DTextPicture (MV & MZ: deterministic key + LRU Bitmap cache + canvas release) ----
     if (String((window.process && process.env && process.env.POCKETMZ_DTEXT_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("DTextPicture") &&
@@ -2002,7 +2164,15 @@
             };
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/16-generic-ime.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "generic-ime",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.SceneManager && window.Scene_Name && window.$gameActors),
+        apply: () => {
     // ---- Generic <input>/<textarea> IME bridge -> native gamepad Scene_Name ----
     if (String((window.process && process.env && process.env.POCKETMZ_GENERIC_IME) || "on").toLowerCase() !== "off" &&
         window.SceneManager && window.Scene_Name && window.$gameActors) {
@@ -2139,7 +2309,15 @@
             return true;
         };
     }
+        },
+    });
 // --- module: patches/src/fixes/17-mz-visual-throttle.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "mz-visual-throttle",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.SoR_MiniMap || hasPlugin("MessageSkip")),
+        apply: () => {
     // ---- MZ visual throttle (SoR_MiniMap 15Hz + MessageSkip early exit) ----
     if (String((window.process && process.env && process.env.POCKETMZ_MZ_VISUAL_THROTTLE) || "on").toLowerCase() !== "off") {
         if (window.SoR_MiniMap && SoR_MiniMap.prototype.updateMinimap &&
@@ -2176,7 +2354,15 @@
             Game_Interpreter.prototype.isNeedClearSkip = wrappedNeedClear;
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/18-maplight-sort-cache.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "maplight-sort-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Tilemap && (hasPlugin("MPP_MapLight") || Tilemap.prototype._sortChildren)),
+        apply: () => {
     // ---- MPP_MapLight lossless skip/tint/cache + Tilemap._sortChildren dirty check ----
     // (POCKETMZ_MAPLIGHT_OPT=off or POCKETMZ_MAPLIGHT_CACHE=off disables)
     const _mlOptEnv = String((window.process && process.env && (process.env.POCKETMZ_MAPLIGHT_OPT || process.env.POCKETMZ_MAPLIGHT_CACHE)) || "on").toLowerCase();
@@ -2760,7 +2946,15 @@
             void _origSort;
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/19-sor-minimap-opt.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "sor-minimap-ev-index",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Game_Map && !Game_Map.prototype._pmzFindEv),
+        apply: () => {
     // ---- SoR_MiniMap O(1) event lookup index by _eventId (POCKETMZ_SOR_MINIMAP_FIX=off disables) ----
     // The index lives in a module-level WeakMap (Game_Map -> { m, src, len }), never on $gameMap itself (JsonEx would save it).
     if (String((window.process && process.env && process.env.POCKETMZ_SOR_MINIMAP_FIX) || "on").toLowerCase() !== "off" &&
@@ -2806,7 +3000,15 @@
             }
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/20-mog-party-hud.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "mog-party-hud",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("MOG_PartyHud"),
+        apply: () => {
     // ---- MOG_PartyHud refreshHud state sync (POCKETMZ_MOG_PARTYHUD_FIX=off disables) ----
     if (String((window.process && process.env && process.env.POCKETMZ_MOG_PARTYHUD_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("MOG_PartyHud") && window.PartyHud && PartyHud.prototype.refreshHud &&
@@ -2843,7 +3045,15 @@
             PH.needRefreshHud = wrappedNeedRefresh;
         }
     }
+        },
+    });
 // --- module: patches/src/fixes/21-filter-opt.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filter-opt",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.PIXI && ((PIXI.filters && PIXI.filters.AdvancedBloomFilter) || (PIXI.Container && PIXI.Container.prototype.renderAdvanced && PIXI.filters && PIXI.filters.AlphaFilter))),
+        apply: () => {
     // ---- AdvancedBloomFilter internal compression (POCKETMZ_BLOOM_OPT=off disables) ----
     if (String((window.process && process.env && process.env.POCKETMZ_BLOOM_OPT) || "on").toLowerCase() !== "off" &&
         window.PIXI && PIXI.filters && PIXI.filters.AdvancedBloomFilter &&
@@ -3007,7 +3217,15 @@
         wrappedRenderAdvanced._pmzAlphaSkip = true;
         PIXI.Container.prototype.renderAdvanced = wrappedRenderAdvanced;
     }
+        },
+    });
 // --- module: patches/src/fixes/22-filtercontroller-ibs.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filtercontroller-ibs",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("FilterControllerMZ") || hasPlugin("InterventionBattleSystem"),
+        apply: () => {
     // ---- FilterControllerMZ: restore Tilemap.Layer batch render when unfiltered + empty updateTKMfilters early exit ----
     if (String((window.process && process.env && process.env.POCKETMZ_FILTER_CTRL_OPT) || "on").toLowerCase() !== "off" &&
         hasPlugin("FilterControllerMZ")) {
@@ -3140,7 +3358,15 @@
         wrappedSbCreate._pmzIbsDirty = true;
         Scene_Battle.prototype.create = wrappedSbCreate;
     }
+        },
+    });
 // --- module: patches/src/fixes/23-party-traits-cache.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "darkplasma-party-traits",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("DarkPlasma_ItemWithPartyTraits"),
+        apply: () => {
     // ---- DarkPlasma_ItemWithPartyTraits (v1.0.x: pre-indexed partyTraits cache) ----
     // Original plugin hooks Game_Actor.traitObjects() -> traitObjectsByItem() -> $gameParty.itemsWithPartyTrait()
     // -> $gameParty.allItems(), rebuilding items()+weapons()+armors() via Object.keys().map().filter() on every call.
@@ -3300,7 +3526,15 @@
         wrappedTraitObjectsByItem._pmzPartyTraitsCache = true;
         Game_Actor.prototype.traitObjectsByItem = wrappedTraitObjectsByItem;
     }
+        },
+    });
 // --- module: patches/src/fixes/24-nrp-stateex-cache.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "nrp-stateex-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("NRP_StateEX"),
+        apply: () => {
     // ---- NRP_StateEX: per-battler statesEx() cache with epoch + _states + _statesEx invalidation ----
     // POCKETMZ_NRP_STATEEX_CACHE=off disables.
     if (String((window.process && process.env && process.env.POCKETMZ_NRP_STATEEX_CACHE) || "on").toLowerCase() !== "off" &&
@@ -3395,7 +3629,15 @@
         wrappedStatesEx._pmzNrpStateExCache = true;
         GBB.statesEx = wrappedStatesEx;
     }
+        },
+    });
 // --- module: patches/src/fixes/25-battle-gauge-opt.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "battle-gauge-opt",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Sprite_Gauge && Sprite_Gauge.prototype.redraw),
+        apply: () => {
     // ---- Battle Gauge & LL_ExGaugeDrawing optimization (de-eval + offscreen text layer + time pixel dirty check) ----
     // POCKETMZ_GAUGE_OPT=off disables.
     if (String((window.process && process.env && process.env.POCKETMZ_GAUGE_OPT) || "on").toLowerCase() !== "off" &&
@@ -3909,7 +4151,15 @@
         wrappedRedraw._pmzGaugeOpt = true;
         SG.redraw = wrappedRedraw;
     }
+        },
+    });
 // --- module: patches/src/fixes/26-ll-standing-picture.js ---
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "ll-standing-picture",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("LL_StandingPictureMV") || hasPlugin("LL_StandingPicture"),
+        apply: () => {
     // ---- 26. LL_StandingPictureMV / LL_StandingPicture: skip Scene_Boot mass preload ----
     // LL_StandingPictureMV loads every sPictures entry (up to hundreds of encrypted PNGs)
     // inside Scene_Boot.loadSystemImages, causing 600+ concurrent XHRs and OOM on 1 GB devices.
@@ -3957,4 +4207,66 @@
             console.log("PocketMZ_PluginFixes: LL_StandingPictureMV Scene_Boot preload disabled");
         }
     }
+        },
+    });
+
+    const __pmzCfg = __pmzReadPluginFixesCfg();
+    const __pmzReport = { engine: __pmzEng, applied: [], skipped: [], disabled: [], failed: [] };
+    for (const spec of __pmzFixes) {
+        const id = String(spec.id).toLowerCase();
+        const engines = Array.isArray(spec.engines) ? spec.engines : ["mv", "mz"];
+        if (!engines.includes(__pmzEng)) {
+            __pmzReport.skipped.push(id);
+            continue;
+        }
+        let enabled;
+        if (__pmzCfg.disable.has(id)) {
+            __pmzReport.disabled.push(id);
+            continue;
+        } else if (__pmzCfg.enable.has(id)) {
+            enabled = true;
+        } else {
+            enabled = spec.defaultEnabled !== false;
+        }
+        if (!enabled) {
+            __pmzReport.disabled.push(id);
+            continue;
+        }
+        let okDetect = true;
+        if (typeof spec.detect === "function") {
+            try {
+                okDetect = !!spec.detect();
+            } catch (err) {
+                __pmzReport.failed.push({ id, stage: "detect", error: String(err && err.message ? err.message : err) });
+                try { console.error("[PMZ-FIXES] detect failed:", id, err && err.stack ? err.stack : err); } catch (_) {}
+                continue;
+            }
+        }
+        if (!okDetect) {
+            __pmzReport.skipped.push(id);
+            continue;
+        }
+        try {
+            spec.apply();
+            __pmzReport.applied.push(id);
+        } catch (err) {
+            __pmzReport.failed.push({ id, stage: "apply", error: String(err && err.message ? err.message : err) });
+            try { console.error("[PMZ-FIXES] apply failed:", id, err && err.stack ? err.stack : err); } catch (_) {}
+        }
+    }
+    globalThis.__pmzFixReport = Object.freeze({
+        engine: __pmzReport.engine,
+        applied: Object.freeze(__pmzReport.applied.slice()),
+        skipped: Object.freeze(__pmzReport.skipped.slice()),
+        disabled: Object.freeze(__pmzReport.disabled.slice()),
+        failed: Object.freeze(__pmzReport.failed.slice()),
+    });
+    try {
+        console.log("[PMZ-FIXES] engine=" + __pmzReport.engine
+            + " applied=" + __pmzReport.applied.length
+            + " skipped=" + __pmzReport.skipped.length
+            + " disabled=" + __pmzReport.disabled.length
+            + " failed=" + __pmzReport.failed.length
+            + " ids=[" + __pmzReport.applied.join(",") + "]");
+    } catch (_) {}
 })();

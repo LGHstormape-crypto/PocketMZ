@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "input-form-111",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("111_InputForm"),
+        apply: () => {
     // ---- 111_InputForm (MV & MZ on β: bridge HTML <input> form to native gamepad Scene_Name) ----
     if (String((window.process && process.env && process.env.POCKETMZ_INPUTFORM_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("111_InputForm") &&
@@ -186,3 +192,5 @@
             };
         }
     }
+        },
+    });

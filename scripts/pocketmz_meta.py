@@ -313,6 +313,10 @@ def format_game_override_tags(cfg, lang="zh"):
     km = cfg.get("keyMap")
     if isinstance(km, dict) and len(km) > 0:
         tags.append("已改键位" if is_zh else "Keys")
+    pf = cfg.get("pluginFixes")
+    if isinstance(pf, dict) and ((isinstance(pf.get("disable"), list) and len(pf["disable"]) > 0)
+                                 or (isinstance(pf.get("enable"), list) and len(pf["enable"]) > 0)):
+        tags.append("已调补丁" if is_zh else "Fixes")
     return tags
 
 

@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "darkplasma-party-traits",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("DarkPlasma_ItemWithPartyTraits"),
+        apply: () => {
     // ---- DarkPlasma_ItemWithPartyTraits (v1.0.x: pre-indexed partyTraits cache) ----
     // Original plugin hooks Game_Actor.traitObjects() -> traitObjectsByItem() -> $gameParty.itemsWithPartyTrait()
     // -> $gameParty.allItems(), rebuilding items()+weapons()+armors() via Object.keys().map().filter() on every call.
@@ -157,3 +163,5 @@
         wrappedTraitObjectsByItem._pmzPartyTraitsCache = true;
         Game_Actor.prototype.traitObjectsByItem = wrappedTraitObjectsByItem;
     }
+        },
+    });

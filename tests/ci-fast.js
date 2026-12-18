@@ -83,6 +83,7 @@ function main() {
   }
   execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_meta.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_scrape.py')], { stdio: 'inherit' });
+  execFileSync(py, [path.join(REPO, 'tests/test_bench_regression.py')], { stdio: 'inherit' });
   console.log('[ci-fast] Python selftests OK');
 }
 

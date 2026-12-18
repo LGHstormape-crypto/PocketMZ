@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "character-picture-manager",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("CharacterPictureManager"),
+        apply: () => {
     // ---- CharacterPictureManager (triacontane, stand pictures) -----------------
     //   Every frame, for every picture layer of every shown actor, the plugin copies and
     //   reverses the layer's file list and tests each file with 10 new closures, one of
@@ -125,3 +131,5 @@
             }
         };
     }
+        },
+    });

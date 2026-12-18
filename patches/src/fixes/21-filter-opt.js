@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filter-opt",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.PIXI && ((PIXI.filters && PIXI.filters.AdvancedBloomFilter) || (PIXI.Container && PIXI.Container.prototype.renderAdvanced && PIXI.filters && PIXI.filters.AlphaFilter))),
+        apply: () => {
     // ---- AdvancedBloomFilter internal compression (POCKETMZ_BLOOM_OPT=off disables) ----
     if (String((window.process && process.env && process.env.POCKETMZ_BLOOM_OPT) || "on").toLowerCase() !== "off" &&
         window.PIXI && PIXI.filters && PIXI.filters.AdvancedBloomFilter &&
@@ -161,3 +167,5 @@
         wrappedRenderAdvanced._pmzAlphaSkip = true;
         PIXI.Container.prototype.renderAdvanced = wrappedRenderAdvanced;
     }
+        },
+    });

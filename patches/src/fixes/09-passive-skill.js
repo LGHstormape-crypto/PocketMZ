@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "passive-skill-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PassiveSkill") || hasPlugin("NUUN_PassiveSkill"),
+        apply: () => {
     // ---- PassiveSkill (Game_Actor.enableSkills O(N^2) concat churn) ----------
     //   PassiveSkill.js:624 runs `this._enableSkills.reduce((r, id) => r.concat([$dataSkills[id]]), [])`
     //   on every Game_Actor.traitObjects() call. Cache the resolved array between refreshes.
@@ -363,3 +369,5 @@
         wrappedGetPassiveObject._pmzNuunCache = true;
         Game_Actor.prototype.getPassiveObject = wrappedGetPassiveObject;
     }
+        },
+    });

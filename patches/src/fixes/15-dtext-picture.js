@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "dtext-picture",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("DTextPicture"),
+        apply: () => {
     // ---- DTextPicture (MV & MZ: deterministic key + LRU Bitmap cache + canvas release) ----
     if (String((window.process && process.env && process.env.POCKETMZ_DTEXT_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("DTextPicture") &&
@@ -141,3 +147,5 @@
             };
         }
     }
+        },
+    });

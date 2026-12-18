@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "apng-picture",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("ApngPicture"),
+        apply: () => {
     // ---- ApngPicture / PixiApngAndGif (MZ; startup pre-decode OOM & canvas bloat) -
     //   1) CachePolicy=2 decodes every registered APNG at Scene_Boot (e.g. 31 files,
     //      795 frames, 485 MB raw RGBA -> >740 MB with per-frame <canvas> -> OOM).
@@ -455,3 +461,5 @@
             Sprite.prototype.update = fastUpdate;
         }
     }
+        },
+    });

@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "plugin-common-base",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PluginCommonBase"),
+        apply: () => {
     // ---- PluginCommonBase (per-frame getter regex churn) -----------------------
     //   PluginParam accessors call PluginManagerEx.convertVariables() on every read
     //   (e.g. ApngPicture Sprite.update reading param.FrameCount, PhantomEvent reading
@@ -92,3 +98,5 @@
             } catch (e) {}
         }
     }
+        },
+    });

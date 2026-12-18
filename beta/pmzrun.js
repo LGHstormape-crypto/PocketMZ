@@ -5014,6 +5014,79 @@ async function profLoop() {
 }
 
 // guard (PMZ_GUARD=1): watches the boot. Booted = the scene after Scene_Boot exists; a GL error (read once, they stick until read) or a timeout fails it.
+let _bench = null;
+function _readProcStatusMB(key) {
+  try {
+    const s = fs.readFileSync('/proc/self/status', 'utf8');
+    const m = s.match(new RegExp('^' + key + ':\\s*(\\d+)\\s*kB', 'm'));
+    return m ? +(Number(m[1]) / 1024).toFixed(2) : null;
+  } catch (_) { return null; }
+}
+function _emitBenchMetrics() {
+  if (!_bench || _bench.emitted) return;
+  _bench.emitted = true;
+  const dts = _bench.dts.slice().sort((a, b) => a - b);
+  let avgFps = 0, p01Fps = 0, minFps = 0;
+  if (dts.length) {
+    const sum = dts.reduce((a, b) => a + b, 0);
+    avgFps = +(1000 / (sum / dts.length)).toFixed(2);
+    const p99Dt = dts[Math.min(dts.length - 1, Math.floor(dts.length * 0.99))];
+    const maxDt = dts[dts.length - 1];
+    p01Fps = +(1000 / Math.max(0.1, p99Dt)).toFixed(2);
+    minFps = +(1000 / Math.max(0.1, maxDt)).toFixed(2);
+  }
+  const vmHwm = _readProcStatusMB('VmHWM');
+  const vmRss = _readProcStatusMB('VmRSS');
+  const vmSwap = _readProcStatusMB('VmSwap');
+  const rssSteadyMB = vmRss !== null ? vmRss : +(proc.memoryUsage().rss / 1048576).toFixed(2);
+  const rssPeakMB = vmHwm !== null ? vmHwm : (_bench.rssPeakMB !== null ? _bench.rssPeakMB : rssSteadyMB);
+  const swapPeakMB = _bench.swapPeakMB !== null ? _bench.swapPeakMB : vmSwap;
+  const payload = {
+    engine: MV ? 'mv' : 'mz',
+    bootMs: _bench.bootMs,
+    avgFps,
+    p01Fps,
+    minFps,
+    sampleFrames: dts.length,
+    rssPeakMB,
+    rssSteadyMB,
+    swapPeakMB,
+    jsErrors: otherErrors.length,
+  };
+  console.log('[PMZ-BENCH] ' + JSON.stringify(payload));
+}
+function _startBenchMetrics() {
+  if (proc.env.POCKETMZ_BENCH_METRICS !== '1') return;
+  _bench = { bootMs: null, warmAt: 0, lastIdx: frames.length, dts: [], rssPeakMB: null, swapPeakMB: null, emitted: false };
+  const tStart = nowMs();
+  const autoQuitMs = Number(proc.env.POCKETMZ_BENCH_AUTOQUIT_MS || 0);
+  const iv = setInterval(() => {
+    if (!_bench || _bench.emitted) return clearInterval(iv);
+    const sc = typeof SceneManager !== 'undefined' && SceneManager._scene && SceneManager._scene.constructor && SceneManager._scene.constructor.name;
+    const now = nowMs();
+    if (_bench.bootMs === null && sc && sc !== 'Scene_Boot') {
+      _bench.bootMs = Math.round(proc.uptime() * 1000);
+      _bench.warmAt = now + 3000;
+      _bench.lastIdx = frames.length;
+    }
+    const rss = _readProcStatusMB('VmRSS');
+    if (rss !== null && (_bench.rssPeakMB === null || rss > _bench.rssPeakMB)) _bench.rssPeakMB = rss;
+    const sw = _readProcStatusMB('VmSwap');
+    if (sw !== null && (_bench.swapPeakMB === null || sw > _bench.swapPeakMB)) _bench.swapPeakMB = sw;
+    if (_bench.warmAt && now >= _bench.warmAt) {
+      for (let i = Math.max(1, _bench.lastIdx); i < frames.length; i++) {
+        const dt = frames[i].t - frames[i - 1].t;
+        if (dt > 0 && dt < 2000) _bench.dts.push(dt);
+      }
+      _bench.lastIdx = frames.length;
+    }
+    if (autoQuitMs > 0 && (now - tStart) >= autoQuitMs) {
+      clearInterval(iv);
+      _emitBenchMetrics();
+      finish(0);
+    }
+  }, 500);
+}
 function guardBoot() {
   const t0 = Date.now(), timer = setInterval(() => {
     if (guardFailed) return clearInterval(timer);
@@ -5030,6 +5103,7 @@ function guardBoot() {
 // play mode: the engine runs by itself (Scene_Boot -> title ...); we only wait for the first scene so errors show up in the log
 async function playDrive() {
   if (GUARD) guardBoot();
+  _startBenchMetrics();
   await until(() => typeof SceneManager !== 'undefined' && SceneManager._scene, 120000, 'first scene');
   log('PLAY: first scene ' + SceneManager._scene.constructor.name + ', saves in ' + SAVE_DIR + '; quit with ' + (HANDHELD_HOTKEYS ? 'F2+Start' : 'Select+Start'));
   if (proc.env.PMZ_PROFLOG === '1') profLoop().catch(e => log('profLoop failed', e && e.stack));
@@ -5237,6 +5311,7 @@ function finish(code) {
   try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
   try { if (globalThis.Worker && globalThis.Worker.terminateAll) globalThis.Worker.terminateAll(); } catch (_) {}
   if (_spk) { const ss = _spk.summary(); if (ss) console.log('SPIKE_SUMMARY ' + JSON.stringify(ss)); }
+  if (_bench && !_bench.emitted) _emitBenchMetrics();
   if (PLAY) { console.log('play mode ended, code ' + code + ', input ' + JSON.stringify(inputStats) + ', otherErrors ' + otherErrors.length + (otherErrors.length ? '\n  ' + otherErrors.slice(0, 5).map(x => String(x).split('\n').slice(0, 2).join(' | ').slice(0, 300)).join('\n  ') : '')); try { pmz.shutdown(); } catch (e) {} proc.exit(code); }
   const f = (v, d) => (typeof v === 'number' ? v.toFixed(d === undefined ? 1 : d) : String(v));
   let out = 'pmzrun result (MB unless noted) - plain Node ' + proc.version + ', real PIXI ' + (typeof PIXI !== 'undefined' ? PIXI.VERSION : '?') + ' on pmzrt WebGL1 (' + (glInfo && glInfo.glRenderer) + ', ' + (glInfo && glInfo.glVersion) + ')\n';

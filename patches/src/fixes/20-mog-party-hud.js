@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "mog-party-hud",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("MOG_PartyHud"),
+        apply: () => {
     // ---- MOG_PartyHud refreshHud state sync (POCKETMZ_MOG_PARTYHUD_FIX=off disables) ----
     if (String((window.process && process.env && process.env.POCKETMZ_MOG_PARTYHUD_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("MOG_PartyHud") && window.PartyHud && PartyHud.prototype.refreshHud &&
@@ -34,3 +40,5 @@
             PH.needRefreshHud = wrappedNeedRefresh;
         }
     }
+        },
+    });

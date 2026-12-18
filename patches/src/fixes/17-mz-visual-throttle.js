@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "mz-visual-throttle",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.SoR_MiniMap || hasPlugin("MessageSkip")),
+        apply: () => {
     // ---- MZ visual throttle (SoR_MiniMap 15Hz + MessageSkip early exit) ----
     if (String((window.process && process.env && process.env.POCKETMZ_MZ_VISUAL_THROTTLE) || "on").toLowerCase() !== "off") {
         if (window.SoR_MiniMap && SoR_MiniMap.prototype.updateMinimap &&
@@ -34,3 +40,5 @@
             Game_Interpreter.prototype.isNeedClearSkip = wrappedNeedClear;
         }
     }
+        },
+    });

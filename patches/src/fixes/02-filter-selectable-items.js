@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "filter-selectable-items",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("FilterSelectableItems"),
+        apply: () => {
     // ---- FilterSelectableItems (game data bug, same on PC) --------------------
     //   "SetSelectableItems" restricts the Select Item window to a list of item IDs.
     //   2 of its 71 uses in this game have an empty list (e.g. map 118 EV002, the
@@ -17,3 +23,5 @@
             };
         }
     }
+        },
+    });

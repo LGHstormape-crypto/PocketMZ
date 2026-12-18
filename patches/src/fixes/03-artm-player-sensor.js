@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "artm-player-sensor",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("ARTM_PlayerSensorMZ"),
+        apply: () => {
     // ---- ARTM_PlayerSensorMZ -------------------------------------------------
     if (hasPlugin("ARTM_PlayerSensorMZ") && Game_CharacterBase.prototype.isMapPassableEx) {
         const P = PluginManager.parameters("ARTM_PlayerSensorMZ");
@@ -174,3 +180,5 @@
             }
         }
     }
+        },
+    });

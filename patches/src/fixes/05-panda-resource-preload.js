@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "panda-resource-preload",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PANDA_ResourcePreLoad"),
+        apply: () => {
     // ---- PANDA_ResourcePreLoad (MZ; preloads the audio of every event) --------
     //   Its Game_Interpreter#loadImages calls AudioManager.preloadAudio for every BGM / BGS /
     //   ME / SE an event mentions, and preloadAudio keeps each WebAudio (decoded PCM) in
@@ -20,3 +26,5 @@
             buffer.addLoadListener(() => buffer.destroy());    // the cache keeps the decoded PCM
         };
     }
+        },
+    });

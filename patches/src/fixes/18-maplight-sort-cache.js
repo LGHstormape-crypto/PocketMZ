@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "maplight-sort-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Tilemap && (hasPlugin("MPP_MapLight") || Tilemap.prototype._sortChildren)),
+        apply: () => {
     // ---- MPP_MapLight lossless skip/tint/cache + Tilemap._sortChildren dirty check ----
     // (POCKETMZ_MAPLIGHT_OPT=off or POCKETMZ_MAPLIGHT_CACHE=off disables)
     const _mlOptEnv = String((window.process && process.env && (process.env.POCKETMZ_MAPLIGHT_OPT || process.env.POCKETMZ_MAPLIGHT_CACHE)) || "on").toLowerCase();
@@ -581,3 +587,5 @@
             void _origSort;
         }
     }
+        },
+    });

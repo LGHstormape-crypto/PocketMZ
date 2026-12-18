@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "phantom-event",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("PhantomEvent"),
+        apply: () => {
     // ---- PhantomEvent (per-frame party trait scan for every phantom event) ---
     //   Map events with <VisibleDistance> call $gameParty.findVisibleDistanceRate()
     //   for every event on every frame, re-scanning actor.traitObjects() + meta tags.
@@ -14,3 +20,5 @@
             return v;
         };
     }
+        },
+    });

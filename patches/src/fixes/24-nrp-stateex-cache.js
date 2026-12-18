@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "nrp-stateex-cache",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("NRP_StateEX"),
+        apply: () => {
     // ---- NRP_StateEX: per-battler statesEx() cache with epoch + _states + _statesEx invalidation ----
     // POCKETMZ_NRP_STATEEX_CACHE=off disables.
     if (String((window.process && process.env && process.env.POCKETMZ_NRP_STATEEX_CACHE) || "on").toLowerCase() !== "off" &&
@@ -92,3 +98,5 @@
         wrappedStatesEx._pmzNrpStateExCache = true;
         GBB.statesEx = wrappedStatesEx;
     }
+        },
+    });

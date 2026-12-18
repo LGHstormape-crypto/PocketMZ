@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "ll-standing-picture",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("LL_StandingPictureMV") || hasPlugin("LL_StandingPicture"),
+        apply: () => {
     // ---- 26. LL_StandingPictureMV / LL_StandingPicture: skip Scene_Boot mass preload ----
     // LL_StandingPictureMV loads every sPictures entry (up to hundreds of encrypted PNGs)
     // inside Scene_Boot.loadSystemImages, causing 600+ concurrent XHRs and OOM on 1 GB devices.
@@ -45,3 +51,5 @@
             console.log("PocketMZ_PluginFixes: LL_StandingPictureMV Scene_Boot preload disabled");
         }
     }
+        },
+    });

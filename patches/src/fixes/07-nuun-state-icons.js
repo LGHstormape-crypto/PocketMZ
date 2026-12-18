@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "nuun-state-turn",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("NUUN_StateTurn"),
+        apply: () => {
     // ---- NUUN_StateTurn + NUUN_StateIconSideBySide (14.88 MB IconSet clones) -
     //   NUUN_StateTurn.js:275 allocates `new Bitmap(this.bitmap.width, this.bitmap.height)`
     //   for `textSprite` even though updateFrame() only draws a 1-digit turn number inside
@@ -49,3 +55,5 @@
             return origStateIconUpdateFrame.apply(this, arguments);
         };
     }
+        },
+    });

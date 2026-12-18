@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "tm-name-pop",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => hasPlugin("TMNamePop"),
+        apply: () => {
     // ---- TMNamePop (MV & MZ: per-map Bitmap cache + off-screen skip for Sprite_NamePop) ----
     if (String((window.process && process.env && process.env.POCKETMZ_NAMEPOP_FIX) || "on").toLowerCase() !== "off" &&
         hasPlugin("TMNamePop") && window.Sprite_Character &&
@@ -65,3 +71,5 @@
         wrappedUpdateNp._pmzNpFix = true;
         Sprite_Character.prototype.updateNamePop = wrappedUpdateNp;
     }
+        },
+    });

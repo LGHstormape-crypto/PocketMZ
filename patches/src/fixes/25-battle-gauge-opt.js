@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "battle-gauge-opt",
+        engines: ["mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.Sprite_Gauge && Sprite_Gauge.prototype.redraw),
+        apply: () => {
     // ---- Battle Gauge & LL_ExGaugeDrawing optimization (de-eval + offscreen text layer + time pixel dirty check) ----
     // POCKETMZ_GAUGE_OPT=off disables.
     if (String((window.process && process.env && process.env.POCKETMZ_GAUGE_OPT) || "on").toLowerCase() !== "off" &&
@@ -511,3 +517,5 @@
         wrappedRedraw._pmzGaugeOpt = true;
         SG.redraw = wrappedRedraw;
     }
+        },
+    });

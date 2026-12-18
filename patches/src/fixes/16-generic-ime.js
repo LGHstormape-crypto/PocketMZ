@@ -1,3 +1,9 @@
+    (typeof registerFix === "function" ? registerFix : (s => s.apply()))({
+        id: "generic-ime",
+        engines: ["mv", "mz"],
+        defaultEnabled: true,
+        detect: () => !!(window.SceneManager && window.Scene_Name && window.$gameActors),
+        apply: () => {
     // ---- Generic <input>/<textarea> IME bridge -> native gamepad Scene_Name ----
     if (String((window.process && process.env && process.env.POCKETMZ_GENERIC_IME) || "on").toLowerCase() !== "off" &&
         window.SceneManager && window.Scene_Name && window.$gameActors) {
@@ -134,3 +140,5 @@
             return true;
         };
     }
+        },
+    });
