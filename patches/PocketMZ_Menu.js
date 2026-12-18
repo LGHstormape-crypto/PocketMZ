@@ -79,6 +79,8 @@
         favAdded: "お気に入りに追加しました", favRemoved: "お気に入りから削除しました",
         jumpPageTitle: t => "ページ移動 (1~" + t + ")", curPageLabel: (p, t) => "現在: " + p + " / " + t + " ページ",
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " ページ · 移動",
+        pageBadge: (p, t) => "第 " + p + "/" + t + " 頁",
+        pagerPrev: "[L1 前ページ]", pagerNext: "[次ページ R1]", pagerCenter: (p, t) => p + " / " + t + " 頁",
         pagedKeys: "↑↓ 選択 · L/R長押し快翻 · X ページ指定 · Y お気に入り · B 戻る",
         favsKeys: "↑↓ 選択 · A 実行/移動 · X ページ指定 · Y 削除 · B 戻る",
         fastForward: "会話早送り（選択肢で停止）",
@@ -152,6 +154,8 @@
         favAdded: "Added to favorites", favRemoved: "Removed from favorites",
         jumpPageTitle: t => "Jump to page (1~" + t + ")", curPageLabel: (p, t) => "Current: Page " + p + " / " + t,
         pageJumpHint: (p, t) => "Page " + p + "/" + t + " · Jump",
+        pageBadge: (p, t) => "Page " + p + "/" + t,
+        pagerPrev: "[L1 Prev]", pagerNext: "[Next R1]", pagerCenter: (p, t) => p + " / " + t,
         pagedKeys: "↑↓ Select · Hold L/R Fast Page · X Jump · Y Fav · B Back",
         favsKeys: "↑↓ Select · A Go/Edit · X Jump · Y Remove · B Back",
         fastForward: "Dialogue fast-forward",
@@ -225,6 +229,8 @@
         favAdded: "已加入收藏", favRemoved: "已取消收藏",
         jumpPageTitle: t => "跳转到页码 (1~" + t + ")", curPageLabel: (p, t) => "当前第 " + p + " / " + t + " 页",
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " 页 · 跳页",
+        pageBadge: (p, t) => "第 " + p + "/" + t + " 页",
+        pagerPrev: "[L1 上一页]", pagerNext: "[下一页 R1]", pagerCenter: (p, t) => "第 " + p + " / " + t + " 页",
         pagedKeys: "↑↓ 选择 · L/R长按快翻 · X跳页 · Y收藏 · B返回",
         favsKeys: "↑↓ 选择 · A 直改/跳转 · X跳页 · Y移除 · B返回",
         fastForward: "对话快进（遇选项停）",
@@ -351,7 +357,12 @@
         "#pmzMenu .numbtn{padding:7px 2px;text-align:center;background:#262b38;border:1px solid #353c4f;border-radius:5px;font-size:13px;color:#e8eaf0;cursor:pointer;user-select:none}" +
         "#pmzMenu .numbtn.sel{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:bold}" +
         "#pmzMenu .numbtn.act{background:#2d3b54}" +
-        "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
+        "#pmzMenu .ask{padding:6px 10px;font-size:15px}" +
+        "#pmzMenu .pmz-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}" +
+        "#pmzMenu .pmz-pbtn{flex:1;text-align:center;padding:5px 8px;border-radius:5px;font-size:13px;border:1px solid #4f8cff;background:#263248;color:#fff;cursor:pointer;user-select:none}" +
+        "#pmzMenu .pmz-pbtn.dim{opacity:.38;border-color:#353c4f;background:#1f2531;color:#8b99b0;cursor:default}" +
+        "#pmzMenu .pmz-pind{min-width:96px;text-align:center;font-size:13px;font-weight:bold;color:#f2bd38}" +
+        "#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
 
     const toast = (() => {
         let box = null, timer = null;
@@ -1989,39 +2000,35 @@
             { k: "openDebug", label: L.openDebug, act: true },
         ];
     };
-    // key mapping & sensitivity page: paged 8-row layout (compatible with DS 10 rows & 640x480)
+    // key mapping & sensitivity page: reset first (anti-lockout), then preset/sensitivity, then 12 buttons + stick
     const keyItems = () => [
+        { k: "reset", label: L.reset },
         { k: "_preset", label: L.kmPreset, v: isJpPreset() ? L.kmPresetJp : L.kmPresetDef },
         ...(IS_DS ? [{ k: "touchSens", label: L.touchSens, v: (Number(set.touchSensitivity) || 1.0).toFixed(1) + "x" }] : []),
         { k: "stickDz", label: L.stickDz, v: Math.round((Number(set.stickDeadzone) || 0.25) * 100) + "%" },
         { k: "cursorSpd", label: L.cursorSpd, v: (Number(set.cursorSpeed) || 1.0).toFixed(1) + "x" },
         ...EDIT.map(id => ({ k: id, label: BTN_LABEL[id] || id.toUpperCase(), v: keyLabel(gmap[id]), isBtn: true })),
         { k: "stick", label: L.stick, v: gmap.stick === "mouse" ? L.stickMouse : gmap.stick === "arrows" ? L.stickArrows : L.none },
-        { k: "reset", label: L.reset }
     ];
     const pagedKeyItems = () => {
         const all = keyItems();
-        const cap = 7;
+        const cap = 9;
         const totalPages = Math.max(1, Math.ceil(all.length / cap));
         if (kmpage >= totalPages) kmpage = totalPages - 1;
         if (kmpage < 0) kmpage = 0;
-        const rows = [];
-        if (totalPages > 1) rows.push({ k: "_kmpage", label: L.pageLabel, v: (kmpage + 1) + "/" + totalPages });
-        all.slice(kmpage * cap, (kmpage + 1) * cap).forEach(it => rows.push(it));
-        return { rows, totalPages };
+        const rows = all.slice(kmpage * cap, (kmpage + 1) * cap);
+        return { rows, totalPages, curPage: kmpage };
     };
     const pagedKeyPickItems = () => {
-        const cap = 7;
+        const cap = 9;
         const totalPages = Math.max(1, Math.ceil(KEY_CHOICES.length / cap));
         if (kppage >= totalPages) kppage = totalPages - 1;
         if (kppage < 0) kppage = 0;
-        const rows = [];
-        if (totalPages > 1) rows.push({ k: "_kppage", label: L.pageLabel, v: (kppage + 1) + "/" + totalPages });
-        KEY_CHOICES.slice(kppage * cap, (kppage + 1) * cap).forEach(choice => {
+        const rows = KEY_CHOICES.slice(kppage * cap, (kppage + 1) * cap).map(choice => {
             const cur = gmap[pickBtnId] === choice;
-            rows.push({ k: choice, label: (cur ? "[*] " : "") + keyLabel(choice), isChoice: true });
+            return { k: choice, label: (cur ? "[*] " : "") + keyLabel(choice), isChoice: true };
         });
-        return { rows, totalPages };
+        return { rows, totalPages, curPage: kppage };
     };
     const fixedItems = () => [
         { label: L.dpad, v: L.arrows },
@@ -2231,6 +2238,23 @@
             draw();
             return true;
         }
+        if (page === "keymap") {
+            const { totalPages } = pagedKeyItems();
+            if (totalPages > 1) { kmpage = (kmpage + d + totalPages) % totalPages; draw(); return true; }
+            return false;
+        }
+        if (page === "keymapPick") {
+            const { totalPages } = pagedKeyPickItems();
+            if (totalPages > 1) { kppage = (kppage + d + totalPages) % totalPages; draw(); return true; }
+            return false;
+        }
+        if (page === "backups") {
+            const isMulti = !!(BACKUP_SLOTS.length > 1 && resolveActiveSlot());
+            const pageCap = isMulti ? 7 : 8;
+            const totalPages = Math.max(1, Math.ceil(backups.length / pageCap));
+            if (totalPages > 1) { bpage = (bpage + d + totalPages) % totalPages; draw(); return true; }
+            return false;
+        }
         if (page === "cheats") {
             cheatTab = (cheatTab + (d < 0 ? 3 : 1)) % 4;
             csel = 0;
@@ -2336,6 +2360,44 @@
         }
         box.appendChild(r);
     };
+    const renderPagerBar = (box, h, curPage, totalPages) => {
+        if (!totalPages || totalPages <= 1) return;
+        h.textContent = h.textContent + "  ·  " + L.pageBadge(curPage + 1, totalPages);
+        const bar = document.createElement("div");
+        bar.className = "pmz-pager";
+        if (!bar.dataset) bar.dataset = {};
+        bar.dataset.curPage = String(curPage);
+        bar.dataset.totalPages = String(totalPages);
+        const hasPrev = curPage > 0;
+        const hasNext = curPage < totalPages - 1;
+        const prevBtn = document.createElement("div");
+        prevBtn.className = "pmz-pbtn" + (hasPrev ? "" : " dim");
+        if (!prevBtn.dataset) prevBtn.dataset = {};
+        prevBtn.dataset.pdir = "-1";
+        prevBtn.textContent = L.pagerPrev;
+        prevBtn.onclick = e => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            if (!open || !hasPrev) return;
+            stepPage(-1);
+        };
+        const ind = document.createElement("div");
+        ind.className = "pmz-pind";
+        ind.textContent = L.pagerCenter(curPage + 1, totalPages);
+        const nextBtn = document.createElement("div");
+        nextBtn.className = "pmz-pbtn" + (hasNext ? "" : " dim");
+        if (!nextBtn.dataset) nextBtn.dataset = {};
+        nextBtn.dataset.pdir = "1";
+        nextBtn.textContent = L.pagerNext;
+        nextBtn.onclick = e => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            if (!open || !hasNext) return;
+            stepPage(1);
+        };
+        bar.appendChild(prevBtn);
+        bar.appendChild(ind);
+        bar.appendChild(nextBtn);
+        box.appendChild(bar);
+    };
     const say = (box, t, cls) => { const q = document.createElement("div"); q.className = cls || "ask"; q.textContent = t; box.appendChild(q); };
     const draw = () => {
         if (!layer) return;
@@ -2375,13 +2437,10 @@
                 });
             }
             rows.push({ k: "_create", label: L.snapCreate, act: true });
-            const pageCap = isMulti ? 6 : 8;
+            const pageCap = isMulti ? 7 : 8;
             const totalPages = Math.max(1, Math.ceil(backups.length / pageCap));
             if (bpage >= totalPages) bpage = totalPages - 1;
             if (bpage < 0) bpage = 0;
-            if (totalPages > 1) {
-                rows.push({ k: "_bpage", label: L.pageLabel, v: (bpage + 1) + "/" + totalPages });
-            }
             const slice = backups.slice(bpage * pageCap, (bpage + 1) * pageCap);
             slice.forEach(b => {
                 rows.push({
@@ -2392,7 +2451,7 @@
                     backup: b,
                 });
             });
-            return { rows, totalPages, curSlot, isMulti };
+            return { rows, totalPages, curPage: bpage, curSlot, isMulti };
         };
         if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
             const prompt = page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk)
@@ -2414,7 +2473,7 @@
             say(box, prebuild.text);
             if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
-            const { rows, curSlot, isMulti } = backupRows();
+            const { rows, totalPages, curPage, curSlot, isMulti } = backupRows();
             if (isMulti && curSlot) {
                 say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label, !curSlot.isSameAsSave, curSlot.freeMB), "note");
                 if (curSlot.hostPath) say(box, curSlot.hostPath, "note");
@@ -2425,6 +2484,7 @@
             if (bsel < 0) bsel = 0;
             rows.forEach((it, i) => row(box, it.label, i === bsel, it.v, undefined, i));
             if (!backups.length) say(box, L.noBackups, "note");
+            renderPagerBar(box, h, curPage, totalPages);
         } else if (page === "backupDetail") {
             const infoText = pick ? (snapTagOf(pick) + " " + pick.label + " · " + (pick.summary || L.files(pick.files))) : "";
             say(box, infoText);
@@ -2459,13 +2519,14 @@
             });
         } else if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
-            const { rows } = pagedMenuItems();
+            const { rows, totalPages } = pagedMenuItems();
             if (esel >= rows.length) esel = rows.length - 1;
             if (esel < 0) esel = 0;
             rows.forEach((it, i) => row(list, it.label, i === esel, it.v !== undefined ? (it.act ? it.v : "‹ " + it.v + " ›") : undefined, it.dim ? "dim" : undefined, i, it));
             const s = list.querySelector(".row.sel");
             if (esel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+            if (page !== "actorParams") renderPagerBar(box, h, epage, totalPages);
         } else if (page === "cheats") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             const clist = cheatItems();
@@ -2477,17 +2538,19 @@
         } else if (page === "msgAssist") {
             msgAssistItems().forEach((it, i) => row(box, it.label, i === msel, "‹ " + it.v + " ›", undefined, i));
         } else if (page === "keymap") {
-            const { rows } = pagedKeyItems();
+            const { rows, totalPages, curPage } = pagedKeyItems();
             if (ksel >= rows.length) ksel = rows.length - 1;
             if (ksel < 0) ksel = 0;
             rows.forEach((it, i) => row(box, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
             say(box, L.kmReservedNote, "note");
+            renderPagerBar(box, h, curPage, totalPages);
         } else if (page === "keymapPick") {
-            const { rows } = pagedKeyPickItems();
+            const { rows, totalPages, curPage } = pagedKeyPickItems();
             if (kpsel >= rows.length) kpsel = rows.length - 1;
             if (kpsel < 0) kpsel = 0;
             rows.forEach((it, i) => row(box, it.label, i === kpsel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
             say(box, L.kmReservedNote, "note");
+            renderPagerBar(box, h, curPage, totalPages);
         } else {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);   // compact rows: the main page has too many rows for 480 px otherwise
             items().forEach((it, i) => row(list, it.label, i === sel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
@@ -2547,6 +2610,13 @@
                 if (page === "numpad" && nbtn && nbtn.dataset && nbtn.dataset.nidx !== undefined) {
                     const nidx = parseInt(nbtn.dataset.nidx, 10);
                     if (isFinite(nidx)) { numCur = nidx; numPress(NUM_KEYS()[nidx].k); draw(); }
+                    return;
+                }
+                const pbtn = e.target && e.target.closest ? e.target.closest(".pmz-pbtn") : null;
+                if (pbtn && pbtn.dataset && pbtn.dataset.pdir !== undefined) {
+                    if (!String(pbtn.className || "").includes("dim")) {
+                        stepPage(parseInt(pbtn.dataset.pdir, 10) || 1);
+                    }
                     return;
                 }
                 const el = e.target && e.target.closest ? e.target.closest(".row") : null;
@@ -2752,13 +2822,12 @@
         if (page === "backups") {
             const curSlot = resolveActiveSlot();
             const isMulti = !!(BACKUP_SLOTS.length > 1 && curSlot);
-            const pageCap = isMulti ? 6 : 8;
+            const pageCap = isMulti ? 7 : 8;
             const totalPages = Math.max(1, Math.ceil(backups.length / pageCap));
             if (bpage >= totalPages) bpage = totalPages - 1;
             const bkRows = [];
             if (isMulti) bkRows.push({ k: "_switchVol" });
             bkRows.push({ k: "_create" });
-            if (totalPages > 1) bkRows.push({ k: "_bpage" });
             backups.slice(bpage * pageCap, (bpage + 1) * pageCap).forEach(b => bkRows.push({ k: "backup", backup: b }));
             const rowsLen = bkRows.length;
             if (bsel >= rowsLen) bsel = Math.max(0, rowsLen - 1);
@@ -2776,8 +2845,6 @@
                     save();
                     try { backups = listBackups(); } catch (_) { backups = []; }
                     bpage = 0;
-                } else if (curRow && curRow.k === "_bpage" && totalPages > 1) {
-                    bpage = (bpage + (k === "ArrowLeft" ? totalPages - 1 : 1)) % totalPages;
                 }
             }
             else if (k === "Escape") {
@@ -2795,15 +2862,12 @@
                         createBackupSnapshot("manual", true);
                         backups = listBackups();
                         bpage = 0;
-                        const ntp = Math.max(1, Math.ceil(backups.length / pageCap));
-                        bsel = backups.length ? ((isMulti ? 1 : 0) + 1 + (ntp > 1 ? 1 : 0)) : (isMulti ? 1 : 0);
+                        bsel = backups.length ? (isMulti ? 2 : 1) : (isMulti ? 1 : 0);
                         toast(L.snapCreated);
                     } catch (err) {
                         message = L.failed + ((err && err.message) || err);
                         page = "msg";
                     }
-                } else if (curRow.k === "_bpage") {
-                    bpage = (bpage + 1) % totalPages;
                 } else if (curRow.k === "backup" && curRow.backup) {
                     pick = curRow.backup;
                     bdsel = 0;
@@ -2930,7 +2994,6 @@
             const act = d => {
                 if (!cur) return;
                 const id = cur.k;
-                if (id === "_kmpage") { kmpage = (kmpage + d + totalPages) % totalPages; return; }
                 if (id === "_preset") { toggleKmPreset(); return; }
                 if (id === "touchSens") {
                     const c = TOUCH_SENS_OPTS.includes(Number(set.touchSensitivity)) ? Number(set.touchSensitivity) : 1.0;
@@ -2977,13 +3040,9 @@
             else if (isPagePrevKey(k) || isPageNextKey(k)) {
                 if (totalPages > 1) kppage = (kppage + (isPagePrevKey(k) ? totalPages - 1 : 1)) % totalPages;
             }
-            else if ((k === "ArrowLeft" || k === "ArrowRight") && cur && cur.k === "_kppage" && totalPages > 1) {
-                kppage = (kppage + (k === "ArrowLeft" ? totalPages - 1 : 1)) % totalPages;
-            }
             else if (k === "Escape") page = "keymap";
             else if (isOk(k) && cur) {
-                if (cur.k === "_kppage" && totalPages > 1) kppage = (kppage + 1) % totalPages;
-                else if (cur.isChoice) { setButtonMapping(pickBtnId, cur.k); page = "keymap"; }
+                if (cur.isChoice) { setButtonMapping(pickBtnId, cur.k); page = "keymap"; }
             }
             draw(); return;
         }

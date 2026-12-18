@@ -3480,7 +3480,7 @@ function dualReadDomText(el) {
 }
 
 function dualParseMenuDom() {
-  const res = { title: 'PocketMZ', notes: [], rows: [], selIdx: -1, numcur: '', numdisp: '', numbtns: [], sig: '' };
+  const res = { title: 'PocketMZ', notes: [], rows: [], selIdx: -1, numcur: '', numdisp: '', numbtns: [], pager: null, sig: '' };
   if (typeof doc === 'undefined' || !doc || typeof doc.getElementById !== 'function') return res;
   const layer = doc.getElementById('pmzMenu');
   if (!layer || !layer.children || !layer.children[0]) return res;
@@ -3517,6 +3517,20 @@ function dualParseMenuDom() {
         const fav = ds.fav === '1' ? true : (ds.fav === '0' ? false : null);
         if (sel) res.selIdx = res.rows.length;
         res.rows.push({ lab, val, sel, dim, isPageRow, fav });
+      } else if (cls.includes('pmz-pager')) {
+        const ds = el.dataset || {};
+        const ch = el.children || [];
+        const pCls = String((ch[0] && (ch[0].className != null ? ch[0].className : (ch[0]._attrs && ch[0]._attrs.class))) || '');
+        const nCls = String((ch[2] && (ch[2].className != null ? ch[2].className : (ch[2]._attrs && ch[2]._attrs.class))) || '');
+        res.pager = {
+          cur: parseInt(ds.curPage, 10) || 0,
+          total: parseInt(ds.totalPages, 10) || 1,
+          prevText: ch[0] ? dualReadDomText(ch[0]).trim() : '[L1 上一页]',
+          midText: ch[1] ? dualReadDomText(ch[1]).trim() : '',
+          nextText: ch[2] ? dualReadDomText(ch[2]).trim() : '[下一页 R1]',
+          hasPrev: !pCls.includes('dim'),
+          hasNext: !nCls.includes('dim'),
+        };
       } else if (cls.includes('ask') || cls.includes('note')) {
         const t = dualReadDomText(el).trim();
         if (t) res.notes.push(t);
@@ -3531,7 +3545,7 @@ function dualParseMenuDom() {
   res.liveFocus = (ls && ls.focus) || 'cheat';
   res.focusBanner = (ls && ls.focusBanner) || '';
   res.closeLabel = (ls && ls.closeLabel) || '关闭同显';
-  res.sig = (res.liveSplit ? 'LS:' + res.liveFocus + '|' : '') + res.title + '|' + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + (r.fav === true ? '★' : r.fav === false ? '☆' : '') + r.lab + '=' + r.val).join('|');
+  res.sig = (res.liveSplit ? 'LS:' + res.liveFocus + '|' : '') + res.title + '|' + (res.pager ? (res.pager.cur + '/' + res.pager.total + '|') : '') + res.numcur + '|' + res.numdisp + '|' + res.numbtns.map(b => (b.sel ? '*' : '') + b.text).join(',') + '|' + res.notes.join(';') + '|' + res.rows.map(r => (r.sel ? '*' : '') + (r.dim ? '~' : '') + (r.fav === true ? '★' : r.fav === false ? '☆' : '') + r.lab + '=' + r.val).join('|');
   return res;
 }
 
@@ -3545,10 +3559,14 @@ function dualGetMenuLayout(parsed) {
   const listY0 = 68;
   const barY = DUAL_PANEL_H - 76;
   const hasNotes = !!(parsed && parsed.notes && parsed.notes.length > 0);
-  const listBottom = hasNotes ? (barY - 30) : (barY - 8);
-  const rowH = 60;
+  const hasPager = !!(parsed && parsed.pager && parsed.pager.total > 1);
+  const pagerH = hasPager ? 44 : 0;
+  const pagerY = barY - pagerH - 6;
+  const availBottom = hasPager ? pagerY : barY;
+  const listBottom = hasNotes ? (availBottom - 26) : (availBottom - 6);
+  const rowH = hasPager ? (hasNotes ? 60 : 56) : 60;
   const maxVis = Math.max(1, Math.floor((listBottom - listY0) / rowH));
-  return { listY0, barY, listBottom, rowH, maxVis };
+  return { listY0, barY, pagerY, pagerH, hasPager, listBottom, rowH, maxVis };
 }
 
 function dualHandleMenuTouch(e) {
@@ -3563,6 +3581,17 @@ function dualHandleMenuTouch(e) {
     dualState.menuDownAt = now;
     dualState.menuPageHolding = false;
     const parsed = dualParseMenuDom();
+    const layCheck = dualGetMenuLayout(parsed);
+    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
+      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
+        dualMenuTapKey(33); // PageUp / L1
+      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
+        dualMenuTapKey(34); // PageDown / R1
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
     if (parsed.numbtns.length === 0) {
       const lay = dualGetMenuLayout(parsed);
       if (ty >= lay.listY0 && ty < lay.listBottom) {
@@ -3599,6 +3628,17 @@ function dualHandleMenuTouch(e) {
     dualState.menuDragMoved += Math.abs(dy);
     dualState.menuDragLastY = ty;
     const parsed = dualParseMenuDom();
+    const layCheck = dualGetMenuLayout(parsed);
+    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
+      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
+        dualMenuTapKey(33); // PageUp / L1
+      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
+        dualMenuTapKey(34); // PageDown / R1
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
     const lay = dualGetMenuLayout(parsed);
     const maxScr = Math.max(0, dualState.menuRows.length - lay.maxVis);
     if (ty >= lay.listY0 && ty < lay.barY && maxScr > 0) {
@@ -3640,6 +3680,17 @@ function dualHandleMenuTouch(e) {
       return;
     }
     const parsed = dualParseMenuDom();
+    const layCheck = dualGetMenuLayout(parsed);
+    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
+      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
+        dualMenuTapKey(33); // PageUp / L1
+      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
+        dualMenuTapKey(34); // PageDown / R1
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
     if (parsed.numbtns.length > 0) {
       const cols = 6, gap = 10, x0 = 20, y0 = 194, cellW = Math.floor((DUAL_W - 40 - gap * (cols - 1)) / cols), cellH = 112;
       if (tx >= x0 && hitY >= y0 && hitY < barY) {
@@ -3975,6 +4026,17 @@ function dualNeedsDraw() {
     if (menuNow) {
     if (dualState.mode === 'C') { dualSetMode('A'); return true; }
     const parsed = dualParseMenuDom();
+    const layCheck = dualGetMenuLayout(parsed);
+    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
+      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
+        dualMenuTapKey(33); // PageUp / L1
+      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
+        dualMenuTapKey(34); // PageDown / R1
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
     const lay = dualGetMenuLayout(parsed);
     if (!dualState.menuWasOpen || parsed.sig !== dualState.menuSig) {
       dualState.menuWasOpen = true;
@@ -4122,6 +4184,17 @@ function dualRedrawCanvas() {
 
   if (dualState.menuWasOpen || (typeof isMenuOpen === 'function' && isMenuOpen())) {
     const parsed = dualParseMenuDom();
+    const layCheck = dualGetMenuLayout(parsed);
+    if (layCheck.hasPager && hitY >= layCheck.pagerY && hitY < layCheck.pagerY + layCheck.pagerH) {
+      if (tx < DUAL_W * 0.36 && parsed.pager.hasPrev) {
+        dualMenuTapKey(33); // PageUp / L1
+      } else if (tx > DUAL_W * 0.64 && parsed.pager.hasNext) {
+        dualMenuTapKey(34); // PageDown / R1
+      }
+      dualState.dirty = true;
+      dualState.forceFrames = 3;
+      return;
+    }
     dualState.menuRows = parsed.rows;
     ctx.fillStyle = '#181a20';
     ctx.fillRect(0, 0, W, H);
@@ -4156,9 +4229,11 @@ function dualRedrawCanvas() {
     }
 
     if (parsed.notes.length > 0) {
+      const layN = dualGetMenuLayout(parsed);
+      const noteY = layN.hasPager ? (layN.pagerY - 8) : (H - 92);
       ctx.fillStyle = '#9aa8bf';
       ctx.font = '18px sans-serif';
-      ctx.fillText(parsed.notes[0], 28, H - 92);
+      ctx.fillText(parsed.notes[0], 28, noteY);
     }
 
     if (parsed.numbtns.length > 0) {
@@ -4250,6 +4325,36 @@ function dualRedrawCanvas() {
         if (first + maxVis < parsed.rows.length) ctx.fillText('▼', W - 20, listY0 + maxVis * rowH - 4);
         ctx.textAlign = 'left';
       }
+    }
+
+    const layP = dualGetMenuLayout(parsed);
+    if (layP.hasPager && parsed.pager) {
+      const pg = parsed.pager;
+      const py = layP.pagerY, ph = layP.pagerH;
+      const bw = Math.floor((W - 200) / 2);
+      // Prev button
+      ctx.fillStyle = pg.hasPrev ? '#263248' : '#181c24';
+      ctx.fillRect(20, py, bw, ph);
+      ctx.strokeStyle = pg.hasPrev ? '#4f8cff' : '#2a303f';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(20, py, bw, ph);
+      ctx.fillStyle = pg.hasPrev ? '#ffffff' : '#5c667a';
+      ctx.font = 'bold 19px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pg.prevText, 20 + bw / 2, py + ph / 2 + 7);
+      // Center indicator
+      ctx.fillStyle = '#f2bd38';
+      ctx.font = 'bold 19px sans-serif';
+      ctx.fillText(pg.midText, W / 2, py + ph / 2 + 7);
+      // Next button
+      const nx = W - 20 - bw;
+      ctx.fillStyle = pg.hasNext ? '#263248' : '#181c24';
+      ctx.fillRect(nx, py, bw, ph);
+      ctx.strokeStyle = pg.hasNext ? '#4f8cff' : '#2a303f';
+      ctx.strokeRect(nx, py, bw, ph);
+      ctx.fillStyle = pg.hasNext ? '#ffffff' : '#5c667a';
+      ctx.fillText(pg.nextText, nx + bw / 2, py + ph / 2 + 7);
+      ctx.textAlign = 'left';
     }
 
     const barY = H - 76;

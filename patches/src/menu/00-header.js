@@ -79,6 +79,8 @@
         favAdded: "お気に入りに追加しました", favRemoved: "お気に入りから削除しました",
         jumpPageTitle: t => "ページ移動 (1~" + t + ")", curPageLabel: (p, t) => "現在: " + p + " / " + t + " ページ",
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " ページ · 移動",
+        pageBadge: (p, t) => "第 " + p + "/" + t + " 頁",
+        pagerPrev: "[L1 前ページ]", pagerNext: "[次ページ R1]", pagerCenter: (p, t) => p + " / " + t + " 頁",
         pagedKeys: "↑↓ 選択 · L/R長押し快翻 · X ページ指定 · Y お気に入り · B 戻る",
         favsKeys: "↑↓ 選択 · A 実行/移動 · X ページ指定 · Y 削除 · B 戻る",
         fastForward: "会話早送り（選択肢で停止）",
@@ -152,6 +154,8 @@
         favAdded: "Added to favorites", favRemoved: "Removed from favorites",
         jumpPageTitle: t => "Jump to page (1~" + t + ")", curPageLabel: (p, t) => "Current: Page " + p + " / " + t,
         pageJumpHint: (p, t) => "Page " + p + "/" + t + " · Jump",
+        pageBadge: (p, t) => "Page " + p + "/" + t,
+        pagerPrev: "[L1 Prev]", pagerNext: "[Next R1]", pagerCenter: (p, t) => p + " / " + t,
         pagedKeys: "↑↓ Select · Hold L/R Fast Page · X Jump · Y Fav · B Back",
         favsKeys: "↑↓ Select · A Go/Edit · X Jump · Y Remove · B Back",
         fastForward: "Dialogue fast-forward",
@@ -225,6 +229,8 @@
         favAdded: "已加入收藏", favRemoved: "已取消收藏",
         jumpPageTitle: t => "跳转到页码 (1~" + t + ")", curPageLabel: (p, t) => "当前第 " + p + " / " + t + " 页",
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " 页 · 跳页",
+        pageBadge: (p, t) => "第 " + p + "/" + t + " 页",
+        pagerPrev: "[L1 上一页]", pagerNext: "[下一页 R1]", pagerCenter: (p, t) => "第 " + p + " / " + t + " 页",
         pagedKeys: "↑↓ 选择 · L/R长按快翻 · X跳页 · Y收藏 · B返回",
         favsKeys: "↑↓ 选择 · A 直改/跳转 · X跳页 · Y移除 · B返回",
         fastForward: "对话快进（遇选项停）",
@@ -351,7 +357,12 @@
         "#pmzMenu .numbtn{padding:7px 2px;text-align:center;background:#262b38;border:1px solid #353c4f;border-radius:5px;font-size:13px;color:#e8eaf0;cursor:pointer;user-select:none}" +
         "#pmzMenu .numbtn.sel{background:#4f8cff;border-color:#4f8cff;color:#fff;font-weight:bold}" +
         "#pmzMenu .numbtn.act{background:#2d3b54}" +
-        "#pmzMenu .ask{padding:6px 10px;font-size:15px}#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
+        "#pmzMenu .ask{padding:6px 10px;font-size:15px}" +
+        "#pmzMenu .pmz-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}" +
+        "#pmzMenu .pmz-pbtn{flex:1;text-align:center;padding:5px 8px;border-radius:5px;font-size:13px;border:1px solid #4f8cff;background:#263248;color:#fff;cursor:pointer;user-select:none}" +
+        "#pmzMenu .pmz-pbtn.dim{opacity:.38;border-color:#353c4f;background:#1f2531;color:#8b99b0;cursor:default}" +
+        "#pmzMenu .pmz-pind{min-width:96px;text-align:center;font-size:13px;font-weight:bold;color:#f2bd38}" +
+        "#pmzHint{position:fixed;right:8px;bottom:8px;z-index:30;padding:3px 8px;font:12px sans-serif;color:#fff;background:rgba(0,0,0,.55);border-radius:4px;pointer-events:none}";
 
     const toast = (() => {
         let box = null, timer = null;

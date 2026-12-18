@@ -151,13 +151,38 @@ function testLegacyCompatAndSparseSaveAndConflict() {
       if (isDS) assert.ok(kmText.includes('触控板灵敏度'), 'DS must show touchSensitivity');
       else assert.ok(!kmText.includes('触控板灵敏度'), 'single-screen must hide touchSensitivity');
 
-      // Row 0 is _kmpage, Row 1 is _preset -> toggle JP A<->B preset
+      // Verify keymap index 0 is Reset, page 1 has full 9 rows (matching DS maxVis=9 with note+pager), title badge & pager bar present
+      let kmRows = sb.findRows(sb.body);
+      assert.strictEqual(kmRows.length, 9, 'keymap page 1 must fill all 9 DS slots with zero empty gap');
+      assert.ok(sb.collectTexts(kmRows[0]).join(' ').includes('恢复默认'), 'keymap index 0 must be Reset');
+      assert.ok(kmText.includes('第 1/2 页'), 'title must show page badge');
+      assert.ok(kmText.includes('[L1 上一页]') && kmText.includes('[下一页 R1]'), 'pager bar buttons rendered');
+
+      // Test clicking [下一页 R1] button on pager bar
+      const findByClass = (el, cls) => {
+        const out = [];
+        if (String(el.className || '').split(/\s+/).includes(cls)) out.push(el);
+        for (const c of el.children || []) out.push(...findByClass(c, cls));
+        return out;
+      };
+      const pBtns1 = findByClass(sb.body, 'pmz-pbtn');
+      assert.strictEqual(pBtns1.length, 2);
+      assert.ok(String(pBtns1[0].className).includes('dim'), 'prev button disabled on page 1');
+      assert.ok(!String(pBtns1[1].className).includes('dim'), 'next button enabled on page 1');
+      pBtns1[1].onclick({ stopPropagation() {} });
+      assert.ok(sb.collectTexts(sb.body).join('\n').includes('第 2/2 页'), 'clicking pager next button flips to page 2');
+      const pBtns2 = findByClass(sb.body, 'pmz-pbtn');
+      assert.ok(!String(pBtns2[0].className).includes('dim'), 'prev button enabled on page 2');
+      assert.ok(String(pBtns2[1].className).includes('dim'), 'next button disabled on last page');
+      pBtns2[0].onclick({ stopPropagation() {} }); // back to page 1
+
+      // Row 0 is reset, Row 1 is _preset -> toggle JP A<->B preset
       sb.sendKey('ArrowDown');
       sb.sendKey('Enter');
       let pj = JSON.parse(fs.readFileSync(path.join(appDir, 'pocketmz.json'), 'utf8'));
       assert.deepStrictEqual(pj.keyMap, { a: 'esc', b: 'enter' }, 'sparse keyMap only saves changed keys');
 
-      // Adjust stickDeadzone and cursorSpeed
+      // Adjust touchSensitivity (if DS), stickDeadzone, cursorSpeed
       sb.sendKey('ArrowDown');
       if (isDS) {
         // touchSens: 1.0 -> 1.2
@@ -189,7 +214,6 @@ function testLegacyCompatAndSparseSaveAndConflict() {
       };
 
       // Test L2 remapping migrates autoToggleKey ('l2' -> 'select+l2')
-      sb.sendKey('PageDown');
       if (!sb.findRows(sb.body).some(r => sb.collectTexts(r).join(' ').startsWith('L2'))) {
         sb.sendKey('PageDown');
       }
@@ -197,18 +221,16 @@ function testLegacyCompatAndSparseSaveAndConflict() {
       sb.sendKey('Enter'); // enter keymapPick for L2
       const pickTexts = sb.collectTexts(sb.body).join('\n');
       assert.ok(pickTexts.includes('设置 L2 映射目标'));
-      // Choose first item on page 1 (enter) -> skips _kppage (row 0) -> row 1
-      sb.sendKey('ArrowDown');
+      assert.ok(pickTexts.includes('第 1/3 页'), 'keymapPick shows 3 pages');
+      assert.strictEqual(sb.findRows(sb.body).length, 9, 'keymapPick page 1 fills all 9 DS slots');
+      // Choose first item on page 1 (enter) -> row 0
       sb.sendKey('Enter');
       pj = JSON.parse(fs.readFileSync(path.join(appDir, 'pocketmz.json'), 'utf8'));
       assert.strictEqual(pj.keyMap.l2, 'enter');
       assert.strictEqual(pj.autoToggleKey, 'select+l2', 'conflicting autoToggleKey migrated to select+l2');
 
-      // Reset to defaults clears keyMap and restores sensitivity
-      sb.sendKey('PageDown');
-      if (!sb.findRows(sb.body).some(r => sb.collectTexts(r).join(' ').includes('恢复默认'))) {
-        sb.sendKey('PageDown');
-      }
+      // Reset to defaults (now at index 0 on page 1!)
+      sb.sendKey('PageUp');
       moveToRow('恢复默认');
       sb.sendKey('Enter'); // askReset
       sb.sendKey('ArrowDown'); // Yes
