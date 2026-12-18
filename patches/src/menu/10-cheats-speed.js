@@ -5,15 +5,56 @@
     const MOVE_OPTS = [0, 1, 2];
 
     const cheats = {
-        fastForward: false,
         godMode: false,
         infMp: false,
         dmgMult: 1,
+        oneHit: false,
         expMult: 1,
         goldMult: 1,
         noclip: false,
         moveBoost: 0,
         noEncounter: false,
+    };
+    let msgMode = "off"; // runtime only ("off" | "auto" | "skip"), never persisted
+    const MSG_MODE_ORDER = ["off", "auto", "skip"];
+    const MSG_DELAY_OPTS = [800, 1500, 2500, 4000];
+    let onMsgModeChange = null;
+    const setMsgMode = m => {
+        const next = (m === "auto" || m === "skip") ? m : "off";
+        if (msgMode !== next) {
+            msgMode = next;
+            if (typeof onMsgModeChange === "function") {
+                try { onMsgModeChange(msgMode); } catch (_) {}
+            }
+        }
+        return msgMode;
+    };
+    const cycleMsgMode = () => {
+        const idx = MSG_MODE_ORDER.indexOf(msgMode);
+        return setMsgMode(MSG_MODE_ORDER[(idx + 1) % MSG_MODE_ORDER.length]);
+    };
+    Object.defineProperty(cheats, "fastForward", {
+        enumerable: true,
+        configurable: true,
+        get() { return msgMode === "skip"; },
+        set(v) { setMsgMode(v ? "skip" : "off"); },
+    });
+    const stripMessageCodes = raw => {
+        if (!raw) return "";
+        return String(raw)
+            .replace(/\x1b[A-Za-z]+\[[^\]]*\]/g, "")
+            .replace(/\x1b[\.\|\^\$\!\>\<\{\}\\]/g, "")
+            .replace(/\\[A-Za-z]+\[[^\]]*\]/g, "")
+            .replace(/\\[\.\|\^\$\!\>\<\{\}\\]/g, "")
+            .replace(/\s+/g, "");
+    };
+    const isMenuOpenNow = () => !!(window.PMZ_MENU && typeof PMZ_MENU.state === "function" && PMZ_MENU.state().open);
+    const isNonDialogSceneNow = () => {
+        const s = window.SceneManager && SceneManager._scene;
+        if (!s) return false;
+        if (window.Scene_Name && s instanceof window.Scene_Name) return true;
+        if (window.Scene_MenuBase && s instanceof window.Scene_MenuBase) return true;
+        return false;
     };
 
     // Logic-only speed: multiplies update steps while keeping renderScene 1x per frame.
@@ -80,27 +121,156 @@
     };
     if (window.Window_Message && Window_Message.prototype) {
         const WM = Window_Message.prototype;
-        if (typeof WM.updateShowFast === "function") {
+        if (typeof WM.startMessage === "function" && !WM.startMessage._pmzMsgAssist) {
+            const _startMessage = WM.startMessage;
+            WM.startMessage = function() {
+                const res = _startMessage.apply(this, arguments);
+                let txt = "";
+                try {
+                    if (window.$gameMessage && typeof $gameMessage.allText === "function") txt = $gameMessage.allText();
+                } catch (_) {}
+                this._pmzCharCount = stripMessageCodes(txt).length;
+                this._pmzAutoElapsedMs = 0;
+                this._pmzAutoLastTs = 0;
+                this._pmzSkipWaitFrames = 0;
+                return res;
+            };
+            WM.startMessage._pmzMsgAssist = true;
+        }
+        if (typeof WM.updateShowFast === "function" && !WM.updateShowFast._pmzMsgAssist) {
             const _updateShowFast = WM.updateShowFast;
             WM.updateShowFast = function() {
-                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                if (msgMode === "skip" && !isInteractivePromptActive(this) && !isMenuOpenNow() && !isNonDialogSceneNow()) {
+                    this._showFast = true;
+                    this._lineShowFast = true;
+                    this._waitCount = 0;
+                }
                 return _updateShowFast.apply(this, arguments);
             };
-        } else if (typeof WM.updateMessage === "function") {
+            WM.updateShowFast._pmzMsgAssist = true;
+        } else if (typeof WM.updateMessage === "function" && !WM.updateMessage._pmzMsgAssist) {
             const _updateMessage = WM.updateMessage;
             WM.updateMessage = function() {
-                if (cheats.fastForward && !isInteractivePromptActive(this)) this._showFast = true;
+                if (msgMode === "skip" && !isInteractivePromptActive(this) && !isMenuOpenNow() && !isNonDialogSceneNow()) {
+                    this._showFast = true;
+                    this._lineShowFast = true;
+                    this._waitCount = 0;
+                }
                 return _updateMessage.apply(this, arguments);
             };
+            WM.updateMessage._pmzMsgAssist = true;
         }
-        if (typeof WM.isTriggered === "function") {
+        if (typeof WM.updateWait === "function" && !WM.updateWait._pmzMsgAssist) {
+            const _updateWait = WM.updateWait;
+            WM.updateWait = function() {
+                if (msgMode === "skip" && !isInteractivePromptActive(this) && !isMenuOpenNow() && !isNonDialogSceneNow()) {
+                    this._waitCount = 0;
+                    return false;
+                }
+                return _updateWait.apply(this, arguments);
+            };
+            WM.updateWait._pmzMsgAssist = true;
+        }
+        if (typeof WM.isTriggered === "function" && !WM.isTriggered._pmzMsgAssist) {
             const _isTriggered = WM.isTriggered;
             WM.isTriggered = function() {
-                if (cheats.fastForward && this.pause && !isInteractivePromptActive(this)) return true;
+                if (msgMode === "skip" && this.pause && !isInteractivePromptActive(this) && !isMenuOpenNow() && !isNonDialogSceneNow()) {
+                    return true;
+                }
                 return _isTriggered.apply(this, arguments);
             };
+            WM.isTriggered._pmzMsgAssist = true;
+        }
+        if (typeof WM.updateInput === "function" && !WM.updateInput._pmzMsgAssist) {
+            const _updateInput = WM.updateInput;
+            WM.updateInput = function() {
+                if (msgMode === "skip" && window.Input && typeof Input.isTriggered === "function" && Input.isTriggered("cancel")) {
+                    setMsgMode("off");
+                    this._pmzSkipWaitFrames = 0;
+                    return _updateInput.apply(this, arguments);
+                }
+                if (isMenuOpenNow() || isNonDialogSceneNow()) {
+                    if (msgMode === "skip" && isMenuOpenNow()) setMsgMode("off");
+                    if (msgMode === "auto") this._pmzAutoLastTs = 0;
+                    this._pmzSkipWaitFrames = 0;
+                    return _updateInput.apply(this, arguments);
+                }
+                if (isInteractivePromptActive(this)) {
+                    this._pmzAutoElapsedMs = 0;
+                    this._pmzAutoLastTs = 0;
+                    this._pmzSkipWaitFrames = 0;
+                    const isChoice = !!((window.$gameMessage && typeof $gameMessage.isChoice === "function" && $gameMessage.isChoice()) ||
+                        (this._choiceWindow && this._choiceWindow.active) ||
+                        (this._choiceListWindow && this._choiceListWindow.active));
+                    if (msgMode === "skip" && set.skipStopOnChoice && isChoice) {
+                        setMsgMode("off");
+                        if (typeof toast === "function") toast(L.msgSkipStoppedChoice);
+                    }
+                    return _updateInput.apply(this, arguments);
+                }
+                const handled = _updateInput.apply(this, arguments);
+                if (handled) {
+                    this._pmzAutoElapsedMs = 0;
+                    this._pmzAutoLastTs = 0;
+                    this._pmzSkipWaitFrames = 0;
+                    return true;
+                }
+                if (this.pause) {
+                    if (msgMode === "skip") {
+                        this._pmzSkipWaitFrames = (this._pmzSkipWaitFrames || 0) + 1;
+                        if (this._pmzSkipWaitFrames >= 2) {
+                            this._pmzSkipWaitFrames = 0;
+                            this.pause = false;
+                            if (!this._textState && typeof this.terminateMessage === "function") {
+                                this.terminateMessage();
+                            }
+                            return true;
+                        }
+                    } else if (msgMode === "auto") {
+                        const now = Date.now();
+                        if (!this._pmzAutoLastTs) {
+                            this._pmzAutoLastTs = now;
+                        } else {
+                            if (now > this._pmzAutoLastTs) {
+                                this._pmzAutoElapsedMs = (this._pmzAutoElapsedMs || 0) + (now - this._pmzAutoLastTs);
+                            }
+                            this._pmzAutoLastTs = now;
+                        }
+                        const rawDelay = Number(set.autoMsgDelayMs);
+                        const base = MSG_DELAY_OPTS.includes(rawDelay) ? rawDelay : 1500;
+                        const dyn = set.autoMsgDynamic ? ((this._pmzCharCount || 0) * 35) : 0;
+                        const target = Math.min(5000, base + dyn);
+                        if ((this._pmzAutoElapsedMs || 0) >= target) {
+                            this._pmzAutoElapsedMs = 0;
+                            this._pmzAutoLastTs = 0;
+                            this.pause = false;
+                            if (!this._textState && typeof this.terminateMessage === "function") {
+                                this.terminateMessage();
+                            }
+                            return true;
+                        }
+                    }
+                } else {
+                    this._pmzAutoElapsedMs = 0;
+                    this._pmzAutoLastTs = 0;
+                    this._pmzSkipWaitFrames = 0;
+                }
+                return false;
+            };
+            WM.updateInput._pmzMsgAssist = true;
         }
     }
+    window.PMZ_MSG_ASSIST = {
+        getMode: () => msgMode,
+        setMode: setMsgMode,
+        cycleMode: cycleMsgMode,
+        stripMessageCodes,
+        getConfig: () => ({
+            autoMsgDelayMs: MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500,
+            autoMsgDynamic: !!set.autoMsgDynamic,
+            skipStopOnChoice: !!set.skipStopOnChoice,
+        }),
+    };
 
     // Battle & survival hooks
     if (window.Game_Battler && Game_Battler.prototype) {

@@ -77,8 +77,38 @@
         writeGptk();
     };
 
-    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | backupDetail | keymap | askQuit | askRestore | askDelete | askReset | msg | prebuild
-    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, bpage = 0, bdsel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
+    // pages: main | cheats | numpad | vars | switches | items | favs | actors | actorParams | backups | backupDetail | msgAssist | keymap | askQuit | askRestore | askDelete | askReset | msg | prebuild
+    let layer = null, sel = 0, page = "main", askYes = false, bsel = 0, bpage = 0, bdsel = 0, msel = 0, ksel = 0, csel = 0, cheatTab = 0, backups = [], pick = null, message = "";
+    const msgModeLabel = () => msgMode === "auto" ? L.msgAuto : msgMode === "skip" ? L.msgSkip : L.msgOff;
+    const msgDelayLabel = () => {
+        const d = MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500;
+        return (L.autoMsgDelayLabels && L.autoMsgDelayLabels[d]) || (d + "ms");
+    };
+    const msgAssistItems = () => [
+        { k: "msgMode", label: L.msgMode, v: msgModeLabel() },
+        { k: "autoMsgDelay", label: L.autoMsgDelay, v: msgDelayLabel() },
+        { k: "autoMsgDynamic", label: L.autoMsgDynamic, v: set.autoMsgDynamic ? L.on : L.off },
+        { k: "skipStopOnChoice", label: L.skipStopOnChoice, v: set.skipStopOnChoice ? L.on : L.off },
+    ];
+    let msgBadge = null;
+    const syncMsgBadge = () => {
+        const showBadge = (msgMode === "auto" || msgMode === "skip") && !open;
+        if (!showBadge) {
+            if (msgBadge) { msgBadge.hidden = true; msgBadge.textContent = ""; }
+            return;
+        }
+        if (!msgBadge && document && document.body) {
+            msgBadge = document.createElement("div");
+            msgBadge.id = "pmzMsgBadge";
+            msgBadge.style.cssText = "position:fixed;right:8px;top:8px;z-index:35;padding:2px 8px;font:bold 12px monospace,sans-serif;color:#fff;background:rgba(0,0,0,0.55);border-radius:4px;pointer-events:none";
+            document.body.appendChild(msgBadge);
+        }
+        if (msgBadge) {
+            msgBadge.textContent = msgMode === "auto" ? "[AUTO]" : "[SKIP]";
+            msgBadge.hidden = false;
+        }
+    };
+    onMsgModeChange = () => { syncMsgBadge(); };
     let r1Held = false, numStr = "", numCur = 0, numCfg = null;
     let esel = 0, epage = 0, varFilter = "common", swFilter = "all", itemCat = 0, selActorIdx = 0, actorBackPage = "actors";
     const PAGE_SIZE = 8;
@@ -219,6 +249,8 @@
         { k: "keymap", label: L.keymap },
         ...(window.PMZ_IMG && PMZ_IMG.prebuild ? [{ k: "prebuild", label: L.prebuild }] : []),
         { k: "backups", label: L.backups },
+        { k: "msgMode", label: L.msgMode, v: msgModeLabel() },
+        { k: "msgAssist", label: L.msgAssist },
         { k: "quit", label: L.quit }
     ];
     const cheatItems = () => {
@@ -238,7 +270,7 @@
         if (cheatTab === 1) return [
             head,
             { k: "speed", label: L.speed, v: "×" + speed },
-            { k: "fastForward", label: L.fastForward, v: cheats.fastForward ? L.on : L.off },
+            { k: "msgMode", label: L.msgMode, v: msgModeLabel() },
         ];
         if (cheatTab === 2) return [
             head,
@@ -554,6 +586,7 @@
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "backupDetail") bdsel = idx;
+                else if (page === "msgAssist") msel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") askYes = idx === 1;
                 if (opts && opts.isPageRow) { openJumpPageNumpad(); return; }
                 onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
@@ -591,6 +624,7 @@
             : page === "actors" || page === "actorParams" ? L.actorEdit
             : page === "cheats" ? L.cheats
             : page === "backups" || page === "backupDetail" || page === "askRestore" || page === "askDelete" ? L.backups
+            : page === "msgAssist" ? L.msgAssist
             : page === "keymap" || page === "askReset" ? L.keymap
             : L.title;
         box.appendChild(h);
@@ -712,6 +746,8 @@
             const s = list.querySelector(".row.sel");
             if (csel === 0) list.scrollTop = 0;
             else if (s && s.scrollIntoView) s.scrollIntoView({ block: "nearest" });
+        } else if (page === "msgAssist") {
+            msgAssistItems().forEach((it, i) => row(box, it.label, i === msel, "‹ " + it.v + " ›", undefined, i));
         } else if (page === "keymap") {
             const list = document.createElement("div"); list.className = "list"; box.appendChild(list);
             keyItems().forEach((it, i) => row(list, it.label, i === ksel, it.v !== undefined ? "‹ " + it.v + " ›" : undefined, undefined, i));
@@ -791,15 +827,16 @@
                 else if (page === "keymap") ksel = idx;
                 else if (page === "backups") bsel = idx;
                 else if (page === "backupDetail") bdsel = idx;
+                else if (page === "msgAssist") msel = idx;
                 else if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") askYes = idx === 1;
                 onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
             });
             document.body.appendChild(layer);
         }
-        open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); draw();
+        open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
-    const hide = () => { stopPageRepeat(); open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    const hide = () => { stopPageRepeat(); open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); syncMsgBadge(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
     const cycleOpt = (arr, cur, d) => {
         const i = arr.indexOf(cur);
         return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
@@ -821,10 +858,25 @@
         else if (k === "showCheats") { set.showCheats = !set.showCheats; save("showCheats"); if (!set.showCheats) { liveSplitActive = false; } syncLiveSplit(); }
         else if (k === "dsQuickBar" && IS_DS) { set.dsQuickBar = !set.dsQuickBar; save("dsQuickBar"); syncLiveSplit(); }
         else if (k === "dsLiveSplit" && IS_DS) { set.dsLiveSplit = !set.dsLiveSplit; save("dsLiveSplit"); }
+        else if (k === "msgMode") {
+            const idx = MSG_MODE_ORDER.indexOf(msgMode);
+            setMsgMode(MSG_MODE_ORDER[(idx + (d || 1) + MSG_MODE_ORDER.length) % MSG_MODE_ORDER.length]);
+        } else if (k === "autoMsgDelay") {
+            const cur = MSG_DELAY_OPTS.includes(Number(set.autoMsgDelayMs)) ? Number(set.autoMsgDelayMs) : 1500;
+            set.autoMsgDelayMs = cycleOpt(MSG_DELAY_OPTS, cur, d);
+            save("autoMsgDelayMs");
+        } else if (k === "autoMsgDynamic") {
+            set.autoMsgDynamic = !set.autoMsgDynamic;
+            save("autoMsgDynamic");
+        } else if (k === "skipStopOnChoice") {
+            set.skipStopOnChoice = !set.skipStopOnChoice;
+            save("skipStopOnChoice");
+        }
     };
     const cheatChange = (k, d, isSubmit) => {
         if (k === "_tab") { cheatTab = (cheatTab + (d || 1) + 4) % 4; csel = 0; }
         else if (k === "speed") speed = cycleOpt(SPEED_OPTS, speed, d);
+        else if (k === "msgMode") change("msgMode", d);
         else if (k === "fastForward") cheats.fastForward = !cheats.fastForward;
         else if (k === "godMode") cheats.godMode = !cheats.godMode;
         else if (k === "infMp") cheats.infMp = !cheats.infMp;
@@ -1122,6 +1174,15 @@
             }
             draw(); return;
         }
+        if (page === "msgAssist") {
+            const list = msgAssistItems();
+            if (k === "ArrowUp") msel = (msel + list.length - 1) % list.length;
+            else if (k === "ArrowDown") msel = (msel + 1) % list.length;
+            else if (k === "ArrowLeft" || k === "ArrowRight") change(list[msel].k, k === "ArrowLeft" ? -1 : 1);
+            else if (k === "Escape") page = "main";
+            else if (isOk(k)) change(list[msel].k, 1);
+            draw(); return;
+        }
         if (page === "keymap") {
             const list = keyItems();
             const act = d => {
@@ -1157,6 +1218,7 @@
             else if (it === "keymap") { ksel = 0; page = "keymap"; }
             else if (it === "prebuild") { startPrebuild(); page = "prebuild"; }
             else if (it === "backups") { try { backups = listBackups(); } catch (err) { backups = []; } bpage = 0; bsel = 0; page = "backups"; }
+            else if (it === "msgAssist") { msel = 0; page = "msgAssist"; }
             else change(it, 1);
         }
         draw();

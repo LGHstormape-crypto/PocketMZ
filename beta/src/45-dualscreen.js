@@ -709,8 +709,13 @@ function dualTriggerQuickA(idx) {
     const next = cur >= 4 ? 1 : cur + 1;
     if (typeof cheatsApi.setSpeed === 'function') cheatsApi.setSpeed(next);
     dualState.speed = next;
-  } else if (idx === 1 && cheatsApi.state) {
-    cheatsApi.state.fastForward = !cheatsApi.state.fastForward;
+  } else if (idx === 1) {
+    const msgApi = globalThis.PMZ_MSG_ASSIST || (globalThis.window && globalThis.window.PMZ_MSG_ASSIST);
+    if (msgApi && typeof msgApi.cycleMode === 'function') {
+      msgApi.cycleMode();
+    } else if (cheatsApi.state) {
+      cheatsApi.state.fastForward = !cheatsApi.state.fastForward;
+    }
   } else if (idx === 2 && cheatsApi.state) {
     cheatsApi.state.godMode = !cheatsApi.state.godMode;
   } else if (idx === 3 && cheatsApi.state) {
@@ -1653,14 +1658,16 @@ function dualRedrawCanvas() {
     const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
     const cState = cheatsApi && cheatsApi.state;
     const cSpd = cheatsApi && typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : dualState.speed;
+    const msgApi = globalThis.PMZ_MSG_ASSIST || (globalThis.window && globalThis.window.PMZ_MSG_ASSIST);
+    const mMode = msgApi && typeof msgApi.getMode === 'function' ? msgApi.getMode() : ((cState && cState.fastForward) ? 'skip' : 'off');
     const qLabels = [
       '倍速: ' + cSpd + 'x',
-      '快进: ' + (cState && cState.fastForward ? '开' : '关'),
+      mMode === 'auto' ? '对话: AUTO' : mMode === 'skip' ? '对话: SKIP' : '对话: 关',
       '无敌: ' + (cState && cState.godMode ? '开' : '关'),
       '穿墙: ' + (cState && cState.noclip ? '开' : '关'),
       '满状态',
     ];
-    const qActive = [cSpd > 1, !!(cState && cState.fastForward), !!(cState && cState.godMode), !!(cState && cState.noclip), false];
+    const qActive = [cSpd > 1, mMode !== 'off', !!(cState && cState.godMode), !!(cState && cState.noclip), false];
     for (let i = 0; i < DUAL_BTN_COUNT; i++) {
       const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
       const on = qActive[i] || dualState.quickTouchBtn === i;

@@ -77,7 +77,14 @@
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " ページ · 移動",
         pagedKeys: "↑↓ 選択 · L/R長押し快翻 · X ページ指定 · Y お気に入り · B 戻る",
         favsKeys: "↑↓ 選択 · A 実行/移動 · X ページ指定 · Y 削除 · B 戻る",
-        fastForward: "会話早送り（選択肢で停止）", fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
+        fastForward: "会話早送り（選択肢で停止）",
+        msgMode: "会話モード", msgAssist: "会話送り・オート設定",
+        msgOff: "オフ", msgAuto: "オート", msgSkip: "早送り",
+        autoMsgDelay: "オート速度",
+        autoMsgDelayLabels: { 800: "速い (0.8s)", 1500: "標準 (1.5s)", 2500: "遅い (2.5s)", 4000: "最遅 (4.0s)" },
+        autoMsgDynamic: "文字数で待機調整", skipStopOnChoice: "選択肢で早送り停止",
+        msgSkipStoppedChoice: "選択肢のため早送りを停止しました",
+        fullHeal: "全員全回復（HP/MP/TP）", godMode: "無敵モード", infMp: "MP 消費なし",
         dmgMult: "与ダメージ倍率", oneHit: "一撃必殺", expMult: "獲得経験値倍率", goldMult: "獲得金額倍率",
         noclip: "すり抜け（壁抜け）", moveBoost: "移動速度アップ", moveNormal: "標準", noEncounter: "エンカウント無効",
         forceSave: "どこでもセーブ", openDebug: "スイッチ/変数デバッグ",
@@ -137,7 +144,14 @@
         pageJumpHint: (p, t) => "Page " + p + "/" + t + " · Jump",
         pagedKeys: "↑↓ Select · Hold L/R Fast Page · X Jump · Y Fav · B Back",
         favsKeys: "↑↓ Select · A Go/Edit · X Jump · Y Remove · B Back",
-        fastForward: "Dialogue fast-forward", fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
+        fastForward: "Dialogue fast-forward",
+        msgMode: "Dialogue mode", msgAssist: "Dialogue Skip & Auto",
+        msgOff: "Off", msgAuto: "Auto", msgSkip: "Skip",
+        autoMsgDelay: "Auto-play speed",
+        autoMsgDelayLabels: { 800: "Fast (0.8s)", 1500: "Normal (1.5s)", 2500: "Slow (2.5s)", 4000: "Slowest (4.0s)" },
+        autoMsgDynamic: "Dynamic text pause", skipStopOnChoice: "Stop skip on choice",
+        msgSkipStoppedChoice: "Choice reached: skip stopped",
+        fullHeal: "Full restore (HP/MP/TP)", godMode: "God mode", infMp: "Infinite MP",
         dmgMult: "Damage multiplier", oneHit: "One-hit kill", expMult: "EXP multiplier", goldMult: "Gold multiplier",
         noclip: "Pass through walls", moveBoost: "Move speed boost", moveNormal: "Normal", noEncounter: "Disable encounters",
         forceSave: "Force save anywhere", openDebug: "Open switch/var debug",
@@ -197,7 +211,14 @@
         pageJumpHint: (p, t) => "第 " + p + "/" + t + " 页 · 跳页",
         pagedKeys: "↑↓ 选择 · L/R长按快翻 · X跳页 · Y收藏 · B返回",
         favsKeys: "↑↓ 选择 · A 直改/跳转 · X跳页 · Y移除 · B返回",
-        fastForward: "对话快进（遇选项停）", fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
+        fastForward: "对话快进（遇选项停）",
+        msgMode: "对话模式", msgAssist: "对话快进与自动播放",
+        msgOff: "关闭", msgAuto: "自动播放", msgSkip: "对话快进",
+        autoMsgDelay: "自动播放速度",
+        autoMsgDelayLabels: { 800: "快 (0.8s)", 1500: "标准 (1.5s)", 2500: "慢 (2.5s)", 4000: "极慢 (4.0s)" },
+        autoMsgDynamic: "按字数微调停顿", skipStopOnChoice: "快进遇选项自动停",
+        msgSkipStoppedChoice: "遇到选项，已停止对话快进",
+        fullHeal: "全员满 HP/MP/TP", godMode: "无敌模式", infMp: "无限 MP",
         dmgMult: "伤害倍率", oneHit: "一击必杀", expMult: "经验倍率", goldMult: "金币倍率",
         noclip: "穿墙模式", moveBoost: "移速提升", moveNormal: "原速", noEncounter: "禁用随机遇敌",
         forceSave: "随时强制存档", openDebug: "打开开关/变量调试",
@@ -214,7 +235,7 @@
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
     const RS_OPTS = ["screen", "native", "0.75"];
     const normRenderScale = v => (v === "native" || v === "0.75") ? v : "screen";
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", favorites: {} }, diskSet);
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, favorites: {} }, diskSet);
     set.renderScale = normRenderScale(set.renderScale);
     const DISP_OPTS = ["fit", "cover", "integer"];
     const DISP_LABELS = { fit: () => L.dispFit, cover: () => L.dispCover, integer: () => L.dispInteger };
