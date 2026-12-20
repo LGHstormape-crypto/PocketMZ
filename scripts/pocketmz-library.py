@@ -498,6 +498,18 @@ def main():
                 entry["cover1"] = cover(web, system, system.get("title1Name"), "titles1",
                                         os.path.join(OUT, "covers", gid + "-1.png"))
                 entry["cover2"] = None
+            mf_path = os.path.join(canon_gdir, "pocketmz.manifest.json")
+            if os.path.isfile(mf_path):
+                mf = read_json(mf_path)
+                if isinstance(mf, dict):
+                    entry["converted"] = True
+                    if mf.get("rating") in ("green", "yellow", "red"):
+                        entry["rating"] = mf["rating"]
+                    if isinstance(mf.get("recommended"), dict):
+                        entry["recommended"] = {
+                            "runtime": mf["recommended"].get("runtime"),
+                            "renderScale": mf["recommended"].get("renderScale"),
+                        }
             games.append(entry)
     sync_res = sync_rpgmz_launchers(games)
     # Also surface stale .rpgmz launchers whose original game folder is gone (only in ES .rpgmz sync mode)

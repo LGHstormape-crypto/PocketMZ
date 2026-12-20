@@ -80,6 +80,10 @@ class App:
         self.v_out = tk.StringVar(value=str(cfg.get("out", "")))
         self.v_dry = tk.BooleanVar(value=False)
         self.v_keep = tk.BooleanVar(value=bool(cfg.get("keep_runtime", False)))
+        self.v_decrypt = tk.BooleanVar(value=bool(cfg.get("decrypt", True)))
+        self.v_fixcase = tk.BooleanVar(value=bool(cfg.get("fix_case", True)))
+        self.v_manifest = tk.BooleanVar(value=bool(cfg.get("manifest", True)))
+        self.v_downscale = tk.BooleanVar(value=bool(cfg.get("downscale_images", False)))
         self.v_video = tk.BooleanVar(value=bool(cfg.get("video", False)) and self.ffmpeg_ok)
         vh = cfg.get("video_height", "480")
         self.v_vmode = tk.StringVar(value="480" if str(vh) == "480" else "720" if str(vh) == "720" else "custom")
@@ -133,7 +137,15 @@ class App:
         ttk.Checkbutton(fopt, text="只检查（不解压、不移动、不发送）", variable=self.v_dry).grid(
             row=0, column=0, columnspan=5, sticky="w")
         ttk.Checkbutton(fopt, text="保留 Windows 运行时文件", variable=self.v_keep).grid(
-            row=1, column=0, columnspan=5, sticky="w")
+            row=1, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(fopt, text="离线解密", variable=self.v_decrypt).grid(
+            row=1, column=2, sticky="w")
+        ttk.Checkbutton(fopt, text="大小写对齐", variable=self.v_fixcase).grid(
+            row=1, column=3, sticky="w")
+        ttk.Checkbutton(fopt, text="生成体检清单", variable=self.v_manifest).grid(
+            row=1, column=4, sticky="w")
+        ttk.Checkbutton(fopt, text="大图降采样（默认 2048px，可能影响差分立绘比例）", variable=self.v_downscale).grid(
+            row=6, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
         self.cb_video = ttk.Checkbutton(fopt, text="转码视频（需要 ffmpeg）", variable=self.v_video,
                                         command=self.update_video_state)
@@ -256,6 +268,11 @@ class App:
             args.append("--dry-run")
         if self.v_keep.get():
             args.append("--keep-runtime")
+        args.append("--decrypt" if self.v_decrypt.get() else "--no-decrypt")
+        args.append("--fix-case" if self.v_fixcase.get() else "--no-fix-case")
+        args.append("--manifest" if self.v_manifest.get() else "--no-manifest")
+        if self.v_downscale.get():
+            args.append("--downscale-images")
         if self.v_video.get():
             h = self.video_height()
             if h is None:
@@ -271,7 +288,11 @@ class App:
         save_config({"out": self.v_out.get().strip(), "video": self.v_video.get(),
                      "video_height": vh, "send": self.v_send.get(),
                      "host": self.v_host.get().strip() or DEFAULT_HOST,
-                     "keep_runtime": self.v_keep.get()})
+                     "keep_runtime": self.v_keep.get(),
+                     "decrypt": self.v_decrypt.get(),
+                     "fix_case": self.v_fixcase.get(),
+                     "manifest": self.v_manifest.get(),
+                     "downscale_images": self.v_downscale.get()})
 
     # ---------- run ----------
     def put_log(self, text):

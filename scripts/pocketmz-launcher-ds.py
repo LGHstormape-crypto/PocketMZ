@@ -132,6 +132,8 @@ I18N = {
         "pv_sample": "实机",
         "pv_screenshot": "截图",
         "pv_title": "标题",
+        "needs_conv": "此游戏尚未解包，请先在电脑用转换器处理",
+        "missing_dir": "原游戏目录已不存在",
         "export_ok": "存档已导出",
         "trim_ok": "缓存清理完成",
         "reset_ok": "已重置设置（存档已保留）",
@@ -189,6 +191,8 @@ I18N = {
         "pv_sample": "Sample",
         "pv_screenshot": "Shot",
         "pv_title": "Title",
+        "needs_conv": "Needs conversion on PC before launching",
+        "missing_dir": "Game directory is missing",
         "export_ok": "Saves exported",
         "trim_ok": "Cache trimmed",
         "reset_ok": "Settings reset (saves kept)",
@@ -1173,6 +1177,12 @@ class DualLauncher:
         if not gs or self.sel_idx >= len(gs):
             return
         g = gs[self.sel_idx]
+        if g.get("missing"):
+            self.set_toast(self.T["missing_dir"], 3.0)
+            return
+        if g.get("needsConversion"):
+            self.set_toast(self.T["needs_conv"], 3.0)
+            return
         write_json(os.path.join(LIB, "choice.json"), {"action": "play", "id": g["id"], "dir": g.get("dir")})
         self.running = False
 

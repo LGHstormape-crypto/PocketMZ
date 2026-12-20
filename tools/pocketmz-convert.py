@@ -28,9 +28,34 @@ from pathlib import Path
 DEFAULT_HOST = "rocknix.local"
 ARCHIVE_EXTS = {".zip", ".7z", ".rar"}
 IGNORED_DIRS = {"不满足", "_converted", "_x"}
-RUNTIME_EXTS = {".exe", ".dll", ".pak", ".dat", ".bin"}
-RUNTIME_FILES = {"debug.log"}
+RUNTIME_EXTS = {".exe", ".dll"}
+RUNTIME_FILES = {
+    "debug.log",
+    "icudtl.dat",
+    "natives_blob.bin",
+    "snapshot_blob.bin",
+    "v8_context_snapshot.bin",
+    "nw.pak",
+    "nw_100_percent.pak",
+    "nw_200_percent.pak",
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "resources.pak",
+    "credits.html",
+    "vk_swiftshader_icd.json",
+}
 RUNTIME_DIRS = {"locales", "swiftshader"}
+
+_TOOLS_DIR = os.path.dirname(os.path.realpath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+from pmz_converter import (
+    decrypt_game_assets as pmz_decrypt_assets,
+    check_and_fix_case as pmz_check_case,
+    scale_safe_images as pmz_scale_images,
+    build_manifest as pmz_build_manifest,
+    write_manifest as pmz_write_manifest,
+)
 MB = 1024 * 1024
 REMOTE_ROOT = "/storage/roms/rpgmaker"
 REMOTE_SCAN = "/storage/pocketmz/pocketmz-scan.sh"
@@ -694,6 +719,19 @@ def process(item, seven, o):
         if o.dry_run:
             res.outcome = label
             res.where = f"将输出到 {final}"
+            if isinstance(src, FolderSource):
+                gdir = str(src.path / v.prefix)
+                dry_stats = {}
+                if getattr(o, "decrypt", True):
+                    dry_stats["decrypt"] = pmz_decrypt_assets(gdir, dry_run=True)
+                if getattr(o, "fix_case", True):
+                    dry_stats["caseCheck"] = pmz_check_case(gdir, fix=False, dry_run=True)
+                if getattr(o, "downscale_images", False):
+                    dry_stats["imageScale"] = pmz_scale_images(gdir, max_dim=getattr(o, "max_img_dim", 2048), dry_run=True)
+                if getattr(o, "manifest", True):
+                    mf = pmz_build_manifest(gdir, dry_stats)
+                    res.outcome = f"{label} [{mf['rating']}]"
+                    print(f"    [dry-run] rating={mf['rating']} rec={mf['recommended']['runtime']}/{mf['recommended']['renderScale']} missing={len(mf['missingAssets'])}")
             return res
         if final.exists():
             raise ToolError(f"目标文件夹已存在: {final}")
@@ -746,6 +784,30 @@ def process(item, seven, o):
             print(f"    已删除 Windows 运行时文件 {n} 项，释放 {human(freed)}")
         if o.video:
             transcode_videos(final, kind, o.video_height)
+
+        import time as _t_mod
+        _t0 = _t_mod.monotonic()
+        pipe_stats = {}
+        if getattr(o, "decrypt", True):
+            ds = pmz_decrypt_assets(str(final), dry_run=False)
+            pipe_stats["decrypt"] = ds
+            if ds["imagesDecrypted"] or ds["audioDecrypted"] or ds["warnings"]:
+                print(f"    离线解密: 图 {ds['imagesDecrypted']}/{ds['imagesPending']}, 音 {ds['audioDecrypted']}/{ds['audioPending']}, 告警 {len(ds['warnings'])}")
+        if getattr(o, "fix_case", True):
+            cc = pmz_check_case(str(final), fix=True, dry_run=False)
+            pipe_stats["caseCheck"] = cc
+            if cc["caseFixed"] or cc["missing"] or cc["caseConflicts"]:
+                print(f"    大小写检查: 修复 {cc['caseFixed']}, 冲突 {len(cc['caseConflicts'])}, 缺失 {len(cc['missing'])}")
+        if getattr(o, "downscale_images", False):
+            sc = pmz_scale_images(str(final), max_dim=getattr(o, "max_img_dim", 2048), dry_run=False)
+            pipe_stats["imageScale"] = sc
+            if sc["scaledCount"] or sc["warnings"]:
+                print(f"    安全降采样: 缩放 {sc['scaledCount']} 张, 节省 {human(sc['savedBytes'])}")
+        pipe_stats["elapsedSec"] = round(_t_mod.monotonic() - _t0, 2)
+        if getattr(o, "manifest", True):
+            mf = pmz_build_manifest(str(final), pipe_stats)
+            pmz_write_manifest(str(final), mf)
+            print(f"    体检清单: pocketmz.manifest.json ({mf['rating']}, 建议 {mf['recommended']['runtime']}/{mf['recommended']['renderScale']})")
 
         res.size = dir_size(final)
         res.outcome = f"已解包({kind.upper()})" if v.kind == "packed" else kind.upper()
@@ -856,6 +918,14 @@ def main(argv=None):
     ap.add_argument("--send", nargs="?", const=DEFAULT_HOST, default=None, metavar="HOST",
                     help=f"转换后通过 ssh 发送到掌机（默认主机 {DEFAULT_HOST}）")
     ap.add_argument("--keep-runtime", action="store_true", help="保留 Windows 运行时文件")
+    ap.add_argument("--decrypt", dest="decrypt", action="store_true", default=True, help="离线解密加密图片与音频（默认开启）")
+    ap.add_argument("--no-decrypt", dest="decrypt", action="store_false", help="关闭离线解密")
+    ap.add_argument("--fix-case", dest="fix_case", action="store_true", default=True, help="检查并修复 Linux 资源文件名大小写（默认开启）")
+    ap.add_argument("--no-fix-case", dest="fix_case", action="store_false", help="关闭大小写检查与修复")
+    ap.add_argument("--downscale-images", action="store_true", default=False, help="安全降采样白名单内超大图（默认关闭）")
+    ap.add_argument("--max-img-dim", type=int, default=2048, metavar="PX", help="安全降采样最大边长（默认 2048）")
+    ap.add_argument("--manifest", dest="manifest", action="store_true", default=True, help="生成 pocketmz.manifest.json 体检清单（默认开启）")
+    ap.add_argument("--no-manifest", dest="manifest", action="store_false", help="不生成体检清单")
     o = ap.parse_args(argv)
     # "--send <path>" would swallow the path as HOST; give it back
     if o.send and (os.path.exists(o.send) or "\\" in o.send or "/" in o.send):
