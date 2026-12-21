@@ -10,6 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PKG="$SCRIPT_DIR/PocketMZ"
 PORTS_PARENT="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)"
 export POCKETMZ_PKG="$PKG" PORTS_PARENT
+# Self-heal +x permissions when extracted on Windows / filesystems that drop Unix mode bits
+chmod +x "$0" "$PKG/data"/*.sh "$PKG/data/beta"/*.sh "$PKG/data/ports"/*.sh 2>/dev/null || true
 
 # Always save a copy of logs onto the SD card (PocketMZ/logs/) so users without SSH can report issues.
 LOGDIR="$PKG/logs"
@@ -216,7 +218,7 @@ export POCKETMZ_DATA
 RZ="$POCKETMZ_DATA"
 echo "resolved POCKETMZ_DATA=$RZ POCKETMZ_ROMS=$POCKETMZ_ROMS POCKETMZ_SAVE_BASE=$POCKETMZ_SAVE_BASE"
 
-if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "$PKG/VERSION" "$RZ/VERSION" 2>/dev/null; }; then
+if [ -f "$PKG/pocketmz.tar" ] && { [ ! -f "$RZ/pocketmz-menu.sh" ] || ! cmp -s "$PKG/VERSION" "$RZ/VERSION" 2>/dev/null; }; then
   if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then
     notify "PocketMZ: quit the running game first" 3
     exit 1
@@ -238,7 +240,7 @@ if [ -f "$PKG/pocketmz.tar" ] && { [ ! -x "$RZ/pocketmz-menu.sh" ] || ! cmp -s "
   fi
 fi
 
-[ -x "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
+[ -f "$RZ/pocketmz-menu.sh" ] || { notify "PocketMZ is not installed\n(missing PocketMZ/pocketmz.tar)" 5; exit 1; }
 if [ "${PMZ_SKIP_PREFLIGHT:-0}" != 1 ]; then
   if [ -f "$RZ/rootfs.sqfs" ] || [ -f "$RZ/beta-runtime.sqfs" ]; then
     if [ "$(id -u)" != 0 ] && ! { command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; }; then
@@ -264,8 +266,8 @@ if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then
     _pmz_portsctrl_pid=$!
   fi
 fi
-if [ -x "$RZ/pocketmz-audio-quirk.sh" ] && [ -d "$_pmz_anbernic_misc" ] && command -v pactl >/dev/null 2>&1; then
-  "$RZ/pocketmz-audio-quirk.sh" >/dev/null 2>&1 &
+if [ -f "$RZ/pocketmz-audio-quirk.sh" ] && [ -d "$_pmz_anbernic_misc" ] && command -v pactl >/dev/null 2>&1; then
+  bash "$RZ/pocketmz-audio-quirk.sh" >/dev/null 2>&1 &
   _pmz_audio_pid=$!
 fi
 if [ "${PMZ_BANANA_DUAL:-1}" != 0 ] && [ -d /sys/class/drm/card0-DSI-1 ] && [ -d /sys/class/drm/card0-DSI-2 ] && { [ -f /etc/banana/board ] || [ -d /run/banana ]; }; then
@@ -280,7 +282,7 @@ if [ "${PMZ_BANANA_DUAL:-1}" != 0 ] && [ -d /sys/class/drm/card0-DSI-1 ] && [ -d
   [ -n "$_pmz_top_bl" ] && [ -w "$_pmz_top_bl/bl_power" ] && echo 0 > "$_pmz_top_bl/bl_power" 2>/dev/null || true
   export PMZ_DUAL_SCREEN=1 SDL_VIDEODRIVER=offscreen SDL_BANANA_PANELS=stack SDL_BANANA_TOP="${BANANA_TOP:-DSI-2}" SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 SDL_TOUCH_MOUSE_EVENTS=0 SDL_MOUSE_TOUCH_EVENTS=0
 fi
-"$RZ/pocketmz-menu.sh"
+bash "$RZ/pocketmz-menu.sh"
 RC=$?
 _pmz_portmaster_finish
 echo "pocketmz-menu.sh exited rc=$RC"

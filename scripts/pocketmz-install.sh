@@ -14,14 +14,14 @@ if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then
 fi
 mkdir -p "$RZ/games" "$RZ/home"
 if [ "$FROM" != "$RZ" ]; then
-  [ -x "$RZ/pocketmz-chroot.sh" ] && "$RZ/pocketmz-chroot.sh" umount all 2>/dev/null || true
-  [ -x "$RZ/beta/beta-mount.sh" ] && "$RZ/beta/beta-mount.sh" umount 2>/dev/null || true   # unmount before replacing or switching editions
+  [ -f "$RZ/pocketmz-chroot.sh" ] && bash "$RZ/pocketmz-chroot.sh" umount all 2>/dev/null || true
+  [ -f "$RZ/beta/beta-mount.sh" ] && bash "$RZ/beta/beta-mount.sh" umount 2>/dev/null || true   # unmount before replacing or switching editions
   [ ! -f "$FROM/rootfs.sqfs" ] && [ -f "$RZ/rootfs.sqfs" ] && rm -f "$RZ/rootfs.sqfs"     # switching from dual-core to β-only removes stale rootfs.sqfs
   for f in "$FROM"/*; do
     n=$(basename "$f")
     case "$n" in games|home|rootfs) continue ;; esac
     if [ "$n" = beta ]; then   # β runtime scripts: merge file by file, dev dirs if any stay intact
-      [ -x "$RZ/beta/beta-mount.sh" ] && "$RZ/beta/beta-mount.sh" umount 2>/dev/null || true
+      [ -f "$RZ/beta/beta-mount.sh" ] && bash "$RZ/beta/beta-mount.sh" umount 2>/dev/null || true
       mkdir -p "$RZ/beta"
       for bf in "$f"/*; do cp -a "$bf" "$RZ/beta/$(basename "$bf").new" && mv -f "$RZ/beta/$(basename "$bf").new" "$RZ/beta/$(basename "$bf")"; done
       continue

@@ -85,7 +85,7 @@ run_menu() {
     [ $rc -ne 0 ] && echo "pocketmz-launcher.py exited rc=$rc (see logs/menu.log)"
     return $rc
   elif [ -f "$RZ/rootfs.sqfs" ] || [ -d "$RZ/rootfs" ]; then
-    "$PMZ/pocketmz-run.sh" --menu
+    bash "$PMZ/pocketmz-run.sh" --menu
   else
     echo "ERROR: PySDL2 failed and no NW.js rootfs.sqfs present for HTML fallback"
     return 1
@@ -112,7 +112,7 @@ PY
   eval "$CHOICE"
   refresh_lang
   [ "$ACTION" = play ] && [ -d "$DIR" ] || break
-  "$PMZ/pocketmz-run.sh" "$DIR" "$ID"
+  bash "$PMZ/pocketmz-run.sh" "$DIR" "$ID"
   copy_log "$RZ/games/$ID/run.log" "last-game-run.log"
   refresh_lang
   note "$T_BACK"

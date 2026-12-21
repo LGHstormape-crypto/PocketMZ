@@ -65,7 +65,7 @@ if (sh) {
         '  fi',
         '}',
         'record_mount() { printf "RECORD:%s\\n" "$1" >> "$LOG"; }',
-        m[0].replace('"$RZ/pocketmz-chroot.sh" mount || exit 1', ':'),
+        m[0].replace('bash "$RZ/pocketmz-chroot.sh" mount || exit 1', ':'),
       ].join('\n');
       const scriptPath = path.join(tmp, 'test.sh');
       fs.writeFileSync(scriptPath, script, 'utf8');

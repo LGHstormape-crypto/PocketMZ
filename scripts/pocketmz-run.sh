@@ -234,7 +234,7 @@ cleanup() {
     HK_PID=""
   fi
   $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
-  "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
+  bash "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill stop 2>/dev/null || true
   rm -f /tmp/.process-kill-data 2>/dev/null || true
   command -v probe_stop >/dev/null 2>&1 && probe_stop
@@ -296,7 +296,7 @@ ensure_thin_copy() {
      [ "$SRCSIG" != "$(cat "$sigf" 2>/dev/null)" ] || \
      [ -n "$(find "$PMZ/patches" -newer "$pjs" \( -name 'PocketMZ_*.js' -o -name params.json \) 2>/dev/null)" ]; then
     [ -f "$sigf" ] && [ "$SRCSIG" != "$(cat "$sigf")" ] && echo "original game changed: refreshing the copy"
-    "$PMZ/pocketmz-mkgame.sh" "$SRC" "$POCKETMZ_GAME" || { msg "游戏复制失败"; sleep 5; exit 1; }
+    bash "$PMZ/pocketmz-mkgame.sh" "$SRC" "$POCKETMZ_GAME" || { msg "游戏复制失败"; sleep 5; exit 1; }
     echo "$SRCSIG" > "$sigf"
   fi
 }
@@ -530,8 +530,8 @@ bs_write() {   # <true|false> <reason>
 # handheld keeps working; neither installed -> β is "not installed" below. An explicit PMZ_ROOTDIR in the environment (rt | root24 | root) wins. Only the β branch sets it.
 [ "$RT" != nw ] && export PMZ_ROOTDIR="${PMZ_ROOTDIR:-auto}"
 if [ "$RT" != nw ]; then
-  BVER=$("$RZ/beta/beta-version.sh")
-  if [ ! -x "$RZ/beta/run-pmzrun.sh" ] || [ -z "$BVER" ]; then echo "runtime $RT: β not installed, using NW.js"; RT=nw; fi
+  BVER=$(bash "$RZ/beta/beta-version.sh")
+  if [ ! -f "$RZ/beta/run-pmzrun.sh" ] || [ -z "$BVER" ]; then echo "runtime $RT: β not installed, using NW.js"; RT=nw; fi
 fi
 SET_LANG=$(gset language)
 case "$SET_LANG" in
@@ -582,7 +582,7 @@ hotkeys_stop() {
 }
 # facts for the in-game menu's runtime item (the game's root does not see /storage): global default, β installed (image or dev overlay)
 case "$(gset runtime)" in nw|beta|auto) export POCKETMZ_RT_GLOBAL="$(gset runtime)" ;; *) export POCKETMZ_RT_GLOBAL=auto ;; esac
-if [ -x "$RZ/beta/run-pmzrun.sh" ] && { [ -f "$RZ/beta-runtime.sqfs" ] || [ -d "$RZ/beta/upper24" ]; }; then export POCKETMZ_BETA_INST=1; else export POCKETMZ_BETA_INST=0; fi
+if [ -f "$RZ/beta/run-pmzrun.sh" ] && { [ -f "$RZ/beta-runtime.sqfs" ] || [ -d "$RZ/beta/upper24" ]; }; then export POCKETMZ_BETA_INST=1; else export POCKETMZ_BETA_INST=0; fi
 if [ "$RT" = auto ]; then
   if [ "$(bs_get beta)" = "$BVER" ] && [ "$(bs_get game)" = "$SRCSIG" ]; then
     if grep -q '"ok": *false' "$BSTAT"; then
@@ -596,7 +596,7 @@ if [ "$RT" = auto ]; then
         *) echo $((_d / 1000000)) ;;
       esac
     }
-    BS_T0=$(_pmz_ms); BS_WHY=$("$PMZ/pocketmz-betascan.sh" "$SRC"); BS_RC=$?
+    BS_T0=$(_pmz_ms); BS_WHY=$(bash "$PMZ/pocketmz-betascan.sh" "$SRC"); BS_RC=$?
     echo "β scan: rc=$BS_RC $(( $(_pmz_ms) - BS_T0 )) ms ${BS_WHY}"
     if [ $BS_RC -ne 0 ]; then
       bs_write false "scan: $BS_WHY"
@@ -607,7 +607,7 @@ if [ "$RT" = auto ]; then
 fi
 if [ "$RT" != nw ]; then
   export POCKETMZ_RT_NOW=beta
-  echo "runtime: β ($BVER) root: $("$RZ/beta/beta-mount.sh" "$PMZ_ROOTDIR" 2>/dev/null)"
+  echo "runtime: β ($BVER) root: $(bash "$RZ/beta/beta-mount.sh" "$PMZ_ROOTDIR" 2>/dev/null)"
   pmz_cgroup
   # same start-up settings as the NW.js path: render scale from ES or in-game menu file, game locale, locale-independent TZ, 30 fps default (run-pmzrun.sh would use 60)
   if [ -z "$POCKETMZ_ES_RENDER_SCALE" ]; then
@@ -631,7 +631,7 @@ if [ "$RT" != nw ]; then
   pmz_play_start
   ts "beta start"; BT0=$SECONDS
   POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
-    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" "$RZ/beta/run-pmzrun.sh"
+    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" sh "$RZ/beta/run-pmzrun.sh"
   BRC=$?; BDT=$((SECONDS - BT0)); PLAY_T1="$(pmz_mono_now)"
   ts "beta exit $BRC after ${BDT}s"
   hotkeys_stop
@@ -817,14 +817,14 @@ set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 pmz_play_start
 ts "nw start"
-"$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
+bash "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
 NW_RC=$?; PLAY_T1="$(pmz_mono_now)"
 ts "nw exit $NW_RC"
 pmz_play_finish
 if [ -n "$HK_PID" ]; then
   hotkeys_stop
   $ESUDO kill -9 $(pidof gptokeyb) 2>/dev/null || true
-  "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
+  bash "$PMZ/pocketmz-chroot.sh" umount 2>/dev/null || true
 fi
 if [ "$NW_RC" -ne 0 ]; then
   msg "游戏运行异常退出 (rc=$NW_RC)"
