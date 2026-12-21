@@ -509,6 +509,11 @@ pmz_cgroup() {
 }
 HAS_NW=0
 { [ -f "$PMZ/rootfs.sqfs" ] || [ -d "$RZ/rootfs" ]; } && HAS_NW=1
+# BananaOS runs on exFAT (no symlinks for NW.js thin copy) and dual-screen KMSDRM (β-only)
+if [ "$HAS_NW" = 1 ] && [ "${POCKETMZ_ALLOW_NW_BANANA:-0}" != 1 ] && { [ -f /etc/banana/board ] || [ -d /run/banana ]; }; then
+  echo "BananaOS detected (β-only dual-screen / exFAT): disabling legacy NW.js fallback"
+  HAS_NW=0
+fi
 export POCKETMZ_NW_INST=$HAS_NW
 
 RT=auto

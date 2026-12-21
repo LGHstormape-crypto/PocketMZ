@@ -28,7 +28,7 @@ for d in "$SRC/$WEB"*/; do
   case "$n" in css|js|data|locales|swiftshader|save|www) continue ;; esac
   [ "$n" = fonts ] && [ -d "$DST/${WEB}fonts" ] && [ ! -L "$DST/${WEB}fonts" ] && continue   # subset dir
   [ -e "$DST/$WEB$n" ] && [ ! -L "$DST/$WEB$n" ] && continue
-  ln -sfn "/gamesrc/$WEB$n" "$DST/$WEB$n"
+  ln -sfn "/gamesrc/$WEB$n" "$DST/$WEB$n" || { echo "ERROR: symlink failed for $DST/$WEB$n (filesystem may be exFAT/FAT32, which does not support Unix symlinks for NW.js thin copies)" >&2; exit 1; }
 done
 # handheld patches: copy PocketMZ_*.js plugins, register them last in js/plugins.js and apply
 # plugin parameter overrides from patches/params.json ({"Plugin": {"param": "value"}}).
