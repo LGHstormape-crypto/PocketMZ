@@ -59,6 +59,7 @@ chmod 755 "$PKG/PocketMZ.sh"
 for f in LICENSE README.md pocketmz.gptk; do
   [ -f "$REPO_DIR/scripts/$f" ] && cp -f "$REPO_DIR/scripts/$f" "$DATA/$f"
 done
+[ -f "$REPO_DIR/assets/icon-256.png" ] && cp -f "$REPO_DIR/assets/icon-256.png" "$DATA/icon-256.png"
 [ -f "$REPO_DIR/THIRD_PARTY_LICENSES.md" ] && cp -f "$REPO_DIR/THIRD_PARTY_LICENSES.md" "$DATA/THIRD_PARTY_LICENSES.md"
 
 cp -f "$WORK/beta-runtime.sqfs" "$DATA/beta-runtime.sqfs"
