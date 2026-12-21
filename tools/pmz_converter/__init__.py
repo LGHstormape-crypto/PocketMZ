@@ -4,6 +4,17 @@ from .decrypt import decrypt_game_assets
 from .case_check import check_and_fix_case
 from .image_scale import scale_safe_images
 from .manifest import build_manifest, write_manifest
+from .transfer import (
+    DeviceConfig,
+    TransferCancelled,
+    TransferError,
+    list_remote_saves,
+    probe_device,
+    pull_save,
+    push_game,
+    push_save,
+    validate_game_dir,
+)
 
 __all__ = [
     "decrypt_game_assets",
@@ -11,4 +22,13 @@ __all__ = [
     "scale_safe_images",
     "build_manifest",
     "write_manifest",
+    "DeviceConfig",
+    "TransferCancelled",
+    "TransferError",
+    "list_remote_saves",
+    "probe_device",
+    "pull_save",
+    "push_game",
+    "push_save",
+    "validate_game_dir",
 ]

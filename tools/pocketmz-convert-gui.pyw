@@ -74,8 +74,8 @@ class App:
         cfg = load_config()
 
         root.title("PocketMZ 转换器")
-        root.geometry("780x600")
-        root.minsize(640, 480)
+        root.geometry("820x660")
+        root.minsize(680, 520)
 
         self.v_out = tk.StringVar(value=str(cfg.get("out", "")))
         self.v_dry = tk.BooleanVar(value=False)
@@ -92,6 +92,23 @@ class App:
         self.v_host = tk.StringVar(value=str(cfg.get("host", DEFAULT_HOST)) or DEFAULT_HOST)
         self.v_status = tk.StringVar(value="就绪")
 
+        # LAN transfer tab state
+        self.tr_busy = False
+        self.tr_cancel = threading.Event()
+        self.tr_vols = []
+        self.tr_saves = []
+        self.v_tr_host = tk.StringVar(value=str(cfg.get("tr_host", cfg.get("host", "192.168.31.23"))))
+        self.v_tr_port = tk.StringVar(value=str(cfg.get("tr_port", "22")))
+        self.v_tr_user = tk.StringVar(value=str(cfg.get("tr_user", "root")))
+        self.v_tr_key = tk.StringVar(value=str(cfg.get("tr_key", "")))
+        self.v_tr_preset = tk.StringVar(value=str(cfg.get("tr_preset", "auto")))
+        self.v_tr_vol = tk.StringVar(value="")
+        self.v_tr_src = tk.StringVar(value="")
+        self.v_tr_conflict = tk.StringVar(value="abort")
+        self.v_tr_info = tk.StringVar(value="尚未连接设备")
+        self.v_tr_prog = tk.DoubleVar(value=0.0)
+        self.v_tr_speed = tk.StringVar(value="空闲")
+
         self.build()
         for p in paths:
             self.add_path(p)
@@ -101,10 +118,15 @@ class App:
 
     # ---------- UI ----------
     def build(self):
-        main = ttk.Frame(self.root, padding=8)
-        main.pack(fill="both", expand=True)
+        nb = ttk.Notebook(self.root)
+        nb.pack(fill="both", expand=True)
+        main = ttk.Frame(nb, padding=8)
+        tr_tab = ttk.Frame(nb, padding=8)
+        nb.add(main, text="离线转换")
+        nb.add(tr_tab, text="局域网直传")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(5, weight=1)
+        self._build_transfer_tab(tr_tab)
 
         # 输入列表
         fin = ttk.LabelFrame(main, text="要转换的压缩包 / 文件夹", padding=6)
@@ -213,6 +235,234 @@ class App:
             self.e_vc.state(["!disabled"] if on and self.v_vmode.get() == "custom" else ["disabled"])
         self.e_host.state(["!disabled"] if self.v_send.get() else ["disabled"])
 
+    # ---------- LAN Transfer tab ----------
+    def _build_transfer_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(2, weight=1)
+
+        fconn = ttk.LabelFrame(parent, text="连接配置", padding=6)
+        fconn.grid(row=0, column=0, sticky="ew")
+        for c in (1, 3, 5):
+            fconn.columnconfigure(c, weight=1 if c == 1 else 0)
+        ttk.Label(fconn, text="主机 IP:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(fconn, textvariable=self.v_tr_host, width=18).grid(row=0, column=1, sticky="ew", padx=(4, 10))
+        ttk.Label(fconn, text="端口:").grid(row=0, column=2, sticky="w")
+        ttk.Entry(fconn, textvariable=self.v_tr_port, width=6).grid(row=0, column=3, sticky="w", padx=(4, 10))
+        ttk.Label(fconn, text="用户:").grid(row=0, column=4, sticky="w")
+        ttk.Entry(fconn, textvariable=self.v_tr_user, width=8).grid(row=0, column=5, sticky="w", padx=(4, 10))
+        ttk.Label(fconn, text="预设:").grid(row=0, column=6, sticky="w")
+        ttk.Combobox(fconn, textvariable=self.v_tr_preset, values=("auto", "bananaos", "rocknix", "custom"),
+                     state="readonly", width=10).grid(row=0, column=7, padx=(4, 0))
+        ttk.Label(fconn, text="私钥:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(fconn, textvariable=self.v_tr_key).grid(row=1, column=1, columnspan=5, sticky="ew", padx=(4, 6), pady=(6, 0))
+        ttk.Button(fconn, text="浏览…", command=self._tr_browse_key).grid(row=1, column=6, pady=(6, 0))
+        self.b_tr_probe = ttk.Button(fconn, text="测试连接与容量", command=self._tr_probe)
+        self.b_tr_probe.grid(row=1, column=7, padx=(6, 0), pady=(6, 0))
+        ttk.Label(fconn, textvariable=self.v_tr_info, foreground="#1e4a7a").grid(
+            row=2, column=0, columnspan=8, sticky="w", pady=(4, 0))
+
+        fpush = ttk.LabelFrame(parent, text="推送游戏", padding=6)
+        fpush.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        fpush.columnconfigure(1, weight=1)
+        ttk.Label(fpush, text="目标卷:").grid(row=0, column=0, sticky="w")
+        self.cb_tr_vol = ttk.Combobox(fpush, textvariable=self.v_tr_vol, state="readonly", width=36)
+        self.cb_tr_vol.grid(row=0, column=1, sticky="w", padx=(4, 8))
+        ttk.Label(fpush, text="同名策略:").grid(row=0, column=2, sticky="w")
+        ttk.Combobox(fpush, textvariable=self.v_tr_conflict, values=("abort", "rename", "overwrite"),
+                     state="readonly", width=10).grid(row=0, column=3, padx=(4, 0))
+        ttk.Label(fpush, text="本地游戏:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(fpush, textvariable=self.v_tr_src).grid(row=1, column=1, sticky="ew", padx=(4, 6), pady=(6, 0))
+        ttk.Button(fpush, text="浏览…", command=self._tr_browse_game).grid(row=1, column=2, pady=(6, 0))
+        ttk.Button(fpush, text="使用转换输出", command=self._tr_use_conv_out).grid(row=1, column=3, padx=(4, 0), pady=(6, 0))
+        self.pb_tr = ttk.Progressbar(fpush, variable=self.v_tr_prog, maximum=100.0)
+        self.pb_tr.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(8, 2))
+        fbp = ttk.Frame(fpush)
+        fbp.grid(row=3, column=0, columnspan=4, sticky="ew")
+        self.b_tr_push = ttk.Button(fbp, text="推送游戏", command=self._tr_push_game)
+        self.b_tr_push.pack(side="left")
+        self.b_tr_cancel = ttk.Button(fbp, text="取消", command=self._tr_do_cancel, state="disabled")
+        self.b_tr_cancel.pack(side="left", padx=6)
+        ttk.Label(fbp, textvariable=self.v_tr_speed, foreground="gray").pack(side="left", padx=(8, 0))
+
+        fsave = ttk.LabelFrame(parent, text="存档管理（回推前强制在掌机创建 pre-push 快照）", padding=6)
+        fsave.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
+        fsave.columnconfigure(0, weight=1)
+        fsave.rowconfigure(0, weight=1)
+        cols = ("vol", "game", "files", "size", "dir")
+        self.tv_saves = ttk.Treeview(fsave, columns=cols, show="headings", height=8)
+        for cid, txt, w in (("vol", "卷", 70), ("game", "游戏", 220), ("files", "文件", 55), ("size", "大小", 80), ("dir", "远端路径", 280)):
+            self.tv_saves.heading(cid, text=txt)
+            self.tv_saves.column(cid, width=w, anchor="w")
+        self.tv_saves.grid(row=0, column=0, sticky="nsew")
+        sv_sb = ttk.Scrollbar(fsave, command=self.tv_saves.yview)
+        sv_sb.grid(row=0, column=1, sticky="ns")
+        self.tv_saves.config(yscrollcommand=sv_sb.set)
+        fbs = ttk.Frame(fsave)
+        fbs.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.b_tr_refresh_saves = ttk.Button(fbs, text="刷新存档列表", command=self._tr_probe)
+        self.b_tr_refresh_saves.pack(side="left")
+        self.b_tr_pull_save = ttk.Button(fbs, text="拉取备份到 PC", command=self._tr_pull_save)
+        self.b_tr_pull_save.pack(side="left", padx=6)
+        self.b_tr_push_save = ttk.Button(fbs, text="安全回推到掌机", command=self._tr_push_save)
+        self.b_tr_push_save.pack(side="left")
+
+    def _tr_cfg(self):
+        from pmz_converter.transfer import DeviceConfig
+        try:
+            port = int(self.v_tr_port.get().strip() or "22")
+        except ValueError:
+            port = 22
+        return DeviceConfig(
+            host=self.v_tr_host.get().strip(),
+            port=port,
+            user=self.v_tr_user.get().strip() or "root",
+            key_path=self.v_tr_key.get().strip(),
+            preset=self.v_tr_preset.get().strip() or "auto",
+        )
+
+    def _tr_set_busy(self, busy):
+        self.tr_busy = busy
+        st_idle = ["disabled"] if busy else ["!disabled"]
+        st_busy = ["!disabled"] if busy else ["disabled"]
+        for w in (self.b_tr_probe, self.b_tr_push, self.b_tr_refresh_saves, self.b_tr_pull_save, self.b_tr_push_save):
+            w.state(st_idle)
+        self.b_tr_cancel.state(st_busy)
+
+    def _tr_browse_key(self):
+        f = filedialog.askopenfilename(title="选择 SSH 私钥文件")
+        if f:
+            self.v_tr_key.set(os.path.normpath(f))
+
+    def _tr_browse_game(self):
+        d = filedialog.askdirectory(title="选择本地 MV/MZ 游戏目录")
+        if d:
+            self.v_tr_src.set(os.path.normpath(d))
+
+    def _tr_use_conv_out(self):
+        d = self.v_out.get().strip()
+        if not d and self.lb.size():
+            first = self.lb.get(0)
+            base = first if os.path.isdir(first) else os.path.dirname(first)
+            d = os.path.join(base, "_converted")
+        if d:
+            self.v_tr_src.set(os.path.normpath(d))
+
+    def _tr_do_cancel(self):
+        self.tr_cancel.set()
+        self.v_tr_speed.set("正在取消…")
+
+    def _tr_selected_vol_id(self):
+        idx = self.cb_tr_vol.current()
+        if 0 <= idx < len(self.tr_vols):
+            return self.tr_vols[idx]["id"]
+        return None
+
+    def _tr_probe(self):
+        if self.tr_busy:
+            return
+        self.save_options()
+        cfg = self._tr_cfg()
+        self._tr_set_busy(True)
+        self.v_tr_info.set("正在探测设备…")
+        def work():
+            try:
+                from pmz_converter.transfer import probe_device
+                self.q.put(("tr_probe_ok", probe_device(cfg)))
+            except Exception as e:
+                self.q.put(("tr_err", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tr_push_game(self):
+        if self.tr_busy:
+            return
+        src = self.v_tr_src.get().strip()
+        if not src:
+            messagebox.showinfo("未选择游戏", "请先选择要推送的本地 MV/MZ 游戏目录。")
+            return
+        conflict = self.v_tr_conflict.get()
+        if conflict == "overwrite":
+            if not messagebox.askyesno("确认覆盖", "将覆盖掌机上同名游戏目录（不会触碰存档），是否继续？"):
+                return
+        self.save_options()
+        cfg = self._tr_cfg()
+        vid = self._tr_selected_vol_id()
+        self.tr_cancel.clear()
+        self.v_tr_prog.set(0.0)
+        self.v_tr_speed.set("准备传输…")
+        self._tr_set_busy(True)
+        def work():
+            try:
+                from pmz_converter.transfer import push_game
+                res = push_game(
+                    cfg, src, volume=vid, conflict=conflict,
+                    cancel_event=self.tr_cancel,
+                    progress_cb=lambda p: self.q.put(("tr_prog", p)),
+                )
+                self.q.put(("tr_push_ok", res))
+            except Exception as e:
+                self.q.put(("tr_err", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tr_selected_save(self):
+        sel = self.tv_saves.selection()
+        if not sel:
+            return None
+        try:
+            idx = int(sel[0])
+            return self.tr_saves[idx]
+        except (ValueError, IndexError):
+            return None
+
+    def _tr_pull_save(self):
+        if self.tr_busy:
+            return
+        entry = self._tr_selected_save()
+        if not entry:
+            messagebox.showinfo("未选择存档", "请先在存档列表中选中一款游戏。")
+            return
+        out = filedialog.askdirectory(title="选择 PC 存档备份输出目录")
+        if not out:
+            return
+        cfg = self._tr_cfg()
+        self._tr_set_busy(True)
+        self.v_tr_speed.set("正在拉取存档…")
+        def work():
+            try:
+                from pmz_converter.transfer import pull_save
+                res = pull_save(cfg, entry["game_id"], out, volume=entry["volume_id"])
+                self.q.put(("tr_pull_ok", res))
+            except Exception as e:
+                self.q.put(("tr_err", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tr_push_save(self):
+        if self.tr_busy:
+            return
+        entry = self._tr_selected_save()
+        if not entry:
+            messagebox.showinfo("未选择存档", "请先在存档列表中选中一款游戏。")
+            return
+        local_dir = filedialog.askdirectory(title="选择本地 save 目录")
+        if not local_dir:
+            return
+        if not messagebox.askyesno(
+            "确认安全回推存档",
+            f"将把本地存档回推至 {entry['game_id']} ({entry['volume_label']})。\n"
+            "回推前会自动在掌机创建 pre-push 备份快照，是否继续？",
+        ):
+            return
+        cfg = self._tr_cfg()
+        self._tr_set_busy(True)
+        self.v_tr_speed.set("正在创建 pre-push 快照并回推…")
+        def work():
+            try:
+                from pmz_converter.transfer import push_save
+                res = push_save(cfg, entry["game_id"], local_dir, volume=entry["volume_id"])
+                self.q.put(("tr_push_save_ok", res))
+            except Exception as e:
+                self.q.put(("tr_err", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
     # ---------- input list ----------
     def add_path(self, p):
         p = os.path.normpath(p)
@@ -292,7 +542,12 @@ class App:
                      "decrypt": self.v_decrypt.get(),
                      "fix_case": self.v_fixcase.get(),
                      "manifest": self.v_manifest.get(),
-                     "downscale_images": self.v_downscale.get()})
+                     "downscale_images": self.v_downscale.get(),
+                     "tr_host": self.v_tr_host.get().strip(),
+                     "tr_port": self.v_tr_port.get().strip() or "22",
+                     "tr_user": self.v_tr_user.get().strip() or "root",
+                     "tr_key": self.v_tr_key.get().strip(),
+                     "tr_preset": self.v_tr_preset.get().strip() or "auto"})
 
     # ---------- run ----------
     def put_log(self, text):
@@ -346,8 +601,50 @@ class App:
                 kind, val = self.q.get_nowait()
                 if kind == "line":
                     self.put_log(val)
-                else:
+                elif kind == "done":
                     self.on_done(val)
+                elif kind == "tr_probe_ok":
+                    self._tr_set_busy(False)
+                    self.tr_vols = val.get("volumes") or []
+                    labels = [f"{v['label']} — 可用 {v['free_bytes']/1048576:.0f} MB" for v in self.tr_vols]
+                    self.cb_tr_vol["values"] = labels
+                    if labels and self.cb_tr_vol.current() < 0:
+                        self.cb_tr_vol.current(0)
+                    self.tr_saves = val.get("saves") or []
+                    for row in self.tv_saves.get_children():
+                        self.tv_saves.delete(row)
+                    for idx, s in enumerate(self.tr_saves):
+                        self.tv_saves.insert("", "end", iid=str(idx), values=(
+                            s["volume_id"], s["game_id"], s["file_count"],
+                            f"{s['total_bytes']/1024:.1f} KB", s["save_dir"],
+                        ))
+                    self.v_tr_info.set(
+                        f"已连接 {val['host']} ({val['firmware']}) | 游戏 {len(val.get('games') or [])} | 存档 {len(self.tr_saves)}"
+                    )
+                    self.v_tr_speed.set("连接就绪")
+                elif kind == "tr_prog":
+                    tot = max(val.get("bytes_total", 1), 1)
+                    pct = val.get("bytes_done", 0) * 100.0 / tot
+                    self.v_tr_prog.set(pct)
+                    spd = val.get("speed_bps", 0) / 1048576
+                    self.v_tr_speed.set(f"{pct:.0f}% ({val.get('files_done', 0)}/{val.get('files_total', 0)}) {spd:.2f} MB/s")
+                elif kind == "tr_push_ok":
+                    self._tr_set_busy(False)
+                    self.v_tr_prog.set(100.0)
+                    self.v_tr_speed.set("推送完成")
+                    messagebox.showinfo("推送完成", f"已推送至: {val['remote_dir']}")
+                elif kind == "tr_pull_ok":
+                    self._tr_set_busy(False)
+                    self.v_tr_speed.set("拉取完成")
+                    messagebox.showinfo("拉取完成", f"已备份至:\n{val['local_dir']}\n清单: {val['manifest_path']}")
+                elif kind == "tr_push_save_ok":
+                    self._tr_set_busy(False)
+                    self.v_tr_speed.set("回推完成")
+                    messagebox.showinfo("回推完成", f"已安全回推 {val['files_pushed']} 个文件。\npre-push 快照: {val['pre_push_backup']}")
+                elif kind == "tr_err":
+                    self._tr_set_busy(False)
+                    self.v_tr_speed.set("失败")
+                    messagebox.showerror("传输失败", val)
         except queue.Empty:
             pass
         self.root.after(100, self.poll)

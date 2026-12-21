@@ -901,9 +901,98 @@ def print_table(results):
             print(f"  [{r.name}] {r.outcome}")
 
 
+def _run_transfer_cli(argv):
+    sub = argv[0]
+    ap = argparse.ArgumentParser(prog=f"pocketmz-convert.py {sub}")
+    ap.add_argument("--host", default=DEFAULT_HOST, help=f"掌机主机 IP/域名（默认 {DEFAULT_HOST}）")
+    ap.add_argument("--port", type=int, default=22, help="SSH 端口（默认 22）")
+    ap.add_argument("--user", default="root", help="SSH 用户名（默认 root）")
+    ap.add_argument("--key", default="", help="SSH 私钥路径（可选）")
+    ap.add_argument("--preset", default="auto", choices=("auto", "bananaos", "rocknix", "custom"), help="固件预设")
+    ap.add_argument("--roms-root", default="", help="自定义 roms/rpgmaker 路径")
+    ap.add_argument("--saves-root", default="", help="自定义 savestates/rpgmz 路径")
+    ap.add_argument("--dry-run", action="store_true", help="仅演练校验，不写盘")
+    if sub == "push-game":
+        ap.add_argument("game_dir", help="本地 MV/MZ 游戏目录")
+        ap.add_argument("--volume", default=None, help="目标卷 ID（如 sd2 / data / storage）")
+        ap.add_argument("--conflict", default="abort", choices=("abort", "overwrite", "rename"), help="同名目录策略")
+        ap.add_argument("--name", default=None, help="远端目标目录名（默认取源目录名）")
+        ap.add_argument("--dest-dir", default=None, help="覆盖远端父目录（仅供测试/自定义路径）")
+        ap.add_argument("--refresh-library", action="store_true", help="推送后尝试刷新启动器库（未运行启动器时）")
+    elif sub == "pull-save":
+        ap.add_argument("game_id", help="游戏目录名")
+        ap.add_argument("--out", required=True, help="PC 存档归档输出目录")
+        ap.add_argument("--volume", default=None, help="指定卷 ID")
+    elif sub == "push-save":
+        ap.add_argument("game_id", help="游戏目录名")
+        ap.add_argument("local_save_dir", help="本地 save 目录")
+        ap.add_argument("--volume", default=None, help="指定卷 ID")
+    o = ap.parse_args(argv[1:])
+
+    from pmz_converter.transfer import (
+        DeviceConfig, TransferError, list_remote_saves,
+        probe_device, pull_save, push_game, push_save,
+    )
+    cfg = DeviceConfig(
+        host=o.host, port=o.port, user=o.user, key_path=o.key,
+        preset=o.preset, roms_root=o.roms_root, saves_root=o.saves_root,
+    )
+    try:
+        if sub == "probe":
+            info = probe_device(cfg)
+            print(f"连接成功: {info['host']} | 固件: {info['firmware']} | 游戏数: {len(info['games'])} | 存档数: {len(info['saves'])}")
+            for v in info["volumes"]:
+                print(f"  卷 {v['id']} ({v['label']}): {v['roms_dir']} | 可用 {v['free_bytes']/1048576:.1f}/{v['total_bytes']/1048576:.1f} MB | 游戏 {len(v['games'])} | 存档 {len(v['saves'])}")
+            if info["running_procs"]:
+                print(f"  运行中进程: {len(info['running_procs'])} (启动器={info['launcher_running']}, 游戏={info['game_running']})")
+            return 0
+        if sub == "list-saves":
+            saves = list_remote_saves(cfg)
+            if not saves:
+                print("未发现远端存档。")
+                return 0
+            for s in saves:
+                print(f"  [{s['volume_id']}] {s['game_id']} | {s['file_count']} 文件 | {s['total_bytes']/1024:.1f} KB | {s['save_dir']}")
+            return 0
+        if sub == "push-game":
+            last_pct = [-1]
+            def _prog(p):
+                tot = max(p.get("bytes_total", 1), 1)
+                pct = int(p.get("bytes_done", 0) * 100 / tot)
+                if pct >= last_pct[0] + 10 or p.get("files_done") == p.get("files_total"):
+                    last_pct[0] = pct
+                    spd = p.get("speed_bps", 0) / 1048576
+                    print(f"  进度 {pct}% ({p['files_done']}/{p['files_total']}) {spd:.2f} MB/s  {p['current_file']}")
+            res = push_game(
+                cfg, o.game_dir, volume=o.volume, conflict=o.conflict,
+                target_name=o.name, remote_dest_dir=o.dest_dir,
+                dry_run=o.dry_run, refresh_library=o.refresh_library, progress_cb=_prog,
+            )
+            tag = "[dry-run] " if res["dry_run"] else ""
+            print(f"{tag}推送完成: {res['remote_dir']} ({res['engine']}, {res['files_total']} 文件, {res['bytes_total']/1048576:.2f} MB)")
+            return 0
+        if sub == "pull-save":
+            res = pull_save(cfg, o.game_id, o.out, volume=o.volume, dry_run=o.dry_run)
+            tag = "[dry-run] " if res["dry_run"] else ""
+            print(f"{tag}拉取完成: {res['local_dir']} (清单: {res['manifest_path']})")
+            return 0
+        if sub == "push-save":
+            res = push_save(cfg, o.game_id, o.local_save_dir, volume=o.volume, dry_run=o.dry_run)
+            tag = "[dry-run] " if res["dry_run"] else ""
+            print(f"{tag}回推完成: {res['remote_save_dir']} (pre-push 快照: {res['pre_push_backup']}, {res['files_pushed']} 文件)")
+            return 0
+    except TransferError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if argv and argv[0] in ("probe", "push-game", "list-saves", "pull-save", "push-save"):
+        return _run_transfer_cli(argv)
     ap = argparse.ArgumentParser(
         prog="pocketmz-convert.py",
         description="PocketMZ 转换器：整理 RPG Maker MV/MZ 游戏压缩包，可选发送到掌机。")
@@ -917,6 +1006,8 @@ def main(argv=None):
                     help="视频转码的目标高度：480（默认）、720 或其他数字（144–2160）")
     ap.add_argument("--send", nargs="?", const=DEFAULT_HOST, default=None, metavar="HOST",
                     help=f"转换后通过 ssh 发送到掌机（默认主机 {DEFAULT_HOST}）")
+    ap.add_argument("--push-to", dest="push_to", default=None, metavar="HOST",
+                    help="转换完成后通过 Phase 3B 流式推送至掌机")
     ap.add_argument("--keep-runtime", action="store_true", help="保留 Windows 运行时文件")
     ap.add_argument("--decrypt", dest="decrypt", action="store_true", default=True, help="离线解密加密图片与音频（默认开启）")
     ap.add_argument("--no-decrypt", dest="decrypt", action="store_false", help="关闭离线解密")
@@ -948,6 +1039,16 @@ def main(argv=None):
         results.append(process(it, seven, o))
         print(f"    -> {results[-1].outcome}")
     print_table(results)
+    if o.push_to and not o.dry_run:
+        from pmz_converter.transfer import DeviceConfig, TransferError, push_game
+        cfg = DeviceConfig(host=o.push_to)
+        for r in results:
+            if not r.failed and getattr(r, "out_dir", None) and os.path.isdir(r.out_dir):
+                try:
+                    pres = push_game(cfg, r.out_dir, conflict="abort")
+                    print(f"[push-to] 已推送: {pres['remote_dir']}")
+                except TransferError as exc:
+                    print(f"[push-to] 失败 ({r.name}): {exc}", file=sys.stderr)
     return 1 if any(r.failed for r in results) else 0
 
 
