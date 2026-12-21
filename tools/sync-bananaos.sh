@@ -87,7 +87,7 @@ scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/overlay.js" "$REPO/be
 scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrt/"*.js "$REPO/beta/pmzrt/pmzrt.node" "$REMOTE:$REMOTE_DATA/beta/pmzrt/"
 scp -O "${SSH_OPTS[@]}" "$REPO/patches/PocketMZ_"*.js "$REMOTE:$REMOTE_DATA/patches/"
 scp -O "${SSH_OPTS[@]}" \
-  "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-maint.sh" \
+  "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-mkgame.sh" "$REPO/scripts/pocketmz-maint.sh" \
   "$REPO/scripts/pocketmz-env.sh" "$REPO/scripts/pocketmz-chroot.sh" \
   "$REPO/scripts/pocketmz-menu.sh" "$REPO/scripts/pocketmz-library.py" \
   "$REPO/scripts/pocketmz_meta.py" "$REPO/scripts/pocketmz_scrape.py" \
@@ -109,6 +109,7 @@ FILES_TO_CHECK=(
   "beta/run-pmzrun.sh"
   "beta/pmzrt/pmzrt.node"
   "scripts/pocketmz-run.sh"
+  "scripts/pocketmz-mkgame.sh"
   "scripts/pocketmz-maint.sh"
   "scripts/pocketmz-env.sh"
   "scripts/pocketmz-chroot.sh"
@@ -140,7 +141,7 @@ import hashlib, os
 root = "$REMOTE_DATA"
 files = [
     "beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node",
-    "pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
+    "pocketmz-run.sh", "pocketmz-mkgame.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
     "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
     "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
 ]
@@ -153,7 +154,7 @@ if $WITH_SQFS == 1:
 for rel in files:
     p = os.path.join(root, rel)
     out_rel = "scripts/" + rel if rel in (
-        "pocketmz-run.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
+        "pocketmz-run.sh", "pocketmz-mkgame.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
         "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
         "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
     ) else rel
