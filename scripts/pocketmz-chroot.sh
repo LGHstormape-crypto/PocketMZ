@@ -187,7 +187,10 @@ do_umount() {
 case "$1" in
   mount) do_mount ;;
   umount) do_umount "$2" ;;
-  run) shift; do_mount
+  run) shift
+       if [ "${PMZ_CHROOT_MOUNTED:-0}" != 1 ] || ! is_mounted "$ROOT/proc" || { [ -n "$POCKETMZ_GAME" ] && ! is_mounted "$ROOT/game"; }; then
+         do_mount
+       fi
        # env -i keeps the game environment clean; exported POCKETMZ_* switches (games/<id>/env, tests)
        # go in as NAME=value arguments after the defaults below, so they win
        for n in $(env | sed -n 's/^\(POCKETMZ_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "v=\${$n}"; set -- "$n=$v" "$@"; done

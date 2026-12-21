@@ -65,6 +65,7 @@ if (sh) {
         '  fi',
         '}',
         'record_mount() { printf "RECORD:%s\\n" "$1" >> "$LOG"; }',
+        '_pmz_ensure_chroot_mount() { :; }',
         m[0].replace('bash "$RZ/pocketmz-chroot.sh" mount || exit 1', ':'),
       ].join('\n');
       const scriptPath = path.join(tmp, 'test.sh');
