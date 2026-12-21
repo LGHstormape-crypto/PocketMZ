@@ -819,6 +819,7 @@ class DualLauncher:
         self.pad_down = set()
         self.back_combo_used = False
         self.controllers = {}
+        self._pending_shot = None
         self.drag_active = False
         self.drag_moved = 0.0
         self.drag_start_y = 0
@@ -1203,8 +1204,80 @@ class DualLauncher:
             self._fill(WIN_W - 340, BOT_Y + 654, 320, 32, COL_CARD2, 230)
             self._box(WIN_W - 340, BOT_Y + 654, 320, 32, COL_ACCENT, 255)
             self._text(self.scrape_status, WIN_W - 180, BOT_Y + 660, 16, COL_ACCENT, "center", 304)
+        if self._pending_shot:
+            shot_path, shot_toast = self._pending_shot
+            self._pending_shot = None
+            self._capture_frame(shot_path, shot_toast)
         sdl2.SDL_RenderPresent(self.ren)
         self.dirty = False
+
+    def _default_shot_path(self):
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        for d in ("/run/sd2/roms/screenshots", "/data/roms/screenshots", "/tmp"):
+            try:
+                if os.path.isdir(d) or d == "/data/roms/screenshots":
+                    os.makedirs(d, exist_ok=True)
+                    return os.path.join(d, "pocketmz-launcher-%s.png" % ts)
+            except OSError:
+                continue
+        return os.path.join("/tmp", "pocketmz-launcher-%s.png" % ts)
+
+    def _queue_screenshot(self, out_path=None, show_toast=True):
+        path = out_path or self._default_shot_path()
+        self._pending_shot = (path, show_toast)
+        self.dirty = True
+
+    def _capture_frame(self, out_path, show_toast=False):
+        try:
+            sdl2.SDL_ClearError()
+            info = sdl2.SDL_RendererInfo()
+            sdl2.SDL_GetRendererInfo(self.ren, ctypes.byref(info))
+            rname = info.name.decode("utf-8", "replace") if info.name else "?"
+            rect = sdl2.SDL_Rect(0, 0, WIN_W, WIN_H)
+            pitch = WIN_W * 4
+            buf = (ctypes.c_ubyte * (pitch * WIN_H))()
+            rc = sdl2.SDL_RenderReadPixels(
+                self.ren,
+                ctypes.byref(rect),
+                sdl2.SDL_PIXELFORMAT_ABGR8888,
+                ctypes.byref(buf),
+                pitch,
+            )
+            if rc != 0:
+                err = sdl2.SDL_GetError().decode("utf-8", "replace")
+                raise RuntimeError("rc=%d ren=%s err=%s" % (rc, rname, err))
+            raw = bytearray()
+            mv = memoryview(buf)
+            for y in range(WIN_H):
+                raw.append(0)  # PNG filter type None
+                off = y * pitch
+                raw.extend(mv[off:off + pitch])
+            def _chunk(tag, data):
+                return (
+                    struct.pack(">I", len(data))
+                    + tag
+                    + data
+                    + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+                )
+            # Color type 6 = RGBA (ABGR8888 little-endian bytes are R, G, B, A)
+            ihdr = struct.pack(">IIBBBBB", WIN_W, WIN_H, 8, 6, 0, 0, 0)
+            png = (
+                b"\x89PNG\r\n\x1a\n"
+                + _chunk(b"IHDR", ihdr)
+                + _chunk(b"IDAT", zlib.compress(bytes(raw), 1))
+                + _chunk(b"IEND", b"")
+            )
+            tmp = out_path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(png)
+            os.replace(tmp, out_path)
+            sys.stderr.write("[ds-launcher] screenshot saved: %s (%d bytes, ren=%s)\n" % (out_path, len(png), rname))
+            if show_toast:
+                self._toast("已截图" if self.lang == "zh" else "Screenshot saved", 1.8)
+        except Exception as e:
+            sys.stderr.write("[ds-launcher] screenshot failed: %s\n" % e)
+            if show_toast:
+                self._toast("截图失败" if self.lang == "zh" else "Shot failed", 1.8)
 
     def _render_top(self):
         # Breadcrumb bar on top panel
@@ -1731,6 +1804,10 @@ class DualLauncher:
                         if (sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down
                                 and sdl2.SDL_CONTROLLER_BUTTON_START in self.pad_down):
                             self.exit_launcher()
+                        elif (b == sdl2.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER
+                                and sdl2.SDL_CONTROLLER_BUTTON_BACK in self.pad_down):
+                            self.back_combo_used = True
+                            self._queue_screenshot(show_toast=True)
                         elif b in btn_map:
                             self._on_action(btn_map[b])
                     elif ev.type == sdl2.SDL_CONTROLLERBUTTONUP:
@@ -1762,10 +1839,18 @@ class DualLauncher:
                             sdl2.SDLK_RETURN: "ok", sdl2.SDLK_ESCAPE: "back",
                             sdl2.SDLK_x: "fav", sdl2.SDLK_TAB: "next",
                         }
-                        if k in km:
+                        if k == sdl2.SDLK_F12:
+                            self._queue_screenshot(show_toast=True)
+                        elif k in km:
                             self._on_action(km[k])
                 for tk, tx, ty in self.touch.poll():
                     self._on_touch(tk, tx, ty)
+                if os.path.exists("/tmp/pmz-ds-shot"):
+                    try:
+                        os.unlink("/tmp/pmz-ds-shot")
+                    except OSError:
+                        pass
+                    self._queue_screenshot("/tmp/pmz-ds-shot.png", show_toast=False)
                 if self.toast_msg and time.monotonic() >= self.toast_until:
                     self.toast_msg = ""
                     self.dirty = True
