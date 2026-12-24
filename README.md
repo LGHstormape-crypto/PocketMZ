@@ -15,9 +15,9 @@
 
 ### 1. 安装方式
 
-- **BananaOS（RG DS Plus）国区商店 / 手动 Port 二合一包（`PocketMZ-BananaOS-DS-v*.zip`）**：
+- **BananaOS（RG DS Plus）国区商店 / 手动 Port 二合一包（`PocketMZ-BananaOS-DS-v*.zip`，当前 `v2026.12.24.1`）**：
   - **国区商店安装（推荐）**：在商店应用列表搜索安装 **PocketMZ**，后续更新直接覆盖升级并自动保留用户数据。
-  - **Windows 直接解压手动安装**：直接解压 `PocketMZ-BananaOS-DS-v*.zip`，将 `PocketMZ.sh` 与 `PocketMZ/` 拷贝到 **TF1 `/data/roms/ports/`** 或 **TF2 `/run/sd2/roms/ports/`** 即可运行（内置权限自愈与显式解释器调用，无需 SSH 补权限）。
+  - **Windows 直接解压手动安装**：直接解压 `PocketMZ-BananaOS-DS-v2026.12.24.1.zip`，将 `PocketMZ.sh` 与 `PocketMZ/` 拷贝到 **TF1 `/data/roms/ports/`** 或 **TF2 `/run/sd2/roms/ports/`** 即可运行（内置权限自愈与显式解释器调用，无需 SSH 补权限）。
     1. 解压后让 `PocketMZ.sh` 和 `PocketMZ/` 直接位于 `ports/` 顶层，不要多套一层外层目录；
     2. 勿用 Windows 记事本编辑 `.sh` 文件，以防换行符变为 CRLF。
 - **PortMaster 单屏版（ROCKNIX 等）**：下载 `PocketMZ-beta-only-v*.tar.gz`（约 82 MB，支持开源 `panfrost` 与闭源 `libmali` / PowerVR）或 `PocketMZ-full-v*.tar.gz`（含 NW.js 回退，需 `panfrost`），解压后将 `PocketMZ.sh` 与 `PocketMZ/` 放到 `roms/ports/` 根目录。
@@ -188,9 +188,18 @@ python tools/pocketmz-convert.py "D:\Games\MyGame" --out "D:\Converted" --video 
 # 安全降采样白名单内超大图（默认关闭，最大边长 2048）
 python tools/pocketmz-convert.py "D:\Games\MyGame" --out "D:\Converted" --downscale-images --max-img-dim 2048
 
-# 转换后直传掌机（可用 --dry-run 仅预览不写盘）
-python tools/pocketmz-convert.py "D:\Games\MyGame" --out "D:\Converted" --send 192.168.31.23
+# 转换后通过局域网 tar-over-SSH 直推掌机（支持 --dry-run 预览）
+python tools/pocketmz-convert.py "D:\Games\MyGame" --out "D:\Converted" --push-to 192.168.31.23
+
+# 局域网免拔卡直传子命令（也可在 GUI「局域网直传」标签页操作）
+python tools/pocketmz-convert.py probe --host 192.168.31.23 --key "C:\Users\storm\.ssh\gkd_ed25519"
+python tools/pocketmz-convert.py push-game --host 192.168.31.23 --src "D:\Converted\MyGame" --conflict abort
+python tools/pocketmz-convert.py list-saves --host 192.168.31.23
+python tools/pocketmz-convert.py pull-save --host 192.168.31.23 --game-id "MyGame" --out "D:\SaveBackups"
+python tools/pocketmz-convert.py push-save --host 192.168.31.23 --game-id "MyGame" --src "D:\SaveBackups\MyGame\...\save" --volume sd2
 ```
+
+> 局域网直传使用 Python 标准库 `tarfile` + 系统 `ssh` 流式传输，兼容 BananaOS TF2/TF1 `exFAT` 与 ROCKNIX，推游戏前自动校验容量/运行态并原子落位，回推存档前强制在掌机创建 `pre-push` 备份快照。
 
 ### 2. 批量封面与实机样图刮削（`tools/scrape-library.py`）
 
