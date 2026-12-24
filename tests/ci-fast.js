@@ -70,13 +70,13 @@ function main() {
   }
   console.log('[ci-fast] JS unit tests OK (' + unitTests.length + ' files)');
 
-  // 4. Python py_compile + --selftest
+  // 4. Python py_compile + --selftest (include .pyw GUI entry)
   const py = findPython();
-  const pyFiles = walk(path.join(REPO, 'scripts'), (_, n) => n.endsWith('.py'))
-    .concat(walk(path.join(REPO, 'tools'), (_, n) => n.endsWith('.py')))
+  const pyFiles = walk(path.join(REPO, 'scripts'), (_, n) => n.endsWith('.py') || n.endsWith('.pyw'))
+    .concat(walk(path.join(REPO, 'tools'), (_, n) => n.endsWith('.py') || n.endsWith('.pyw')))
     .sort();
   execFileSync(py, ['-m', 'py_compile', ...pyFiles], { stdio: 'inherit' });
-  console.log('[ci-fast] py_compile OK (' + pyFiles.length + ' .py files)');
+  console.log('[ci-fast] py_compile OK (' + pyFiles.length + ' .py/.pyw files)');
 
   for (const st of ['scripts/pocketmz-cache-trim.py', 'scripts/pocketmz-launcher.py', 'scripts/pocketmz-probe.py', 'scripts/pocketmz-compat-aggregate.py']) {
     execFileSync(py, [path.join(REPO, st), '--selftest'], { stdio: 'inherit' });
@@ -86,6 +86,7 @@ function main() {
   execFileSync(py, [path.join(REPO, 'tests/test_bench_regression.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_pmz_converter.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_transfer.py')], { stdio: 'inherit' });
+  execFileSync(py, [path.join(REPO, 'tests/test_library_dedup.py')], { stdio: 'inherit' });
   console.log('[ci-fast] Python selftests OK');
 }
 

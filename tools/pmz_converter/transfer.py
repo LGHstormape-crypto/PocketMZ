@@ -362,8 +362,8 @@ def _select_volume(probe: Dict[str, Any], volume: Optional[str] = None) -> Dict[
 
 def _resolve_target_name(base_name: str, existing: List[str], conflict: str) -> str:
     clean = _sanitize_remote_name(base_name)
-    ex = set(existing)
-    if clean not in ex:
+    ex_lower = {str(e).lower() for e in existing}
+    if clean.lower() not in ex_lower:
         return clean
     if conflict == "abort":
         raise TransferError(f"目标已存在同名目录: {clean}（如需覆盖请选择 overwrite 或改用 rename）")
@@ -371,7 +371,7 @@ def _resolve_target_name(base_name: str, existing: List[str], conflict: str) -> 
         return clean
     if conflict == "rename":
         idx = 2
-        while f"{clean}-{idx}" in ex:
+        while f"{clean}-{idx}".lower() in ex_lower:
             idx += 1
         return f"{clean}-{idx}"
     raise TransferError(f"未知的同名策略: {conflict}")
@@ -393,12 +393,15 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         "try:\n"
         "    with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as tf:\n"
         "        for member in tf:\n"
-        "            rel = os.path.normpath(member.name).replace('\\\\', '/')\n"
-        "            if rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
+        "            raw_name = member.name.replace('\\\\', '/')\n"
+        "            rel = os.path.normpath(raw_name).replace('\\\\', '/')\n"
+        "            if os.path.splitdrive(raw_name)[0] or os.path.splitdrive(rel)[0] or os.path.isabs(rel) or rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
         "                raise RuntimeError('Unsafe tar path: ' + member.name)\n"
         "            if rel in ('', '.'):\n"
         "                continue\n"
         "            dest = os.path.join(tmp_dir, rel)\n"
+        "            if os.path.commonpath([os.path.realpath(tmp_dir), os.path.realpath(dest)]) != os.path.realpath(tmp_dir):\n"
+        "                raise RuntimeError('Unsafe tar target escape: ' + member.name)\n"
         "            if member.isdir():\n"
         "                os.makedirs(dest, exist_ok=True)\n"
         "            elif member.isfile():\n"
@@ -471,8 +474,9 @@ def push_game(
         raise TransferError(f"远端游戏进程正在运行中，请先退出游戏再推送: {final_name}")
 
     required_bytes = int(total_bytes * FREE_SPACE_FACTOR) + MIN_FREE_MARGIN_BYTES
-    free_bytes = int(vol.get("free_bytes") or 0)
-    if free_bytes > 0 and free_bytes < required_bytes:
+    raw_free = vol.get("free_bytes")
+    free_bytes = int(raw_free) if raw_free is not None else None
+    if free_bytes is not None and free_bytes < required_bytes:
         raise TransferError(
             f"目标卷 {vol['label']} 剩余空间不足: 可用 {free_bytes / 1048576:.1f} MB，"
             f"需要至少 {required_bytes / 1048576:.1f} MB (源体积 * 1.1 + 64 MB)"
@@ -664,17 +668,33 @@ def pull_save(
         raise TransferError(f"未找到 SSH 客户端 ({cfg.ssh_bin})") from exc
 
     os.makedirs(dest_save, exist_ok=True)
+    dest_save_real = os.path.realpath(dest_save)
     pulled_files: List[Dict[str, Any]] = []
     try:
         assert proc.stdout is not None
         with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
             for member in tf:
-                rel = os.path.normpath(member.name).replace("\\", "/")
-                if rel.startswith("/") or rel == ".." or rel.startswith("../"):
+                raw_name = member.name.replace("\\", "/")
+                rel = os.path.normpath(raw_name).replace("\\", "/")
+                if (
+                    os.path.splitdrive(raw_name)[0]
+                    or os.path.splitdrive(rel)[0]
+                    or os.path.isabs(raw_name)
+                    or os.path.isabs(rel)
+                    or rel.startswith("/")
+                    or rel == ".."
+                    or rel.startswith("../")
+                ):
                     raise TransferError(f"远端存档含非法路径: {member.name}")
                 if not member.isfile():
                     continue
                 target = os.path.join(dest_save, rel.replace("/", os.sep))
+                try:
+                    in_dest = os.path.commonpath([dest_save_real, os.path.realpath(target)]) == dest_save_real
+                except ValueError:
+                    in_dest = False
+                if not in_dest:
+                    raise TransferError(f"远端存档路径越界: {member.name}")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 src = tf.extractfile(member)
                 h = hashlib.sha256()
@@ -761,7 +781,26 @@ def push_save(
     if _is_game_running(probe.get("running_procs") or [], game_id) or probe.get("game_running"):
         raise TransferError(f"远端游戏正在运行，请先退出游戏再回推存档: {game_id}")
 
-    vol = _select_volume(probe, volume)
+    if volume is not None and str(volume).strip():
+        vol = _select_volume(probe, volume)
+    else:
+        existing_vols = []
+        seen_vids = set()
+        for s in probe.get("saves") or []:
+            if s.get("game_id") == game_id:
+                vid = s.get("volume_id")
+                if vid and vid not in seen_vids:
+                    seen_vids.add(vid)
+                    existing_vols.append(vid)
+        if len(existing_vols) == 1:
+            vol = _select_volume(probe, existing_vols[0])
+        elif len(existing_vols) > 1:
+            raise TransferError(
+                f"远端多张存储卡同时存在该游戏存档 ({', '.join(existing_vols)})，"
+                f"请显式指定目标卷 volume 再回推: {game_id}"
+            )
+        else:
+            vol = _select_volume(probe, None)
     safe_id = _sanitize_remote_name(game_id)
     remote_parent = f"{vol['saves_dir']}/{safe_id}"
     remote_save_dir = f"{remote_parent}/save"

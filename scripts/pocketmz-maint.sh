@@ -23,7 +23,106 @@ fail() { echo "ERROR $*"; exit 1; }
 [ -z "$POCKETMZ_UI_LANG" ] && . /etc/profile >/dev/null 2>&1   # get_setting
 UL="${POCKETMZ_UI_LANG:-$(get_setting system.language 2>/dev/null)}"
 T() { case "$UL" in zh*) echo "$1" ;; ja*) echo "$2" ;; *) echo "$3" ;; esac; }
-running() { pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; }
+running() {
+  if command -v pmz_is_game_running >/dev/null 2>&1; then
+    pmz_is_game_running
+  else
+    pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }
+  fi
+}
+
+ver_gt() {
+  # Natural numeric segment compare (e.g. 2026.12.21.10 > 2026.12.21.9)
+  local a b ah bh
+  a="${1#v}"; b="${2#v}"
+  while [ -n "$a" ] || [ -n "$b" ]; do
+    ah="${a%%.*}"; [ "$a" = "$ah" ] && a="" || a="${a#*.}"
+    bh="${b%%.*}"; [ "$b" = "$bh" ] && b="" || b="${b#*.}"
+    ah=$(printf '%s' "$ah" | sed 's/[^0-9].*$//'); [ -n "$ah" ] || ah=0
+    bh=$(printf '%s' "$bh" | sed 's/[^0-9].*$//'); [ -n "$bh" ] || bh=0
+    # Strip leading zeros to avoid octal interpretation in POSIX arithmetic
+    ah=$(printf '%s' "$ah" | sed 's/^0*\([0-9]\)/\1/')
+    bh=$(printf '%s' "$bh" | sed 's/^0*\([0-9]\)/\1/')
+    [ "$ah" -gt "$bh" ] 2>/dev/null && return 0
+    [ "$ah" -lt "$bh" ] 2>/dev/null && return 1
+  done
+  return 1
+}
+
+pmz_list_roms_roots() {
+  local _cand _norm _seen="|"
+  for _cand in "${POCKETMZ_ROMS:-}" /run/sd2/roms /data/roms /storage/roms /userdata/roms /roms /roms2; do
+    [ -n "$_cand" ] || continue
+    _norm="${_cand%/}"
+    [ -d "$_norm" ] || continue
+    case "$_seen" in *"|$_norm|"*) continue ;; esac
+    _seen="${_seen}${_norm}|"
+    printf '%s\n' "$_norm"
+  done
+}
+
+pmz_list_save_bases() {
+  local _cand _norm _seen="|" _r
+  if [ -n "${SAVE_BASE:-}" ]; then
+    _norm="${SAVE_BASE%/}"
+    if [ -d "$_norm" ]; then
+      _seen="${_seen}${_norm}|"
+      printf '%s\n' "$_norm"
+    fi
+  fi
+  if command -v pmz_detect_storage_vols >/dev/null 2>&1; then
+    local _prev_slots="${POCKETMZ_BACKUP_SLOTS:-}" _prev_binds="${POCKETMZ_BACKUP_BINDS:-}"
+    pmz_detect_storage_vols "" "${SAVE_BASE:-/storage/roms/savestates/rpgmz}" >/dev/null 2>&1 || true
+    local _vb="${POCKETMZ_BACKUP_BINDS:-}"
+    export POCKETMZ_BACKUP_SLOTS="$_prev_slots" POCKETMZ_BACKUP_BINDS="$_prev_binds"
+    if [ -n "$_vb" ]; then
+      local _old_ifs="$IFS"; IFS='|'
+      for _item in $_vb; do
+        _cand="${_item#*=}"; _norm="${_cand%/}"
+        [ -n "$_norm" ] && [ -d "$_norm" ] || continue
+        case "$_seen" in *"|$_norm|"*) continue ;; esac
+        _seen="${_seen}${_norm}|"
+        printf '%s\n' "$_norm"
+      done
+      IFS="$_old_ifs"
+    fi
+  fi
+  while IFS= read -r _r; do
+    _norm="$_r/savestates/rpgmz"
+    [ -d "$_norm" ] || continue
+    case "$_seen" in *"|$_norm|"*) continue ;; esac
+    _seen="${_seen}${_norm}|"
+    printf '%s\n' "$_norm"
+  done <<EOF_RR
+$(pmz_list_roms_roots)
+EOF_RR
+}
+
+canon_path() {
+  if command -v readlink >/dev/null 2>&1; then
+    readlink -f "$1" 2>/dev/null && return 0
+  fi
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null
+}
+
+rm_covers_literal() {
+  local lib_dir="$1" gid="$2"
+  python3 - "$lib_dir" "$gid" <<'PY' 2>/dev/null || true
+import os, sys
+lib_dir, gid = sys.argv[1], sys.argv[2]
+prefix = gid + "-"
+for sub in ("covers", "thumbs"):
+    d = os.path.join(lib_dir, sub)
+    if not os.path.isdir(d):
+        continue
+    for fn in os.listdir(d):
+        if fn.startswith(prefix) and fn.endswith(".png"):
+            try:
+                os.unlink(os.path.join(d, fn))
+            except OSError:
+                pass
+PY
+}
 
 # where a downloaded / copied package may be
 ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
@@ -83,16 +182,32 @@ case "$1" in
   export-saves)
     DEST="${2:-$ROMS_BASE/pocketmz-saves/$(date +%Y%m%d-%H%M%S)}"
     n=0
-    for s in "$SAVE_BASE"/*/save; do
-      [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
-      id=$(basename -- "$(dirname -- "$s")")
-      t=$(safe_title "$(title_of "$id")")
-      mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
-      bk="$(dirname -- "$s")/save-backups"
-      if [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ]; then
-        mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
-      fi
-    done
+    while IFS= read -r sb; do
+      [ -n "$sb" ] && [ -d "$sb" ] || continue
+      for s in "$sb"/*/save; do
+        [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
+        id=$(basename -- "$(dirname -- "$s")")
+        t=$(safe_title "$(title_of "$id")")
+        if [ ! -d "$DEST/$id $t" ]; then
+          mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
+        fi
+        bk="$(dirname -- "$s")/save-backups"
+        if [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ]; then
+          mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
+        fi
+      done
+      # Also capture cross-card backup-only folders (no live save/ on that card)
+      for bk in "$sb"/*/save-backups; do
+        [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ] || continue
+        id=$(basename -- "$(dirname -- "$bk")")
+        t=$(safe_title "$(title_of "$id")")
+        if [ ! -d "$DEST/save-backups/$id $t" ]; then
+          mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
+        fi
+      done
+    done <<EOF_SB
+$(pmz_list_save_bases)
+EOF_SB
     for g in "$RZ"/games/*/game; do
       id=$(basename -- "$(dirname -- "$g")")
       for s in "$g/save" "$g/www/save"; do
@@ -128,7 +243,7 @@ case "$1" in
     for p in $PKG_PLACES; do
       [ -f "$p" ] || continue
       v=$(pkg_version "$p"); [ -n "$v" ] || continue
-      if [ -z "$best" ] || [ "$v" \> "$bestv" ]; then best="$p"; bestv="$v"; fi
+      if [ -z "$best" ] || ver_gt "$v" "$bestv"; then best="$p"; bestv="$v"; fi
     done
     [ -n "$best" ] || fail "$(T "没有找到安装包：请把 pocketmz.tar 放到 roms/ports/PocketMZ/ 或 downloads/" "パッケージがありません：pocketmz.tar を roms/ports/PocketMZ/ か downloads/ に置いてください" "no package (put pocketmz.tar in roms/ports/PocketMZ/ or downloads/)")"
     printf '%s\t%s\n' "$best" "$bestv"
@@ -137,7 +252,7 @@ case "$1" in
   update)
     running && fail "$(T "有游戏正在运行，请先退出" "ゲームが実行中です。先に終了してください" "a game is running")"
     PKG="$2"
-    [ -n "$PKG" ] || PKG=$("$0" find-package | head -1 | cut -f1)
+    [ -n "$PKG" ] || PKG=$(bash "$0" find-package | head -1 | cut -f1)
     [ -f "$PKG" ] || fail "$(T "没有找到安装包" "パッケージがありません" "no package")"
     v=$(pkg_version "$PKG"); [ -n "$v" ] || fail "$(T "不是 PocketMZ 安装包：$PKG" "PocketMZ のパッケージではありません：$PKG" "not a PocketMZ package: $PKG")"
     NEW="${RZ}-new"
@@ -161,10 +276,21 @@ case "$1" in
       case "$GDIR" in
         ..|../*|*/..|*/../*) fail "invalid dir: $GDIR" ;;
       esac
-      case "$GDIR" in
-        "$ROMS_ROOT"/rpgmaker/*|"$ROMS_ROOT"/easyrpg/*|/storage/roms/rpgmaker/*|/storage/roms/easyrpg/*) ;;
-        *) fail "$(T "拒绝删除非游戏目录：$GDIR" "対象外のフォルダは削除できません：$GDIR" "refusing to delete outside rpgmaker/easyrpg: $GDIR")" ;;
-      esac
+      CGDIR=$(canon_path "$GDIR")
+      [ -n "$CGDIR" ] || CGDIR="$GDIR"
+      _allowed=0
+      while IFS= read -r _rr; do
+        _crr=$(canon_path "$_rr")
+        [ -n "$_crr" ] || _crr="$_rr"
+        case "$CGDIR" in
+          "$_crr"/rpgmaker/*|"$_crr"/easyrpg/*) _allowed=1; break ;;
+        esac
+      done <<EOF_AR
+$(pmz_list_roms_roots)
+EOF_AR
+      if [ "$_allowed" != 1 ]; then
+        fail "$(T "拒绝删除非游戏目录：$GDIR" "対象外のフォルダは削除できません：$GDIR" "refusing to delete outside rpgmaker/easyrpg: $GDIR")"
+      fi
     fi
     if [ "$SMODE" = keep-saves ]; then
       for s in "$RZ/games/$ID/game/save" "$RZ/games/$ID/game/www/save"; do
@@ -174,15 +300,27 @@ case "$1" in
         fi
       done
     else
+      while IFS= read -r sb; do
+        [ -n "$sb" ] && [ -d "$sb/${ID}" ] && rm -rf "${sb:?}/${ID:?}"
+      done <<EOF_DSB
+$(pmz_list_save_bases)
+EOF_DSB
       rm -rf "${SAVE_BASE:?}/${ID:?}"
     fi
     if [ -n "$GDIR" ] && [ -d "$GDIR" ]; then
       rm -rf "$GDIR"
       parent=$(dirname "$GDIR")
-      case "$parent" in "$ROMS_ROOT"/rpgmaker/*|/storage/roms/rpgmaker/*) rmdir "$parent" 2>/dev/null || true ;; esac
+      _cpar=$(canon_path "$parent")
+      while IFS= read -r _rr; do
+        _crr=$(canon_path "$_rr")
+        [ -n "$_crr" ] || _crr="$_rr"
+        case "$_cpar" in "$_crr"/rpgmaker/*) rmdir "$parent" 2>/dev/null || true; break ;; esac
+      done <<EOF_PR
+$(pmz_list_roms_roots)
+EOF_PR
     fi
     rm -rf "${RZ:?}/games/${ID:?}"
-    rm -f "$RZ/launcher/library/covers/${ID}-"*.png "$RZ/launcher/library/thumbs/${ID}-"*.png 2>/dev/null || true
+    rm_covers_literal "$RZ/launcher/library" "$ID"
     if [ "$SMODE" = keep-saves ]; then
       ok "$(T "已删除游戏与副本；存档保留在 roms/savestates/rpgmz/$ID/" "ゲームとコピーを削除しました（セーブは roms/savestates/rpgmz/$ID/ に保持）" "deleted game; saves kept in roms/savestates/rpgmz/$ID/")"
     else
@@ -192,7 +330,7 @@ case "$1" in
   uninstall)
     running && fail "$(T "有游戏正在运行，请先退出" "ゲームが実行中です。先に終了してください" "a game is running")"
     UNINST_LOG="/tmp/pocketmz-uninstall.log"
-    "$PMZ/pocketmz-uninstall.sh" --yes > "$UNINST_LOG" 2>&1 && ok "$(T "已卸载；存档保留在 $SAVE_BASE" "削除しました。セーブは $SAVE_BASE に残しています" "removed; saves kept in $SAVE_BASE")"
+    bash "$PMZ/pocketmz-uninstall.sh" --yes > "$UNINST_LOG" 2>&1 && ok "$(T "已卸载；存档保留在 $SAVE_BASE" "削除しました。セーブは $SAVE_BASE に残しています" "removed; saves kept in $SAVE_BASE")"
     fail "$(T "卸载失败，详见 $UNINST_LOG" "削除に失敗しました。$UNINST_LOG を参照" "see $UNINST_LOG")" ;;
 
   *) sed -n '3,12p' "$0"; exit 1 ;;

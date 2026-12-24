@@ -219,7 +219,14 @@ RZ="$POCKETMZ_DATA"
 echo "resolved POCKETMZ_DATA=$RZ POCKETMZ_ROMS=$POCKETMZ_ROMS POCKETMZ_SAVE_BASE=$POCKETMZ_SAVE_BASE"
 
 if [ -f "$PKG/pocketmz.tar" ] && { [ ! -f "$RZ/pocketmz-menu.sh" ] || ! cmp -s "$PKG/VERSION" "$RZ/VERSION" 2>/dev/null; }; then
-  if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then
+  if command -v pmz_is_game_running >/dev/null 2>&1; then
+    _pmz_busy=0; pmz_is_game_running && _pmz_busy=1
+  elif pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
+    _pmz_busy=1
+  else
+    _pmz_busy=0
+  fi
+  if [ "$_pmz_busy" = 1 ]; then
     notify "PocketMZ: quit the running game first" 3
     exit 1
   fi

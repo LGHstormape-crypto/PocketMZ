@@ -352,11 +352,113 @@ function testSnapshotManagerAndRestore() {
   }
 }
 
+function testRestoreRollbackAndPreCheatRetry() {
+  const dir = makeTmpDir('pmz-h1-test-');
+  try {
+    const appDir = path.join(dir, 'app');
+    const saveDir = path.join(dir, 'save');
+    const bkDir = path.join(dir, 'save-backups');
+    fs.mkdirSync(saveDir, { recursive: true });
+    fs.mkdirSync(bkDir, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+
+    fs.writeFileSync(path.join(saveDir, 'file1.rmmzsave'), 'LIVE_GOOD');
+    fs.writeFileSync(path.join(saveDir, 'global.rmmzsave'), 'LIVE_GLOBAL');
+
+    const oldSnap = path.join(bkDir, '20261201-010000-manual');
+    fs.mkdirSync(oldSnap, { recursive: true });
+    fs.writeFileSync(path.join(oldSnap, 'file1.rmmzsave'), 'SNAP_OLD_1');
+    fs.writeFileSync(path.join(oldSnap, 'file2.rmmzsave'), 'SNAP_OLD_2');
+
+    // 1. Simulate EIO mid-way during staging file2.rmmzsave.restore.tmp
+    const origOpen = fs.openSync;
+    const origRename = fs.renameSync;
+    const sb = createMenuSandbox({ isMZ: true, appDir, saveDir, bkDir });
+    const srcMenu = fs.readFileSync(path.join(REPO, 'patches', 'src', 'menu', '00-header.js'), 'utf8');
+    assert.ok(srcMenu.includes('stageAndSwapSaveTree'), 'restoreBackup must use staged commit');
+    assert.ok(srcMenu.includes('L.snapRollbackOk'), 'restoreBackup must surface automatic rollback message');
+    assert.ok(srcMenu.includes('preCheatSnapDone = true;\n            notify(true);'), 'preCheatSnapDone must only be set after success');
+    assert.ok(!/preCheatSnapDone\s*=\s*true;\s*\r?\n\s*const bkRoot/.test(srcMenu), 'preCheatSnapDone must not be set before copy');
+
+    // Enter backups -> select manual snapshot -> restore with injected ENOSPC on 2nd file
+    let injected = false;
+    fs.openSync = function (p, flags, mode) {
+      if (!injected && String(p).includes('file2.rmmzsave.restore.tmp')) {
+        injected = true;
+        const e = new Error('ENOSPC simulated');
+        e.code = 'ENOSPC';
+        throw e;
+      }
+      return origOpen.apply(fs, arguments);
+    };
+    try {
+      sb.win.PMZ_MENU.show();
+      const findRows = el => {
+        const out = [];
+        if (String(el.className || '').split(/\s+/).includes('row')) out.push(el);
+        for (const c of el.children || []) out.push(...findRows(c));
+        return out;
+      };
+      const rows = findRows(sb.body);
+      const bkIdx = rows.findIndex(r => sb.collectTexts(r).join(' ').includes('存档快照管理'));
+      for (let i = 0; i < bkIdx; i++) sb.sendKey('ArrowDown');
+      sb.sendKey('Enter');
+      // Row 0 is Create Manual, Row 1 is our manual snap
+      sb.sendKey('ArrowDown');
+      sb.sendKey('Enter');
+      // Restore item 0 -> confirm Yes
+      sb.sendKey('Enter');
+      sb.sendKey('ArrowDown');
+      sb.sendKey('Enter');
+    } finally {
+      fs.openSync = origOpen;
+      fs.renameSync = origRename;
+    }
+
+    assert.strictEqual(injected, true, 'ENOSPC should have been injected during staging');
+    assert.strictEqual(fs.readFileSync(path.join(saveDir, 'file1.rmmzsave'), 'utf8'), 'LIVE_GOOD', 'live save preserved/rolled back');
+    assert.strictEqual(fs.readFileSync(path.join(saveDir, 'global.rmmzsave'), 'utf8'), 'LIVE_GLOBAL', 'live global preserved/rolled back');
+    const leftovers = fs.readdirSync(saveDir).filter(n => n.endsWith('.restore.tmp'));
+    assert.deepStrictEqual(leftovers, [], 'no leftover .restore.tmp files after rollback');
+    const errText = sb.collectTexts(sb.body).join(' ');
+    assert.ok(errText.includes('已自动回滚'), 'UI should report rollback, got: ' + errText);
+
+    // 2. Verify pre-cheat snapshot failure leaves preCheatSnapDone=false so retry succeeds
+    let preRes = [];
+    sb.win.PMZ_CHEATS._onPreCheat = (p, ok) => preRes.push({ p, ok });
+    const origCopy = fs.readFileSync;
+    let failOnce = true;
+    fs.readFileSync = function (p, enc) {
+      if (failOnce && String(p).endsWith('file1.rmmzsave')) {
+        failOnce = false;
+        throw new Error('EIO pre-cheat');
+      }
+      return origCopy.apply(fs, arguments);
+    };
+    try {
+      assert.strictEqual(sb.win.PMZ_CHEATS.triggerPreCheatSnapshot(), false, 'failed pre-cheat must return false');
+      assert.strictEqual(sb.win.PMZ_CHEATS.isPreCheatDone(), false, 'preCheatSnapDone must stay false after failure');
+    } finally {
+      fs.readFileSync = origCopy;
+    }
+    assert.strictEqual(sb.win.PMZ_CHEATS.triggerPreCheatSnapshot(), true, 'retry must succeed after prior failure');
+    assert.strictEqual(sb.win.PMZ_CHEATS.isPreCheatDone(), true, 'preCheatSnapDone must become true after success');
+    assert.strictEqual(preRes.length, 2);
+    assert.strictEqual(preRes[0].ok, false);
+    assert.strictEqual(preRes[1].ok, true);
+    const preCheatDirs = fs.readdirSync(bkDir).filter(n => n.endsWith('-pre-cheat'));
+    assert.strictEqual(preCheatDirs.length, 1, 'exactly 1 valid pre-cheat dir kept (partial cleaned)');
+  } finally {
+    rmrf(dir);
+  }
+}
+
 function main() {
   testAtomicAndStorage();
   testBetaSignalAndExitContract();
   testRotationScriptLogic();
   testSnapshotManagerAndRestore();
+  testRestoreRollbackAndPreCheatRetry();
   console.log('[test-save-snapshots] all tests OK');
 }
 

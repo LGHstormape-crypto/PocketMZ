@@ -167,34 +167,34 @@ class App:
         ttk.Checkbutton(fopt, text="生成体检清单", variable=self.v_manifest).grid(
             row=1, column=4, sticky="w")
         ttk.Checkbutton(fopt, text="大图降采样（默认 2048px，可能影响差分立绘比例）", variable=self.v_downscale).grid(
-            row=6, column=0, columnspan=5, sticky="w", pady=(2, 0))
+            row=2, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
         self.cb_video = ttk.Checkbutton(fopt, text="转码视频（需要 ffmpeg）", variable=self.v_video,
                                         command=self.update_video_state)
-        self.cb_video.grid(row=2, column=0, sticky="w")
+        self.cb_video.grid(row=3, column=0, sticky="w", pady=(2, 0))
         self.rb480 = ttk.Radiobutton(fopt, text="480p", value="480", variable=self.v_vmode,
                                      command=self.update_video_state)
         self.rb720 = ttk.Radiobutton(fopt, text="720p", value="720", variable=self.v_vmode,
                                      command=self.update_video_state)
         self.rbc = ttk.Radiobutton(fopt, text="自定义", value="custom", variable=self.v_vmode,
                                    command=self.update_video_state)
-        self.rb480.grid(row=2, column=1, padx=(10, 0))
-        self.rb720.grid(row=2, column=2)
-        self.rbc.grid(row=2, column=3)
+        self.rb480.grid(row=3, column=1, padx=(10, 0), pady=(2, 0))
+        self.rb720.grid(row=3, column=2, pady=(2, 0))
+        self.rbc.grid(row=3, column=3, pady=(2, 0))
         self.e_vc = ttk.Entry(fopt, textvariable=self.v_vcustom, width=6)
-        self.e_vc.grid(row=2, column=4, sticky="w")
+        self.e_vc.grid(row=3, column=4, sticky="w", pady=(2, 0))
         self.l_vnote = ttk.Label(fopt, text="只转比目标高度大的视频，宽度按原比例", foreground="gray")
-        self.l_vnote.grid(row=3, column=0, columnspan=5, sticky="w")
+        self.l_vnote.grid(row=4, column=0, columnspan=5, sticky="w")
         if not self.ffmpeg_ok:
             ttk.Label(fopt, text=FFMPEG_MISSING, foreground="#b00020").grid(
-                row=4, column=0, columnspan=5, sticky="w")
+                row=5, column=0, columnspan=5, sticky="w")
 
-        ttk.Checkbutton(fopt, text="转换后发送到掌机", variable=self.v_send,
-                        command=self.update_video_state).grid(row=5, column=0, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(fopt, text="转换后发送到掌机（旧 scp）", variable=self.v_send,
+                        command=self.update_video_state).grid(row=6, column=0, sticky="w", pady=(4, 0))
         self.e_host = ttk.Entry(fopt, textvariable=self.v_host, width=22)
-        self.e_host.grid(row=5, column=1, columnspan=3, sticky="w", pady=(4, 0), padx=(10, 0))
-        ttk.Label(fopt, text="需要已配置 ssh 密钥登录", foreground="gray").grid(
-            row=6, column=0, columnspan=5, sticky="w")
+        self.e_host.grid(row=6, column=1, columnspan=3, sticky="w", pady=(4, 0), padx=(10, 0))
+        ttk.Label(fopt, text="需要已配置 ssh 密钥登录（推荐改用「局域网直传」标签页）", foreground="gray").grid(
+            row=7, column=0, columnspan=5, sticky="w")
 
         # 按钮
         fb = ttk.Frame(main)

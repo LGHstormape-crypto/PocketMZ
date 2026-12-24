@@ -50,7 +50,14 @@ def _collect_refs_from_obj(obj, refs, parent_key=""):
         if parent_key in ("bgm", "bgs", "me", "se", "titleBgm", "battleBgm", "victoryMe", "defeatMe", "gameoverMe", "ship", "boat", "airship"):
             nm = obj.get("name")
             if isinstance(nm, str) and nm:
-                folder = "me" if "Me" in parent_key else ("bgs" if "bgs" in parent_key.lower() else "bgm")
+                if parent_key == "se" or parent_key.endswith("Se"):
+                    folder = "se"
+                elif "Me" in parent_key or parent_key == "me":
+                    folder = "me"
+                elif "bgs" in parent_key.lower():
+                    folder = "bgs"
+                else:
+                    folder = "bgm"
                 refs.add(("audio", folder, nm))
         for k, v in obj.items():
             if k in IMG_FIELD_FOLDERS:
@@ -102,12 +109,77 @@ def _collect_plugin_refs(web_root):
     return out
 
 
-def _two_step_rename(web_root, real_rel, target_rel):
-    src = os.path.join(web_root, real_rel.replace("/", os.sep))
-    dst = os.path.join(web_root, target_rel.replace("/", os.sep))
+def _safe_rename_entry(parent_dir, cur_name, want_name):
+    """Two-step case-only rename with rollback on step-2 failure."""
+    src = os.path.join(parent_dir, cur_name)
+    dst = os.path.join(parent_dir, want_name)
+    if cur_name == want_name:
+        return
+    # Avoid silently clobbering a distinct existing entry on case-sensitive FS
+    if cur_name.lower() != want_name.lower() and os.path.exists(dst):
+        raise FileExistsError("target already exists: %s" % dst)
+    if os.path.exists(dst):
+        try:
+            if not os.path.samefile(src, dst):
+                raise FileExistsError("distinct case-colliding target exists: %s" % dst)
+        except OSError:
+            pass
     tmp = src + ".__pmz_case_tmp__"
+    seq = 1
+    while os.path.exists(tmp):
+        tmp = "%s.__pmz_case_tmp_%d__" % (src, seq)
+        seq += 1
     os.rename(src, tmp)
-    os.rename(tmp, dst)
+    try:
+        os.rename(tmp, dst)
+    except OSError:
+        if os.path.exists(tmp) and not os.path.exists(src):
+            try:
+                os.rename(tmp, src)
+            except OSError:
+                pass
+        raise
+
+
+def _two_step_rename(web_root, real_rel, target_rel):
+    """Rename mismatched parent directories and leaf file step-by-step with rollback."""
+    real_parts = real_rel.replace("\\", "/").split("/")
+    target_parts = target_rel.replace("\\", "/").split("/")
+    if len(real_parts) != len(target_parts):
+        src = os.path.join(web_root, *real_parts)
+        dst = os.path.join(web_root, *target_parts)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        _safe_rename_entry(os.path.dirname(src), os.path.basename(src), os.path.basename(dst))
+        return
+    cur_dir = web_root
+    for i in range(len(real_parts)):
+        rp = real_parts[i]
+        tp = target_parts[i]
+        if rp != tp and rp.lower() == tp.lower():
+            # Verify actual on-disk casing (a prior item may have already renamed this dir)
+            actual = rp
+            try:
+                entries = os.listdir(cur_dir)
+                if tp in entries:
+                    actual = tp
+                elif rp in entries:
+                    actual = rp
+                else:
+                    hit = next((e for e in entries if e.lower() == tp.lower()), rp)
+                    actual = hit
+            except OSError:
+                pass
+            if actual != tp:
+                # On case-sensitive FS, don't rename a dir onto an already-existing sibling dir
+                if i < len(real_parts) - 1:
+                    try:
+                        entries = os.listdir(cur_dir)
+                    except OSError:
+                        entries = []
+                    if tp in entries and tp != actual:
+                        raise FileExistsError("directory case collision: %s vs %s" % (os.path.join(cur_dir, actual), os.path.join(cur_dir, tp)))
+                _safe_rename_entry(cur_dir, actual, tp)
+        cur_dir = os.path.join(cur_dir, tp)
 
 
 def check_and_fix_case(game_dir, fix=True, dry_run=False):

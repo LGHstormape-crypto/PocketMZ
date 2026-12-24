@@ -19,3 +19,16 @@ jobs:
           python-version: "3.12"
       - name: Run bash -n and fast host checks
         run: bash scripts/pocketmz-ci.sh
+
+  windows-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run cross-platform fast checks (JS + Python .py/.pyw)
+        run: node tests/ci-fast.js

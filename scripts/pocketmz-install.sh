@@ -8,7 +8,9 @@ FROM=$(cd "$(dirname "$0")" && pwd)
 . /etc/profile >/dev/null 2>&1 || true
 [ -f "$FROM/pocketmz-env.sh" ] && . "$FROM/pocketmz-env.sh" || true
 RZ="${POCKETMZ_DATA:-/storage/pocketmz}"
-if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then
+if command -v pmz_is_game_running >/dev/null 2>&1; then
+  pmz_is_game_running && { echo "a game is running - quit it first" >&2; exit 1; }
+elif pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
   echo "a game is running - quit it first" >&2
   exit 1
 fi

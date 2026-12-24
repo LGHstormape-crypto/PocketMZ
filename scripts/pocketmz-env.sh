@@ -19,6 +19,16 @@ pmz_detect_esudo() {
   export ESUDO
 }
 
+pmz_is_game_running() {
+  if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 pmz_can_write() {
   local d="$1" w
   mkdir -p "$d" 2>/dev/null || return 1

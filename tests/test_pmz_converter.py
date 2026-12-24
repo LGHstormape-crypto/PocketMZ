@@ -209,9 +209,85 @@ def test_manifest_ratings_and_no_emoji():
         assert emoji_re.search(txt) is None, f"Emoji found in {rel}"
 
 
+def test_se_routing_parent_dir_case_and_rollback():
+    from unittest import mock
+
+    # 1. se JSON key must route to audio/se/, never audio/bgm/
+    d = tempfile.mkdtemp(prefix="pmz-case-se-")
+    try:
+        os.makedirs(os.path.join(d, "data"), exist_ok=True)
+        os.makedirs(os.path.join(d, "audio", "se"), exist_ok=True)
+        with open(os.path.join(d, "audio", "se", "click.ogg"), "wb") as f:
+            f.write(OGG_PLAIN)
+        with open(os.path.join(d, "data", "Actors.json"), "w", encoding="utf-8") as f:
+            json.dump({"se": {"name": "Click"}}, f)
+        r = check_and_fix_case(d, fix=True, dry_run=False)
+        assert r["missing"] == [], f"se misrouted: {r}"
+        assert r["caseFixed"] == 1
+        assert "Click.ogg" in os.listdir(os.path.join(d, "audio", "se"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+    # 2. Step-2 rename failure must rollback tmp -> src (no .__pmz_case_tmp__ left behind)
+    d2 = tempfile.mkdtemp(prefix="pmz-case-rb-")
+    try:
+        os.makedirs(os.path.join(d2, "data"), exist_ok=True)
+        os.makedirs(os.path.join(d2, "img", "pictures"), exist_ok=True)
+        src_p = os.path.join(d2, "img", "pictures", "hero.png")
+        with open(src_p, "wb") as f:
+            f.write(PNG_PLAIN)
+        with open(os.path.join(d2, "data", "Actors.json"), "w", encoding="utf-8") as f:
+            json.dump([None, {"characterName": "Hero"}], f)
+        # Re-use pictures via event code 231
+        with open(os.path.join(d2, "data", "Map001.json"), "w", encoding="utf-8") as f:
+            json.dump({"events": [None, {"pages": [{"list": [{"code": 231, "parameters": [1, "Hero"]}]}]}]}, f)
+        os.remove(os.path.join(d2, "data", "Actors.json"))
+
+        orig_rename = os.rename
+        def flaky_rename(a, b):
+            if str(a).endswith(".__pmz_case_tmp__") and str(b).endswith("Hero.png"):
+                raise OSError("simulated step-2 lock")
+            return orig_rename(a, b)
+
+        with mock.patch("pmz_converter.case_check.os.rename", side_effect=flaky_rename):
+            r2 = check_and_fix_case(d2, fix=True, dry_run=False)
+        assert r2["caseFixed"] == 0
+        assert any("case_rename_failed" in w for w in r2["warnings"])
+        files = os.listdir(os.path.join(d2, "img", "pictures"))
+        assert "hero.png" in files, f"original file lost: {files}"
+        assert not any(".__pmz_case_tmp__" in fn for fn in files), f"temp left behind: {files}"
+    finally:
+        shutil.rmtree(d2, ignore_errors=True)
+
+    # 3. Parent dir casing mismatch (img/Pictures/hero.png -> img/pictures/Hero.png)
+    d3 = tempfile.mkdtemp(prefix="pmz-case-dir-")
+    try:
+        os.makedirs(os.path.join(d3, "data"), exist_ok=True)
+        os.makedirs(os.path.join(d3, "img", "Pictures"), exist_ok=True)
+        with open(os.path.join(d3, "img", "Pictures", "hero.png"), "wb") as f:
+            f.write(PNG_PLAIN)
+        with open(os.path.join(d3, "data", "Map001.json"), "w", encoding="utf-8") as f:
+            json.dump({"events": [None, {"pages": [{"list": [{"code": 231, "parameters": [1, "Hero"]}]}]}]}, f)
+        r3 = check_and_fix_case(d3, fix=True, dry_run=False)
+        assert r3["caseFixed"] == 1, r3
+        assert "pictures" in os.listdir(os.path.join(d3, "img")), os.listdir(os.path.join(d3, "img"))
+        assert "Hero.png" in os.listdir(os.path.join(d3, "img", "pictures"))
+    finally:
+        shutil.rmtree(d3, ignore_errors=True)
+
+
+def test_result_out_dir_wired_for_push_to():
+    r = pmz_conv.Result(name="demo", out_dir=Path("/tmp/demo-out"))
+    assert r.out_dir == Path("/tmp/demo-out")
+    src = open(os.path.join(TOOLS, "pocketmz-convert.py"), "r", encoding="utf-8").read()
+    assert "res.out_dir = final" in src, "process() must populate res.out_dir for --push-to"
+
+
 def main():
     test_decrypt_mv_mz_and_error_guards()
     test_case_check_and_conflict()
+    test_se_routing_parent_dir_case_and_rollback()
+    test_result_out_dir_wired_for_push_to()
     test_safe_image_scale()
     test_strip_runtime_preserves_game_dat()
     test_manifest_ratings_and_no_emoji()

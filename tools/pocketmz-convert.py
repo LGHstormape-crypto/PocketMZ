@@ -24,6 +24,7 @@ import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 DEFAULT_HOST = "rocknix.local"
 ARCHIVE_EXTS = {".zip", ".7z", ".rar"}
@@ -101,6 +102,7 @@ class Result:
     size: int = 0
     where: str = ""
     failed: bool = False
+    out_dir: Optional[Path] = None
 
 
 # ---------------------------------------------------------------- helpers
@@ -812,6 +814,7 @@ def process(item, seven, o):
         res.size = dir_size(final)
         res.outcome = f"已解包({kind.upper()})" if v.kind == "packed" else kind.upper()
         res.where = str(final)
+        res.out_dir = final
         created = False  # success: keep the folder
         if o.send:
             send_folder(final, o.send, res.size)

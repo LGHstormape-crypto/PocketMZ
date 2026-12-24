@@ -135,7 +135,9 @@ I18N = {
         "needs_conv": "此游戏尚未解包，请先在电脑用转换器处理",
         "missing_dir": "原游戏目录已不存在",
         "export_ok": "存档已导出",
+        "export_fail": "存档导出失败",
         "trim_ok": "缓存清理完成",
+        "trim_fail": "缓存清理失败",
         "reset_ok": "已重置设置（存档已保留）",
         "reset_all_ask": "确定重置所有全局默认设置与单游戏覆写吗？\n所有游戏存档与本体文件都会完整保留。",
         "reset_game_ask": "确定重置当前游戏的单独设置吗？\n游戏存档与本体文件都会保留。",
@@ -194,7 +196,9 @@ I18N = {
         "needs_conv": "Needs conversion on PC before launching",
         "missing_dir": "Game directory is missing",
         "export_ok": "Saves exported",
+        "export_fail": "Save export failed",
         "trim_ok": "Cache trimmed",
+        "trim_fail": "Cache trim failed",
         "reset_ok": "Settings reset (saves kept)",
         "reset_all_ask": "Reset all global & per-game settings?\nAll saves and game files are kept.",
         "reset_game_ask": "Reset settings for this game?\nSaves and game files are kept.",
@@ -1127,11 +1131,11 @@ class DualLauncher:
         key, _, _, opts, _, _ = items[idx]
         if opts is None:
             if key == "act_export":
-                subprocess.run(["sh", os.path.join(HERE, "pocketmz-maint.sh"), "export-saves"], check=False)
-                self.set_toast(self.T["export_ok"])
+                res = subprocess.run(["bash", os.path.join(HERE, "pocketmz-maint.sh"), "export-saves"], check=False)
+                self.set_toast(self.T["export_ok"] if res.returncode == 0 else self.T["export_fail"])
             elif key == "act_trim":
-                subprocess.run(["sh", os.path.join(HERE, "pocketmz-maint.sh"), "trim-cache"], check=False)
-                self.set_toast(self.T["trim_ok"])
+                res = subprocess.run(["bash", os.path.join(HERE, "pocketmz-maint.sh"), "clean-copies"], check=False)
+                self.set_toast(self.T["trim_ok"] if res.returncode == 0 else self.T["trim_fail"])
             elif key == "act_scrape_all":
                 self._start_scrape(self.games, force=False)
             elif key == "act_scrape_one" and gid:

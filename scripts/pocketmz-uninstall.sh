@@ -6,7 +6,12 @@ PMZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 RZ="${POCKETMZ_DATA:-/storage/pocketmz}"
 ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
 SAVE_BASE="${POCKETMZ_SAVE_BASE:-$ROMS_BASE/savestates/rpgmz}"
-if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1; then echo "a game is running - quit it first" >&2; exit 1; fi
+if command -v pmz_is_game_running >/dev/null 2>&1; then
+  pmz_is_game_running && { echo "a game is running - quit it first" >&2; exit 1; }
+elif pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
+  echo "a game is running - quit it first" >&2
+  exit 1
+fi
 echo "saves kept in $SAVE_BASE (unmigrated saves merged there):"
 for g in "$RZ"/games/*/; do
   id=$(basename -- "$g")

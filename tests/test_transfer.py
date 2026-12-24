@@ -133,6 +133,70 @@ class TestTransfer(unittest.TestCase):
             _resolve_target_name("MyGame", ["MyGame"], "abort")
         self.assertEqual(_resolve_target_name("MyGame", ["MyGame", "MyGame-2"], "rename"), "MyGame-3")
         self.assertEqual(_resolve_target_name("MyGame", ["MyGame"], "overwrite"), "MyGame")
+        # exFAT case-insensitive conflict detection
+        with self.assertRaises(TransferError):
+            _resolve_target_name("mygame", ["MyGame"], "abort")
+        self.assertEqual(_resolve_target_name("mygame", ["MyGame", "mygame-2"], "rename"), "mygame-3")
+
+    def test_push_game_zero_free_space_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = _make_mv_game(tmp)
+            with mock.patch("pmz_converter.transfer.probe_device", return_value=_banana_probe(free_bytes=0)):
+                with self.assertRaises(TransferError):
+                    push_game(self.cfg, gdir)
+
+    def test_pull_save_blocks_windows_drive_traversal(self):
+        for bad_name in ("C:evil.txt", "D:/evil.txt", "C:\\evil.txt", "../escape.txt"):
+            tar_buf = io.BytesIO()
+            with tarfile.open(fileobj=tar_buf, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+                ti = tarfile.TarInfo(bad_name)
+                ti.size = 3
+                tf.addfile(ti, io.BytesIO(b"bad"))
+            fake_save = {
+                "game_id": "Bench MV",
+                "volume_id": "sd2",
+                "volume_label": "TF2 (/run/sd2)",
+                "save_dir": "/run/sd2/roms/savestates/rpgmz/Bench MV/save",
+                "backup_dir": "/run/sd2/roms/savestates/rpgmz/Bench MV/save-backups",
+                "file_count": 1,
+                "total_bytes": 3,
+                "latest_mtime": 100.0,
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch("pmz_converter.transfer.probe_device", return_value=_banana_probe(saves=[fake_save])), \
+                     mock.patch("pmz_converter.transfer.subprocess.Popen", return_value=_FakePopen(stdout_bytes=tar_buf.getvalue())):
+                    with self.assertRaises(TransferError):
+                        pull_save(self.cfg, "Bench MV", tmp)
+
+    def test_push_save_dual_card_targeting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = os.path.join(tmp, "good")
+            os.makedirs(good)
+            open(os.path.join(good, "file1.rpgsave"), "wb").write(b"valid")
+            save_tf1 = {
+                "game_id": "OnlyTF1",
+                "volume_id": "data",
+                "volume_label": "TF1 (/data)",
+                "save_dir": "/data/roms/savestates/rpgmz/OnlyTF1/save",
+                "backup_dir": "/data/roms/savestates/rpgmz/OnlyTF1/save-backups",
+                "file_count": 1,
+                "total_bytes": 5,
+                "latest_mtime": 100.0,
+            }
+            save_both_2 = dict(save_tf1, game_id="BothCards", volume_id="sd2", volume_label="TF2 (/run/sd2)")
+            save_both_1 = dict(save_tf1, game_id="BothCards", volume_id="data", volume_label="TF1 (/data)")
+
+            # Single match on TF1 -> auto-locks data (not vols[0]=sd2)
+            with mock.patch("pmz_converter.transfer.probe_device", return_value=_banana_probe(saves=[save_tf1])):
+                res = push_save(self.cfg, "OnlyTF1", good, dry_run=True)
+            self.assertEqual(res["volume_id"], "data")
+
+            # Dual-card ambiguity -> must reject when volume is omitted
+            with mock.patch("pmz_converter.transfer.probe_device", return_value=_banana_probe(saves=[save_both_1, save_both_2])):
+                with self.assertRaises(TransferError):
+                    push_save(self.cfg, "BothCards", good, dry_run=True)
+                res_exp = push_save(self.cfg, "BothCards", good, volume="data", dry_run=True)
+                self.assertEqual(res_exp["volume_id"], "data")
 
     def test_probe_device_bananaos_and_rocknix(self):
         fake = _banana_probe(games=["Bench MV"])
