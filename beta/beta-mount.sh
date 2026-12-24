@@ -46,8 +46,8 @@ case "$N" in
   umount) rt_umount; exit 0 ;;
   rt)
     [ -f "$IMG" ] || { echo "no $IMG" >&2; exit 1; }
-    # standalone β-only mode when neither rootfs.sqfs nor rootfs/ exists: mount beta-runtime.sqfs directly on $R
-    if [ ! -f "$RZ/rootfs.sqfs" ] && [ ! -d "$RZ/rootfs" ]; then
+    # standalone β-only mode when neither rootfs.sqfs nor a populated rootfs/ exists (or kernel lacks overlayfs): mount beta-runtime.sqfs directly on $R
+    if [ ! -f "$RZ/rootfs.sqfs" ] && { [ ! -e "$RZ/rootfs/bin/sh" ] || ! grep -qw overlay /proc/filesystems 2>/dev/null; }; then
       if is_mounted "$R"; then
         LD=$(PMZ_MNT_TARGET="$R" awk 'function u(s,r,i,c,b){b="\134";r="";for(i=1;i<=length(s);i++){c=substr(s,i,4);if(c==b"040"){r=r" ";i+=3}else if(c==b"011"){r=r"\t";i+=3}else if(c==b"012"){r=r"\n";i+=3}else if(c==b"134"){r=r b;i+=3}else r=r substr(s,i,1)}return r} u($2)==ENVIRON["PMZ_MNT_TARGET"]{print $1; exit}' /proc/mounts); LD=${LD##*/}
         BF=$(cat /sys/block/$LD/loop/backing_file 2>/dev/null)
