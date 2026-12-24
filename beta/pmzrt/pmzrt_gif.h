@@ -255,7 +255,14 @@ static int pmz_gif_decode(const uint8_t *data, size_t len, pmz_gif_result_t *out
       if (pos >= len) break;
       int min_code_size = data[pos++];
 
-      if (fw <= 0 || fh <= 0 || out->frame_count >= PMZ_GIF_MAX_FRAMES ||
+      if (fw <= 0 || fh <= 0 || fw > 8192 || fh > 8192 ||
+          (size_t)fw * (size_t)fh > (64u * 1024u * 1024u)) {
+        free(canvas);
+        free(prev_canvas);
+        pmz_gif_free(out);
+        return 0;
+      }
+      if (out->frame_count >= PMZ_GIF_MAX_FRAMES ||
           total_bytes + frame_bytes > PMZ_GIF_MAX_BYTES) {
         /* Skip LZW blocks and stop */
         while (pos < len) {

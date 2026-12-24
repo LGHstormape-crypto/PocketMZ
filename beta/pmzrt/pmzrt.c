@@ -441,19 +441,33 @@ static napi_value Swap(napi_env env, napi_callback_info info) {
   return NULL;
 }
 
+static GLuint g_prog, g_vbo; static GLint g_uAngle = -1;
 static void au_close(void);
-static void vid_close_all(void);
+static void vid_close_all(napi_env env);
 static void gpufx_shutdown(void);
 static void buf_cache_reset(void);
-static napi_value Shutdown(napi_env env, napi_callback_info info) {
+static void pmz_shutdown_internal(napi_env env) {
   pmz_touch_close();
-  vid_close_all();
+  vid_close_all(env);
   au_close();
   gpufx_shutdown();
   buf_cache_reset();
+  if (g_inited) {
+    if (g_prog && glDeleteProgram) { glDeleteProgram(g_prog); }
+    if (g_vbo && glDeleteBuffers) { glDeleteBuffers(1, &g_vbo); }
+  }
+  g_prog = 0; g_vbo = 0; g_uAngle = -1;
   if (g_ctx) { SDL_GL_DeleteContext(g_ctx); g_ctx = NULL; }
   if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
   if (g_inited) { SDL_Quit(); g_inited = 0; }
+}
+static void pmz_env_cleanup(void *arg) {
+  (void)arg;
+  pmz_shutdown_internal(NULL);
+}
+static napi_value Shutdown(napi_env env, napi_callback_info info) {
+  (void)info;
+  pmz_shutdown_internal(env);
   return NULL;
 }
 
@@ -483,7 +497,6 @@ static napi_value GlViewport(napi_env env, napi_callback_info info) {
   glViewport((int)arg_d(env, a, argc, 0), (int)arg_d(env, a, argc, 1), (int)arg_d(env, a, argc, 2), (int)arg_d(env, a, argc, 3)); return NULL;
 }
 
-static GLuint g_prog, g_vbo; static GLint g_uAngle;
 static GLuint compile(GLenum type, const char *src) {
   GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, NULL); glCompileShader(s);
   GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -619,8 +632,17 @@ DEF(finish, 0, glFinish())
 DEFR(isEnabled, 1, return ret_b(env, glIsEnabled(E(0)));)
 DEFR(getError, 0, GLenum e = glGetError(); if (!e && g_softErr) { e = g_softErr; g_softErr = 0; } return ret_d(env, e);)
 // FLIP_Y / PREMULTIPLY / COLORSPACE are handled on upload (JS passes the flags), only alignment goes to GL
-DEF(pixelStorei, 2, GLenum p = E(0); if (p == GL_UNPACK_ALIGNMENT) g_unpackAlign = I(1); if (p == GL_PACK_ALIGNMENT) g_packAlign = I(1);
-  if (p == GL_UNPACK_ALIGNMENT || p == GL_PACK_ALIGNMENT) glPixelStorei(p, I(1)))
+DEF(pixelStorei, 2, GLenum p = E(0);
+  if (p == GL_UNPACK_ALIGNMENT || p == GL_PACK_ALIGNMENT) {
+    GLint al = I(1);
+    if (al == 1 || al == 2 || al == 4 || al == 8) {
+      if (p == GL_UNPACK_ALIGNMENT) g_unpackAlign = al;
+      else g_packAlign = al;
+      glPixelStorei(p, al);
+    } else {
+      g_softErr = GL_INVALID_VALUE;
+    }
+  })
 
 // ---- buffers ----
 DEFR(createBuffer, 0, GLuint i = 0; glGenBuffers(1, &i); return ret_d(env, i);)
@@ -662,7 +684,7 @@ static void buf_cache_del(GLuint id) {
     if (m->state == 0) return;
   }
 }
-DEF(deleteBuffer, 1, GLuint i = U(0); buf_cache_del(i); glDeleteBuffers(1, &i))
+DEF(deleteBuffer, 1, GLuint i = U(0); buf_cache_del(i); if (g_inited) glDeleteBuffers(1, &i))
 DEF(bindBuffer, 2, GLenum t = E(0); GLuint b = U(1); if (t == GL_ARRAY_BUFFER) g_boundAb = b; glBindBuffer(t, b))
 // bufferData(target, typedArray | byteSize, usage) - only cache ARRAY_BUFFER (ELEMENT_ARRAY_BUFFER binding is VAO-local)
 DEF(bufferData, 3, void *p; size_t len; GLenum t = E(0); GLenum u = E(2); GLsizeiptr sz;
@@ -695,7 +717,7 @@ DEFR(isBuffer, 1, return ret_b(env, glIsBuffer(U(0)));)
 
 // ---- textures ----
 DEFR(createTexture, 0, GLuint i = 0; glGenTextures(1, &i); return ret_d(env, i);)
-DEF(deleteTexture, 1, GLuint i = U(0); glDeleteTextures(1, &i))
+DEF(deleteTexture, 1, GLuint i = U(0); if (g_inited) glDeleteTextures(1, &i))
 DEF(bindTexture, 2, glBindTexture(E(0), U(1)))
 DEF(texParameteri, 3, glTexParameteri(E(0), E(1), I(2)))
 DEF(texParameterf, 3, glTexParameterf(E(0), E(1), F(2)))
@@ -705,7 +727,7 @@ DEFR(isTexture, 1, return ret_b(env, glIsTexture(U(0)));)
 DEF(copyTexImage2D, 8, glCopyTexImage2D(E(0), I(1), E(2), I(3), I(4), I(5), I(6), I(7)))
 DEF(copyTexSubImage2D, 8, glCopyTexSubImage2D(E(0), I(1), I(2), I(3), I(4), I(5), I(6), I(7)))
 
-static int comps_of(GLenum f) { switch (f) { case GL_RGBA: return 4; case GL_RGB: return 3; case GL_LUMINANCE_ALPHA: return 2; default: return 1; } }
+static int comps_of(GLenum f) { switch (f) { case GL_RGBA: case GL_BGRA_EXT: return 4; case GL_RGB: return 3; case GL_LUMINANCE_ALPHA: return 2; default: return 1; } }
 static int bpp_of(GLenum f, GLenum t) {
   switch (t) {
   case GL_UNSIGNED_BYTE: case GL_BYTE: return comps_of(f);
@@ -716,7 +738,7 @@ static int bpp_of(GLenum f, GLenum t) {
   default: return comps_of(f);
   }
 }
-static size_t row_bytes(int w, int bpp, int align) { size_t r = (size_t)w * bpp; return (r + align - 1) / align * align; }
+static size_t row_bytes(int w, int bpp, int align) { if (align < 1) align = 1; size_t r = (size_t)w * bpp; return (r + (size_t)align - 1u) / (size_t)align * (size_t)align; }
 static size_t bytes_needed(int w, int h, GLenum f, GLenum t, int align) {
   if (w <= 0 || h <= 0) return 0;
   int bpp = bpp_of(f, t); return row_bytes(w, bpp, align) * (h - 1) + (size_t)w * bpp;
@@ -724,10 +746,11 @@ static size_t bytes_needed(int w, int h, GLenum f, GLenum t, int align) {
 // Apply UNPACK_FLIP_Y / UNPACK_PREMULTIPLY_ALPHA on a copy of the source rows (GLES has neither). Returns src if nothing to do.
 static const uint8_t *prep_pixels(const uint8_t *src, int w, int h, GLenum f, GLenum t, int flip, int premul, uint8_t **owned) {
   *owned = NULL;
-  int do_pm = premul && f == GL_RGBA && t == GL_UNSIGNED_BYTE;
+  int do_pm = premul && (f == GL_RGBA || f == GL_BGRA_EXT) && t == GL_UNSIGNED_BYTE;
   if ((!flip && !do_pm) || w <= 0 || h <= 0) return src;
   int bpp = bpp_of(f, t); size_t rb = row_bytes(w, bpp, g_unpackAlign);
-  uint8_t *out = malloc(rb * h); if (!out) return src;
+  if (rb == 0 || (size_t)h > SIZE_MAX / rb) return src;
+  uint8_t *out = malloc(rb * (size_t)h); if (!out) return src;
   for (int y = 0; y < h; y++) {
     const uint8_t *s = src + (size_t)(flip ? h - 1 - y : y) * rb; uint8_t *d = out + (size_t)y * rb;
     if (do_pm) {
@@ -763,7 +786,7 @@ DEF(readPixels, 7,
 
 // ---- framebuffers / renderbuffers ----
 DEFR(createFramebuffer, 0, GLuint i = 0; glGenFramebuffers(1, &i); return ret_d(env, i);)
-DEF(deleteFramebuffer, 1, GLuint i = U(0); glDeleteFramebuffers(1, &i))
+DEF(deleteFramebuffer, 1, GLuint i = U(0); if (g_inited) glDeleteFramebuffers(1, &i))
 DEF(bindFramebuffer, 2, glBindFramebuffer(E(0), U(1)))
 DEF(invalidateDepthStencil, 2,
   if (g_es3 && g_fbo_invalidate && glInvalidateFramebuffer) {
@@ -778,7 +801,7 @@ DEF(framebufferRenderbuffer, 4, glFramebufferRenderbuffer(E(0), E(1), E(2), U(3)
 DEFR(checkFramebufferStatus, 1, return ret_d(env, glCheckFramebufferStatus(E(0)));)
 DEFR(getFramebufferAttachmentParameter, 3, GLint v = 0; glGetFramebufferAttachmentParameteriv(E(0), E(1), E(2), &v); return ret_d(env, v);)
 DEFR(createRenderbuffer, 0, GLuint i = 0; glGenRenderbuffers(1, &i); return ret_d(env, i);)
-DEF(deleteRenderbuffer, 1, GLuint i = U(0); glDeleteRenderbuffers(1, &i))
+DEF(deleteRenderbuffer, 1, GLuint i = U(0); if (g_inited) glDeleteRenderbuffers(1, &i))
 DEF(bindRenderbuffer, 2, glBindRenderbuffer(E(0), U(1)))
 DEF(renderbufferStorage, 4, glRenderbufferStorage(E(0), E(1), I(2), I(3)))
 DEFR(getRenderbufferParameter, 2, GLint v = 0; glGetRenderbufferParameteriv(E(0), E(1), &v); return ret_d(env, v);)
@@ -787,7 +810,7 @@ DEFR(isRenderbuffer, 1, return ret_b(env, glIsRenderbuffer(U(0)));)
 
 // ---- shaders / programs ----
 DEFR(createShader, 1, return ret_d(env, glCreateShader(E(0)));)
-DEF(deleteShader, 1, glDeleteShader(U(0)))
+DEF(deleteShader, 1, if (g_inited) glDeleteShader(U(0)))
 DEF(shaderSource, 2, char *s = arg_utf8(env, a_[1]); if (s) { const char *c = s; glShaderSource(U(0), 1, &c, NULL); free(s); })
 DEF(compileShader, 1, glCompileShader(U(0)))
 DEFR(getShaderParameter, 2, GLint v = 0; glGetShaderiv(U(0), E(1), &v); return ret_d(env, v);)
@@ -797,7 +820,7 @@ DEFR(getShaderInfoLog, 1,
 DEFR(isShader, 1, return ret_b(env, glIsShader(U(0)));)
 DEFR(getShaderPrecisionFormat, 2, GLint r[2] = {0, 0}; GLint p = 0; glGetShaderPrecisionFormat(E(0), E(1), r, &p); double v[3] = {r[0], r[1], p}; return ret_arr_d(env, v, 3);)
 DEFR(createProgram, 0, return ret_d(env, glCreateProgram());)
-DEF(deleteProgram, 1, glDeleteProgram(U(0)))
+DEF(deleteProgram, 1, if (g_inited) glDeleteProgram(U(0)))
 DEF(attachShader, 2, glAttachShader(U(0), U(1)))
 DEF(detachShader, 2, glDetachShader(U(0), U(1)))
 DEF(linkProgram, 1, glLinkProgram(U(0)))
@@ -857,7 +880,7 @@ DEF(drawArraysInstanced, 4, if (glDrawArraysInstanced) glDrawArraysInstanced(E(0
 DEF(drawElementsInstanced, 5, if (glDrawElementsInstanced) glDrawElementsInstanced(E(0), I(1), E(2), PTR(3), I(4)); else g_softErr = GL_INVALID_OPERATION)
 DEF(vertexAttribDivisor, 2, if (glVertexAttribDivisor) glVertexAttribDivisor(U(0), U(1)); else g_softErr = GL_INVALID_OPERATION)
 DEFR(createVertexArray, 0, GLuint i = 0; if (glGenVertexArrays) glGenVertexArrays(1, &i); else g_softErr = GL_INVALID_OPERATION; return ret_d(env, i);)
-DEF(deleteVertexArray, 1, GLuint i = U(0); if (glDeleteVertexArrays) glDeleteVertexArrays(1, &i))
+DEF(deleteVertexArray, 1, GLuint i = U(0); if (g_inited && glDeleteVertexArrays) glDeleteVertexArrays(1, &i))
 DEF(bindVertexArray, 1, if (glBindVertexArray) glBindVertexArray(U(0)); else g_softErr = GL_INVALID_OPERATION)
 DEFR(isVertexArray, 1, return ret_b(env, glIsVertexArray ? glIsVertexArray(U(0)) : 0);)
 
@@ -906,7 +929,11 @@ static napi_value rgba_result(napi_env env, uint8_t *buf, size_t size, int w, in
     }
   }
   napi_value o, ab, ta; napi_create_object(env, &o);
-  napi_create_external_arraybuffer(env, buf, size, ext_mem_free_cb, (void *)(uintptr_t)size, &ab);
+  if (napi_create_external_arraybuffer(env, buf, size, ext_mem_free_cb, (void *)(uintptr_t)size, &ab) != napi_ok) {
+    free(buf);
+    napi_throw_error(env, NULL, "rgba_result: failed to create external buffer");
+    return NULL;
+  }
   if (size) { int64_t adj; napi_adjust_external_memory(env, (int64_t)size, &adj); }
   napi_create_typedarray(env, napi_uint8_array, size, ab, 0, &ta);
   set_int(env, o, "width", w); set_int(env, o, "height", h);
@@ -923,7 +950,11 @@ DEFR(rgbaDownsample, 5,
   if (!out) { napi_throw_error(env, NULL, "rgbaDownsample: out of memory"); return NULL; }
   size_t out_sz = (size_t)dw * (size_t)dh * 4;
   napi_value ab, ta;
-  napi_create_external_arraybuffer(env, out, out_sz, ext_mem_free_cb, (void *)(uintptr_t)out_sz, &ab);
+  if (napi_create_external_arraybuffer(env, out, out_sz, ext_mem_free_cb, (void *)(uintptr_t)out_sz, &ab) != napi_ok) {
+    free(out);
+    napi_throw_error(env, NULL, "rgbaDownsample: failed to create external buffer");
+    return NULL;
+  }
   if (out_sz) { int64_t adj; napi_adjust_external_memory(env, (int64_t)out_sz, &adj); }
   napi_create_typedarray(env, napi_uint8_array, out_sz, ab, 0, &ta);
   return ta;)
@@ -937,6 +968,9 @@ DEFR(mallocTrim, 0,
 static napi_value AdjustExternalMemory(napi_env env, napi_callback_info info) {
   size_t argc = 1; napi_value a_[1]; napi_get_cb_info(env, info, &argc, a_, NULL, NULL);
   double delta = argc > 0 ? arg_d(env, a_, argc, 0) : 0;
+  if (!isfinite(delta)) delta = 0;
+  if (delta > 1e15) delta = 1e15;
+  if (delta < -1e15) delta = -1e15;
   int64_t cur = 0;
   napi_adjust_external_memory(env, (int64_t)delta, &cur);
   napi_value r; napi_create_double(env, (double)cur, &r);
@@ -982,7 +1016,10 @@ static napi_value DecodeJpeg(napi_env env, napi_callback_info info) {
 }
 static napi_value make_ext_u8(napi_env env, uint8_t *buf, size_t size) {
   napi_value ab, ta;
-  napi_create_external_arraybuffer(env, buf, size, ext_mem_free_cb, (void *)(uintptr_t)size, &ab);
+  if (napi_create_external_arraybuffer(env, buf, size, ext_mem_free_cb, (void *)(uintptr_t)size, &ab) != napi_ok) {
+    free(buf);
+    return NULL;
+  }
   if (size) { int64_t adj; napi_adjust_external_memory(env, (int64_t)size, &adj); }
   napi_create_typedarray(env, napi_uint8_array, size, ab, 0, &ta);
   return ta;
@@ -1054,9 +1091,15 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
       memcpy(synth + 12, p + pay + 16, sub_len);
 
       int dw = 0, dh = 0;
+      if (!WebPGetInfo(synth, synth_len, &dw, &dh) || dw <= 0 || dh <= 0 ||
+          dw > 8192 || dh > 8192 || (size_t)dw * (size_t)dh > (64u * 1024u * 1024u)) {
+        free(synth);
+        pos += step;
+        continue;
+      }
       uint8_t *dec = WebPDecodeRGBA(synth, synth_len, &dw, &dh);
       free(synth);
-      if (dec) {
+      if (dec && dw > 0 && dh > 0 && dw <= 8192 && dh <= 8192) {
         int no_blend = (flags & 0x02) != 0;
         for (int y = 0; y < dh; y++) {
           int cy = fy + y;
@@ -1084,6 +1127,7 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
         if (!snap) { WebPFree(dec); free(canvas); return -1; }
         memcpy(snap, canvas, frame_bytes);
         napi_value ta = make_ext_u8(env, snap, frame_bytes);
+        if (!ta) { WebPFree(dec); free(canvas); return -1; }
         if (!first_ta) first_ta = ta;
         napi_value fobj;
         napi_create_object(env, &fobj);
@@ -1155,6 +1199,11 @@ static napi_value DecodeGif(napi_env env, napi_callback_info info) {
     uint8_t *buf = res.frames[i].rgba;
     res.frames[i].rgba = NULL;
     napi_value ta = make_ext_u8(env, buf, frame_bytes);
+    if (!ta) {
+      pmz_gif_free(&res);
+      napi_throw_error(env, NULL, "decodeGif: failed to create external buffer");
+      return NULL;
+    }
     if (i == 0) first_ta = ta;
     napi_value fobj;
     napi_create_object(env, &fobj);
@@ -1172,9 +1221,17 @@ static napi_value DecodeGif(napi_env env, napi_callback_info info) {
 // writePng(path, width, height, rgba, flipY): used for screenshots
 static napi_value WritePng(napi_env env, napi_callback_info info) {
   BEGIN(5); void *p; size_t len; char *path = arg_utf8(env, a_[0]); int w = I(1), h = I(2), flip = B(4);
-  if (!path || !argbytes(env, a_[3], &p, &len) || len < (size_t)w * h * 4) { free(path); napi_throw_error(env, NULL, "writePng: bad arguments"); return NULL; }
+  if (!path || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4u || (size_t)h > SIZE_MAX / ((size_t)w * 4u) ||
+      !argbytes(env, a_[3], &p, &len) || len < (size_t)w * (size_t)h * 4u) {
+    free(path); napi_throw_error(env, NULL, "writePng: bad arguments"); return NULL;
+  }
   uint8_t *tmp = NULL; const uint8_t *src = p;
-  if (flip) { tmp = malloc((size_t)w * h * 4); for (int y = 0; y < h; y++) memcpy(tmp + (size_t)y * w * 4, (uint8_t *)p + (size_t)(h - 1 - y) * w * 4, (size_t)w * 4); src = tmp; }
+  if (flip) {
+    tmp = malloc((size_t)w * (size_t)h * 4u);
+    if (!tmp) { free(path); napi_throw_error(env, NULL, "writePng: out of memory"); return NULL; }
+    for (int y = 0; y < h; y++) memcpy(tmp + (size_t)y * (size_t)w * 4u, (uint8_t *)p + (size_t)(h - 1 - y) * (size_t)w * 4u, (size_t)w * 4u);
+    src = tmp;
+  }
   png_image img; memset(&img, 0, sizeof img); img.version = PNG_IMAGE_VERSION; img.width = w; img.height = h; img.format = PNG_FORMAT_RGBA;
   int ok = png_image_write_to_file(&img, path, 0, src, 0, NULL);
   char m[256]; snprintf(m, sizeof m, "writePng: %s", img.message); free(tmp); free(path); png_image_free(&img);
@@ -1193,5 +1250,6 @@ NAPI_MODULE_INIT() {
   EXPORT("drawTestTriangle", DrawTestTriangle); EXPORT("decodePng", DecodePng); EXPORT("decodeJpeg", DecodeJpeg); EXPORT("decodeWebp", DecodeWebp); EXPORT("decodeGif", DecodeGif); EXPORT("writePng", WritePng); EXPORT("adjustExternalMemory", AdjustExternalMemory);
   for (int i = 0; i < g_nregs; i++) EXPORT(g_regs[i].name, g_regs[i].fn);
   napi_value c; napi_create_int32(env, GL_COLOR_BUFFER_BIT, &c); napi_set_named_property(env, exports, "COLOR_BUFFER_BIT", c);
+  napi_add_env_cleanup_hook(env, pmz_env_cleanup, NULL);
   return exports;
 }

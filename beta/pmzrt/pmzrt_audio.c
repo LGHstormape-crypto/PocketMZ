@@ -36,7 +36,7 @@ static long am_tell(void *ds) { return (long)((AMemR *)ds)->pos; }
 
 typedef struct { double t, v, t0, v0, tc; int type; } AEv;     // type 0 set, 1 linear ramp, 2 exponential ramp, 3 setTarget
 typedef struct { double v; AEv ev[AU_NEV]; int n; } AParam;
-typedef struct { int16_t *d; uint8_t *ogg; size_t ogg_len; int nch; int64_t n; int sr; int refs; int used; } ABuf;
+typedef struct { int16_t *d; uint8_t *ogg; size_t ogg_len; int nch; int64_t n; int sr; int refs; int used; uint8_t ext_freed; } ABuf;
 
 typedef struct {
   int16_t pcm[AU_SCHUNK * 2];
@@ -47,6 +47,7 @@ typedef struct {
 
 typedef struct {
   OggVorbis_File vf; AMemR mem; int open; int oc;
+  int buf_id;
   AStreamSlot slot[2];
   int cur;
   int64_t total, ls, le;
@@ -90,8 +91,26 @@ typedef struct {
 
 static SDL_mutex *au_alloc_mx, *au_cap_mx, *au_dev_mx;
 static SDL_AudioDeviceID au_dev;
+static int au_active, au_reopening;
+static char au_cfg_out[512] = "/tmp/pmz-asound-hw.conf";
 static int au_rate = 44100, au_blk, au_no_stream;
 static int au_want_rate = 44100, au_want_blk = 1024;
+static inline int au_get_rate(void) {
+  int r = __atomic_load_n(&au_rate, __ATOMIC_ACQUIRE);
+  return r > 0 ? r : 44100;
+}
+// Unidirectional lock order: au_dev_mx -> SDL_LockAudioDevice(au_dev) -> v->mx.
+// Never call from au_cb / vid_mix_audio, and never hold while calling SDL_WaitThread.
+static void au_audio_lock(void) {
+  if (au_dev_mx) SDL_LockMutex(au_dev_mx);
+  SDL_AudioDeviceID dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
+  if (dev) SDL_LockAudioDevice(dev);
+}
+static void au_audio_unlock(void) {
+  SDL_AudioDeviceID dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
+  if (dev) SDL_UnlockAudioDevice(dev);
+  if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+}
 typedef enum {
   AU_ROUTE_NONE = 0,
   AU_ROUTE_HW = 1,
@@ -232,8 +251,9 @@ static void buf_unref(int id) {
 // ---- double-buffered Ogg Vorbis streaming ----
 static void stream_destroy(AStream *s) {
   if (!s) return;
-  if (s->vf_mx) SDL_DestroyMutex(s->vf_mx);
-  if (s->open) ov_clear(&s->vf);
+  if (s->open) { ov_clear(&s->vf); s->open = 0; }
+  if (s->vf_mx) { SDL_DestroyMutex(s->vf_mx); s->vf_mx = NULL; }
+  if (s->buf_id >= 0) { buf_unref(s->buf_id); s->buf_id = -1; }
   free(s);
 }
 
@@ -247,18 +267,20 @@ static void stream_retire(AStream *s) {
   SDL_SemPost(au_stream_sem);
 }
 
-static void stream_register(AStream *s) {
-  if (!s) return;
+static int stream_register(AStream *s) {
+  if (!s) return 0;
   for (int i = 0; i < AU_MAX_STREAMS; i++) {
     AStream *expected = NULL;
-    if (__atomic_compare_exchange_n(&au_streams[i], &expected, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    if (__atomic_compare_exchange_n(&au_streams[i], &expected, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 1;
   }
+  return 0;
 }
 
-static AStream *stream_open(const ABuf *b) {
+static AStream *stream_open(int buf_id, ABuf *b) {
   if (!b || !b->ogg || !b->ogg_len) return NULL;
   AStream *s = calloc(1, sizeof *s);
   if (!s) return NULL;
+  s->buf_id = -1;
   s->mem.p = b->ogg; s->mem.n = b->ogg_len; s->mem.pos = 0;
   ov_callbacks cb = { am_read, am_seek, am_close, am_tell };
   if (ov_open_callbacks(&s->mem, &s->vf, NULL, 0, cb) < 0) { free(s); return NULL; }
@@ -266,6 +288,8 @@ static AStream *stream_open(const ABuf *b) {
   s->open = 1;
   s->vf_mx = SDL_CreateMutex();
   if (!s->vf_mx) { ov_clear(&s->vf); free(s); return NULL; }
+  __atomic_add_fetch(&b->refs, 1, __ATOMIC_ACQ_REL);
+  s->buf_id = buf_id;
   return s;
 }
 
@@ -507,7 +531,7 @@ static void au_cmd_apply(const ACmd *c) {
   }
   case AU_CMD_PARAM: {
     ANode *n = au_node(c->a);
-    if (n && n->used) ap_op(&n->p[c->b ? 1 : 0], c->c, c->d0, c->d1, c->d2, (double)au_frames / au_rate);
+    if (n && n->used) ap_op(&n->p[c->b ? 1 : 0], c->c, c->d0, c->d1, c->d2, (double)au_frames / au_get_rate());
     break;
   }
   case AU_CMD_PAN: {
@@ -546,7 +570,7 @@ static void au_cmd_apply(const ACmd *c) {
     ANode *n = au_node(c->a);
     if (n && n->used && n->type == 2 && n->vstate == 1) {
       n->stopF = c->i0;
-      if (!au_dev) voice_end(c->a);
+      if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) voice_end(c->a);
     }
     break;
   }
@@ -566,14 +590,18 @@ static void au_cmd_apply(const ACmd *c) {
 
 static void au_cmd_push(const ACmd *c) {
   __atomic_add_fetch(&au_spsc_pushed, 1, __ATOMIC_RELAXED);
-  if (!au_dev) {
+  if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
     au_cmd_apply(c);
     __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
     return;
   }
   uint32_t w = au_cmd_w;
   while ((uint32_t)(w - __atomic_load_n(&au_cmd_r, __ATOMIC_ACQUIRE)) >= AU_CMD_CAP) {
-    if (!au_dev) { au_cmd_apply(c); return; }
+    if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
+      au_cmd_apply(c);
+      __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
+      return;
+    }
     SDL_Delay(1);
   }
   au_cmds[w & AU_CMD_MASK] = *c;
@@ -606,7 +634,8 @@ static int voice_mix(int id, float *aL, float *aR, int n, int64_t F0, double t0)
   if (nd->startF > F0) i0 = (int)(nd->startF - F0);
   if (nd->stopF >= 0 && nd->stopF < F0 + n) { int64_t s = nd->stopF - F0; iend = s < i0 ? i0 : (int)s; stopped = 1; }
   double rate = ap_eval(&nd->p[1], t0); if (rate < 0) rate = 0;
-  double step = rate * b->sr / au_rate, pos = nd->pos;
+  int cur_rate = au_get_rate();
+  double step = rate * b->sr / cur_rate, pos = nd->pos;
   int64_t len = b->n, ls = nd->ls, le = nd->le, lim = nd->endPos >= 0 && nd->endPos < len ? nd->endPos : len;
   int loop = nd->loop && le > ls; int ended = 0; const int16_t *d = b->d; const float k = 1.0f / 32768.0f; int st = b->nch == 2;
   if (!d) {
@@ -683,15 +712,16 @@ static int render_into(int id, float *aL, float *aR, int n, int64_t F0, double t
 }
 
 static void au_mix_block(float *out, int n) {
-  int64_t F0 = au_frames; double t0 = (double)F0 / au_rate;
+  int cur_rate = au_get_rate();
+  int64_t F0 = au_frames; double t0 = (double)F0 / cur_rate;
   memset(au_accL, 0, n * sizeof(float)); memset(au_accR, 0, n * sizeof(float));
   render_into(0, au_accL, au_accR, n, F0, t0, 0);
-  vid_mix_audio(au_accL, au_accR, n, au_rate);
+  vid_mix_audio(au_accL, au_accR, n, cur_rate);
   for (int i = 0; i < n; i++) { out[2 * i] = au_accL[i]; out[2 * i + 1] = au_accR[i]; }
   int nN = __atomic_load_n(&au_nN, __ATOMIC_ACQUIRE);
   for (int s = 1; s < nN; s++) {
     ANode *nd = au_node(s);
-    if (nd && nd->used && nd->type == 2 && nd->p[1].n) ap_prune(&nd->p[1], (double)(F0 + n) / au_rate);
+    if (nd && nd->used && nd->type == 2 && nd->p[1].n) ap_prune(&nd->p[1], (double)(F0 + n) / cur_rate);
   }
   __atomic_store_n(&au_frames, F0 + n, __ATOMIC_RELEASE);
 }
@@ -721,7 +751,7 @@ static void SDLCALL au_cb(void *ud, Uint8 *stream, int len) {
   clock_gettime(CLOCK_MONOTONIC, &b);
   double ns = (b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec);
   au_cbNs += ns; if (ns > au_cbMax) au_cbMax = ns; au_cbCount++;
-  if (ns > 0.5 * 1e9 * (len / 8) / au_rate) au_cbOver++;
+  if (ns > 0.5 * 1e9 * (len / 8) / au_get_rate()) au_cbOver++;
 }
 
 // ---- WAV dump & lifecycle ----
@@ -885,42 +915,51 @@ static int au_write_route_conf(const char *out_path, const AuRoute *want, AuRout
 
 static int au_reopen_route(const AuRoute *next, const char *cfg_out) {
   AuRoute eff = *next;
-  if (au_write_route_conf(cfg_out, next, &eff) == 0) {
-    setenv("ALSA_CONFIG_PATH", cfg_out, 1);
+  // ALSA_CONFIG_PATH is set once on main thread in auInit(); never call setenv() from worker threads.
+  if (au_write_route_conf(cfg_out, next, &eff) != 0) {
+    return -1;
   }
   if (!au_dev_mx) return -1;
+  __atomic_store_n(&au_reopening, 1, __ATOMIC_RELEASE);
   SDL_LockMutex(au_dev_mx);
-  if (au_dev) { SDL_CloseAudioDevice(au_dev); au_dev = 0; }
+  SDL_AudioDeviceID old_dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
+  if (old_dev) {
+    SDL_CloseAudioDevice(old_dev);
+    __atomic_store_n(&au_dev, 0, __ATOMIC_RELEASE);
+  }
   SDL_AudioSpec w, h;
   SDL_zero(w); w.freq = au_want_rate; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = au_want_blk; w.callback = au_cb;
-  au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-  if (!au_dev && eff.kind == AU_ROUTE_BLUEALSA) {
+  SDL_AudioDeviceID ndev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  if (!ndev && eff.kind == AU_ROUTE_BLUEALSA) {
     fprintf(stderr, "pmz-audio: bluealsa open failed (%s), falling back to hw:%d\n", SDL_GetError(), eff.card >= 0 ? eff.card : 1);
     AuRoute fb;
     memset(&fb, 0, sizeof fb);
     fb.kind = AU_ROUTE_HW;
     fb.card = eff.card >= 0 ? eff.card : 1;
-    if (au_write_route_conf(cfg_out, &fb, &eff) == 0) {
-      setenv("ALSA_CONFIG_PATH", cfg_out, 1);
-    }
+    au_write_route_conf(cfg_out, &fb, &eff);
     SDL_zero(w); w.freq = au_want_rate; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = au_want_blk; w.callback = au_cb;
-    au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+    ndev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
   }
-  if (au_dev) {
-    au_rate = h.freq; au_blk = h.samples;
-    SDL_PauseAudioDevice(au_dev, 0);
+  if (ndev) {
+    __atomic_store_n(&au_rate, h.freq, __ATOMIC_RELEASE);
+    au_blk = h.samples;
+    __atomic_store_n(&au_dev, ndev, __ATOMIC_RELEASE);
+    __atomic_store_n(&au_active, 1, __ATOMIC_RELEASE);
+    SDL_PauseAudioDevice(ndev, 0);
     au_cur_route = eff;
+  } else {
+    __atomic_store_n(&au_active, 0, __ATOMIC_RELEASE);
   }
   SDL_UnlockMutex(au_dev_mx);
-  return au_dev ? 0 : -1;
+  __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
+  return ndev ? 0 : -1;
 }
 
 static int SDLCALL au_hotplug_worker(void *arg) {
   (void)arg;
   const char *state_file = getenv("PMZ_ALSA_STATE_FILE");
   if (!state_file || !state_file[0]) state_file = "/run/banana/asound.conf";
-  const char *cfg_out = getenv("PMZ_ALSA_CONFIG_OUT");
-  if (!cfg_out || !cfg_out[0]) cfg_out = "/tmp/pmz-asound-hw.conf";
+  const char *cfg_out = au_cfg_out;
   struct stat prev_st;
   memset(&prev_st, 0, sizeof prev_st);
   stat(state_file, &prev_st);
@@ -953,7 +992,13 @@ static void au_close(void) {
     au_hotplug_thr = NULL;
   }
   if (au_dev_mx) SDL_LockMutex(au_dev_mx);
-  if (au_dev) { SDL_CloseAudioDevice(au_dev); au_dev = 0; }
+  SDL_AudioDeviceID dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
+  if (dev) {
+    SDL_CloseAudioDevice(dev);
+    __atomic_store_n(&au_dev, 0, __ATOMIC_RELEASE);
+  }
+  __atomic_store_n(&au_active, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
   if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
   au_cmd_drain();
   if (au_stream_thr) {
@@ -995,14 +1040,19 @@ DEFR(auInit, 4,
   int use_hotplug = (hp_env && !strcmp(hp_env, "1"));
   const char *co = getenv("PMZ_ALSA_CONFIG_OUT");
   if (!co || !co[0]) co = "/tmp/pmz-asound-hw.conf";
+  snprintf(au_cfg_out, sizeof au_cfg_out, "%s", co);
   if (use_hotplug) {
     const char *sf = getenv("PMZ_ALSA_STATE_FILE");
     if (!sf || !sf[0]) sf = "/run/banana/asound.conf";
     AuRoute init_route;
     if (au_parse_route_file(sf, &init_route) == 0) {
       AuRoute eff = init_route;
-      if (au_write_route_conf(co, &init_route, &eff) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+      if (au_write_route_conf(au_cfg_out, &init_route, &eff) == 0) {
+        setenv("ALSA_CONFIG_PATH", au_cfg_out, 1);
+      }
       au_cur_route = eff;
+    } else {
+      setenv("ALSA_CONFIG_PATH", au_cfg_out, 1);
     }
   }
   if (!au_stream_sem) au_stream_sem = SDL_CreateSemaphore(0);
@@ -1013,32 +1063,35 @@ DEFR(auInit, 4,
   if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); return o; }
   au_inited_sub = 1;
   SDL_AudioSpec w, h; SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
-  au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-  if (!au_dev && use_hotplug && au_cur_route.kind == AU_ROUTE_BLUEALSA) {
+  SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+  if (!dev && use_hotplug && au_cur_route.kind == AU_ROUTE_BLUEALSA) {
     fprintf(stderr, "pmz-audio: initial bluealsa open failed (%s), falling back to hw:%d\n", SDL_GetError(), au_cur_route.card >= 0 ? au_cur_route.card : 1);
     AuRoute fb;
     memset(&fb, 0, sizeof fb);
     fb.kind = AU_ROUTE_HW;
     fb.card = au_cur_route.card >= 0 ? au_cur_route.card : 1;
     AuRoute eff = fb;
-    if (au_write_route_conf(co, &fb, &eff) == 0) setenv("ALSA_CONFIG_PATH", co, 1);
+    if (au_write_route_conf(au_cfg_out, &fb, &eff) == 0) setenv("ALSA_CONFIG_PATH", au_cfg_out, 1);
     au_cur_route = eff;
     SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
-    au_dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
+    dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
   }
-  if (!au_dev) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o; }
-  au_rate = h.freq; au_blk = h.samples;
-  SDL_PauseAudioDevice(au_dev, 0);
+  if (!dev) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o; }
+  __atomic_store_n(&au_rate, h.freq, __ATOMIC_RELEASE);
+  au_blk = h.samples;
+  __atomic_store_n(&au_dev, dev, __ATOMIC_RELEASE);
+  __atomic_store_n(&au_active, 1, __ATOMIC_RELEASE);
+  SDL_PauseAudioDevice(dev, 0);
   if (use_hotplug && !au_hotplug_thr) {
     __atomic_store_n(&au_hotplug_run, 1, __ATOMIC_RELEASE);
     au_hotplug_thr = SDL_CreateThread(au_hotplug_worker, "pmz-auhp", NULL);
   }
-  set_int(env, o, "ok", 1); set_int(env, o, "rate", au_rate); set_int(env, o, "frames", au_blk); set_int(env, o, "channels", h.channels); set_int(env, o, "format", h.format); set_int(env, o, "wantRate", want);
+  set_int(env, o, "ok", 1); set_int(env, o, "rate", au_get_rate()); set_int(env, o, "frames", au_blk); set_int(env, o, "channels", h.channels); set_int(env, o, "format", h.format); set_int(env, o, "wantRate", want);
   set_str(env, o, "driver", SDL_GetCurrentAudioDriver()); set_str(env, o, "device", SDL_GetAudioDeviceName(0, 0));
   return o;)
 
 DEF(auClose, 0, au_close())
-DEFR(auTime, 0, return ret_d(env, (double)__atomic_load_n(&au_frames, __ATOMIC_ACQUIRE) / au_rate);)
+DEFR(auTime, 0, return ret_d(env, (double)__atomic_load_n(&au_frames, __ATOMIC_ACQUIRE) / au_get_rate());)
 
 DEFR(auStats, 1,
   napi_value o; napi_create_object(env, &o);
@@ -1047,7 +1100,8 @@ DEFR(auStats, 1,
   set_int(env, o, "maxUs", au_cbMax / 1000);
   set_int(env, o, "over50pct", (double)au_cbOver);
   set_int(env, o, "frames", (double)__atomic_load_n(&au_frames, __ATOMIC_ACQUIRE));
-  set_int(env, o, "blockUs", au_rate ? 1e6 * au_blk / au_rate : 0);
+  int cur_rate = au_get_rate();
+  set_int(env, o, "blockUs", cur_rate ? 1e6 * au_blk / cur_rate : 0);
   set_int(env, o, "rms", au_msamp ? sqrt(au_sumsq / au_msamp) : 0);
   set_int(env, o, "peak", au_peak);
   set_int(env, o, "capFrames", (double)(au_capN / 2));
@@ -1136,6 +1190,7 @@ DEFR(auBufCreate, 3,
   if (nch < 1) nch = 1; if (nch > 2) nch = 2; if (n < 1) n = 1;
   int16_t *d = calloc((size_t)n * nch, 2); if (!d) { napi_throw_error(env, NULL, "auBufCreate: out of memory"); return NULL; }
   int id = buf_new(d, nch, n, sr);
+  if (id < 0) { free(d); napi_throw_error(env, NULL, "auBufCreate: buffer table full"); return NULL; }
   { int64_t adj_; napi_adjust_external_memory(env, (int64_t)n * nch * 2, &adj_); };
   return ret_d(env, id);)
 DEF(auBufWrite, 4,
@@ -1184,10 +1239,13 @@ DEF(auBufFree, 1,
   int id = (int)D(0);
   ABuf *b = au_buf(id);
   if (b && __atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) {
-    int64_t by = b->ogg ? (int64_t)b->ogg_len : b->n * b->nch * 2;
-    { int64_t adj_; napi_adjust_external_memory(env, -by, &adj_); };
-    ACmd cmd = { .op = AU_CMD_BUF_UNREF, .a = id };
-    au_cmd_push(&cmd);
+    uint8_t expected = 0;
+    if (__atomic_compare_exchange_n(&b->ext_freed, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      int64_t by = b->ogg ? (int64_t)b->ogg_len : b->n * b->nch * 2;
+      if (by > 0) { int64_t adj_; napi_adjust_external_memory(env, -by, &adj_); }
+      ACmd cmd = { .op = AU_CMD_BUF_UNREF, .a = id };
+      au_cmd_push(&cmd);
+    }
   })
 
 // ---- Ogg Vorbis / FFmpeg decode on a libuv worker thread ----
@@ -1305,10 +1363,16 @@ static void adec_done(napi_env env, napi_status st, void *data) {
   ADec *d = data; napi_value v;
   if (d->pcm || d->ogg) {
     int id = d->ogg ? buf_new_ogg(d->ogg, d->ogg_len, d->nch, d->frames, d->sr) : buf_new(d->pcm, d->nch, d->frames, d->sr);
-    int64_t ext = d->ogg ? (int64_t)d->ogg_len : d->frames * d->nch * 2;
-    { int64_t adj_; napi_adjust_external_memory(env, ext, &adj_); };
-    napi_create_object(env, &v); set_int(env, v, "id", id); set_int(env, v, "sampleRate", d->sr); set_int(env, v, "length", (double)d->frames); set_int(env, v, "numberOfChannels", d->nch);
-    napi_resolve_deferred(env, d->def, v);
+    if (id < 0) {
+      free(d->ogg); free(d->pcm);
+      napi_value msg, err; napi_create_string_utf8(env, "audio buffer table full", NAPI_AUTO_LENGTH, &msg); napi_create_error(env, NULL, msg, &err);
+      napi_reject_deferred(env, d->def, err);
+    } else {
+      int64_t ext = d->ogg ? (int64_t)d->ogg_len : d->frames * d->nch * 2;
+      { int64_t adj_; napi_adjust_external_memory(env, ext, &adj_); };
+      napi_create_object(env, &v); set_int(env, v, "id", id); set_int(env, v, "sampleRate", d->sr); set_int(env, v, "length", (double)d->frames); set_int(env, v, "numberOfChannels", d->nch);
+      napi_resolve_deferred(env, d->def, v);
+    }
   } else {
     napi_value msg, err; napi_create_string_utf8(env, d->err[0] ? d->err : "decode failed", NAPI_AUTO_LENGTH, &msg); napi_create_error(env, NULL, msg, &err);
     napi_reject_deferred(env, d->def, err);
@@ -1342,8 +1406,9 @@ DEFR(auStart, 8,
   if (!n || !__atomic_load_n(&n->used, __ATOMIC_ACQUIRE) || n->type != 2 || !b || !__atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) {
     return ret_b(env, 0);
   }
+  int cur_rate = au_get_rate();
   double when = D(2), off = D(3), dur = D(4);
-  int64_t startF = when > 0 ? llround(when * au_rate) : 0;
+  int64_t startF = when > 0 ? llround(when * cur_rate) : 0;
   double pos = off > 0 ? off * b->sr : 0;
   int64_t endPos = dur >= 0 ? (int64_t)llround((off > 0 ? off : 0) * b->sr + dur * b->sr) : -1;
   int loop = D(5) != 0;
@@ -1353,13 +1418,16 @@ DEFR(auStart, 8,
 
   AStream *ast = NULL;
   if (b->ogg) {
-    ast = stream_open(b);
+    ast = stream_open(bi, b);
     if (!ast) return ret_b(env, 0);
     ast->total = b->n; ast->loop = loop; ast->ls = ls; ast->le = le;
     if (loop) stream_cache_ls(ast, b, ls);
     int64_t init_pos = (int64_t)pos;
     stream_fill_slot(ast, 0, init_pos);
-    stream_register(ast);
+    if (!stream_register(ast)) {
+      stream_destroy(ast);
+      return ret_b(env, 0);
+    }
     stream_request_prefetch(ast, 1, ast->slot[0].base + ast->slot[0].count);
   }
   __atomic_add_fetch(&b->refs, 1, __ATOMIC_ACQ_REL);
@@ -1386,7 +1454,7 @@ DEF(auSrcLoop, 4,
 
 DEF(auStop, 2,
   int id = (int)D(0); double when = D(1);
-  ACmd cmd = { .op = AU_CMD_STOP, .a = id, .i0 = when > 0 ? llround(when * au_rate) : 0 };
+  ACmd cmd = { .op = AU_CMD_STOP, .a = id, .i0 = when > 0 ? llround(when * au_get_rate()) : 0 };
   au_cmd_push(&cmd);)
 
 DEFR(auEnded, 0,

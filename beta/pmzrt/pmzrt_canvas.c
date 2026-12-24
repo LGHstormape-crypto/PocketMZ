@@ -370,10 +370,16 @@ static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
   if (w < 0) w = 0; if (h < 0) h = 0;
   int sameSize = c->surf && c->w == w && c->h == h;
   if (c->cr) { cv_release_cairo(c); }
+  int ok = 1;
   if (!sameSize) {
     if (c->surf) { cairo_surface_destroy(c->surf); c->surf = NULL; }
     c->surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    if (cairo_surface_status(c->surf) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(c->surf); c->surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 0, 0); w = h = 0; }
+    if (!c->surf || cairo_surface_status(c->surf) != CAIRO_STATUS_SUCCESS) {
+      if (c->surf) cairo_surface_destroy(c->surf);
+      c->surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 0, 0);
+      w = h = 0;
+      ok = 0;
+    }
     int64_t nm = (int64_t)w * h * 4, adj; napi_adjust_external_memory(env, nm - c->mem, &adj); c->mem = nm;
     c->w = w; c->h = h;
   } else {   // same size: clear in place
@@ -382,24 +388,57 @@ static int cv_setup(napi_env env, Cv *c, int w, int h, int with_cr) {
     if (d) memset(d, 0, (size_t)st * h);
     cairo_surface_mark_dirty(c->surf);
   }
-  if (with_cr) { c->cr = cairo_create(c->surf); state_init(&c->st); }
+  if (with_cr) {
+    c->cr = cairo_create(c->surf);
+    if (!c->cr || cairo_status(c->cr) != CAIRO_STATUS_SUCCESS) {
+      if (c->cr) { cairo_destroy(c->cr); c->cr = NULL; }
+      ok = 0;
+    } else {
+      state_init(&c->st);
+    }
+  }
   c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = w; c->dy1 = h; c->lastTexId = 0;
   cv_gpu_clear_ops(c); cv_invalidate_blit(c);
   c->gpuHasHeavy = 0; c->gpuClean = 0; c->pathKind = 0;
-  c->gpuMode = (with_cr && w > 0 && h > 0) ? 1 : 0;
+  c->gpuMode = (ok && with_cr && w > 0 && h > 0) ? 1 : 0;
   c->gpuClearAll = c->gpuMode;
-  return 1;
+  return ok;
 }
-DEFR(cvCreate, 2, Cv *c = calloc(1, sizeof *c); cv_setup(env, c, I(0), I(1), 1);
-  napi_value r; napi_create_external(env, c, cv_finalize, NULL, &r); return r;)
+DEFR(cvCreate, 2,
+  Cv *c = calloc(1, sizeof *c);
+  if (!c) { napi_throw_error(env, NULL, "cvCreate: out of memory"); return NULL; }
+  if (!cv_setup(env, c, I(0), I(1), 1)) {
+    cv_finalize(env, c, NULL);
+    napi_throw_error(env, NULL, "cvCreate: surface creation failed");
+    return NULL;
+  }
+  napi_value r;
+  if (napi_create_external(env, c, cv_finalize, NULL, &r) != napi_ok) {
+    cv_finalize(env, c, NULL);
+    return NULL;
+  }
+  return r;)
 DEF(cvResize, 3, Cv *c = CV(0); if (c) cv_setup(env, c, I(1), I(2), 1))
 // image surface from RGBA (non-premultiplied) pixels: cvFromRGBA(data, w, h)
 DEFR(cvFromRGBA, 3, void *p; size_t len; int w = I(1), h = I(2);
-  if (!argbytes(env, a_[0], &p, &len) || w <= 0 || h <= 0 || len < (size_t)w * h * 4) return ret_null(env);
-  Cv *c = calloc(1, sizeof *c); cv_setup(env, c, w, h, 0);
-  cairo_surface_flush(c->surf); unsigned char *d = cairo_image_surface_get_data(c->surf); int st = cairo_image_surface_get_stride(c->surf);
+  if (!argbytes(env, a_[0], &p, &len) || w <= 0 || h <= 0 || w > 32767 || h > 32767 ||
+      (size_t)w > SIZE_MAX / 4u || (size_t)h > SIZE_MAX / ((size_t)w * 4u) ||
+      len < (size_t)w * (size_t)h * 4u) return ret_null(env);
+  Cv *c = calloc(1, sizeof *c);
+  if (!c) return ret_null(env);
+  if (!cv_setup(env, c, w, h, 0) || c->w != w || c->h != h || !c->surf) {
+    cv_finalize(env, c, NULL);
+    return ret_null(env);
+  }
+  cairo_surface_flush(c->surf);
+  unsigned char *d = cairo_image_surface_get_data(c->surf);
+  int st = cairo_image_surface_get_stride(c->surf);
+  if (!d || st < w * 4) {
+    cv_finalize(env, c, NULL);
+    return ret_null(env);
+  }
   for (int y = 0; y < h; y++) {
-    const uint8_t *s = (const uint8_t *)p + (size_t)y * w * 4; uint32_t *o = (uint32_t *)(d + (size_t)y * st);
+    const uint8_t *s = (const uint8_t *)p + (size_t)y * (size_t)w * 4u; uint32_t *o = (uint32_t *)(d + (size_t)y * (size_t)st);
     for (int x = 0; x < w; x++, s += 4) {
       unsigned a = s[3];
       if (a == 255) o[x] = 0xff000000u | (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2];
@@ -409,14 +448,24 @@ DEFR(cvFromRGBA, 3, void *p; size_t len; int w = I(1), h = I(2);
   }
   cairo_surface_mark_dirty(c->surf);
   c->surfVer++;
-  c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = w; c->dy1 = h; c->lastTexId = 0;
-  napi_value r; napi_create_external(env, c, cv_finalize, NULL, &r); return r;)
+  c->dirtyFull = 1; c->dx0 = 0; c->dy0 = 0; c->dx1 = c->w; c->dy1 = c->h; c->lastTexId = 0;
+  napi_value r;
+  if (napi_create_external(env, c, cv_finalize, NULL, &r) != napi_ok) {
+    cv_finalize(env, c, NULL);
+    return ret_null(env);
+  }
+  return r;)
 
 // ---------------------------------------------------------------------------------------------------
 // state setters
 // ---------------------------------------------------------------------------------------------------
 DEF(cvSave, 1, Cv *c = CV(0); if (c && c->cr) {
-  if (c->sp == c->scap) { c->scap = c->scap ? c->scap * 2 : 16; c->stack = realloc(c->stack, c->scap * sizeof(State)); }
+  if (c->sp == c->scap) {
+    int nc = c->scap ? c->scap * 2 : 16;
+    State *ns = realloc(c->stack, (size_t)nc * sizeof(State));
+    if (!ns) return NULL;
+    c->stack = ns; c->scap = nc;
+  }
   state_copy(&c->stack[c->sp++], &c->st); cairo_save(c->cr); })
 DEF(cvRestore, 1, Cv *c = CV(0); if (c && c->cr && c->sp > 0) {
   state_free(&c->st); c->st = c->stack[--c->sp]; cairo_restore(c->cr); })

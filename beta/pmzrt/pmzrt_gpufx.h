@@ -506,14 +506,15 @@ static int gpufx_kawase_tex_inplace(GLuint texId, int w, int h, float sigma) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+  int ok = 0;
   glUseProgram(g_fx.downProg);
   glUniform1i(g_fx.dTex, 0);
   GLuint srcTex = texId;
   int srcW = w, srcH = h;
   for (int i = 0; i < used; i++) {
-    if (!gpufx_ensure_mip(i, mw[i], mh[i])) return 0;
+    if (!gpufx_ensure_mip(i, mw[i], mh[i])) goto cleanup;
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fx.mipTex[i], 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return 0;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) goto cleanup;
     glViewport(0, 0, mw[i], mh[i]);
     glBindTexture(GL_TEXTURE_2D, srcTex);
     glUniform2f(g_fx.dHp, off / (float)srcW, off / (float)srcH);
@@ -530,19 +531,21 @@ static int gpufx_kawase_tex_inplace(GLuint texId, int w, int h, float sigma) {
     int dstW = (i == 0) ? w : mw[i - 1];
     int dstH = (i == 0) ? h : mh[i - 1];
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return 0;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) goto cleanup;
     glViewport(0, 0, dstW, dstH);
     glBindTexture(GL_TEXTURE_2D, g_fx.mipTex[i]);
     glUniform2f(g_fx.uHp, off / (float)dstW, off / (float)dstH);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
+  ok = 1;
 
+cleanup:
   glBindTexture(GL_TEXTURE_2D, texId);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, oldMin);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, oldMag);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, oldWs);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, oldWt);
-  return 1;
+  return ok;
 }
 
 static int gpufx_render_ops_to_tex(GLuint texId, int w, int h, int alreadyRgba, int clearAll, const GpuOp *ops, int nops) {

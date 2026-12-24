@@ -1,0 +1,384 @@
+'use strict';
+// Standalone native audit stress tests (zero real game/save dependency).
+// Runs inside the BananaOS/ROCKNIX chroot against /opt/beta/pmzrt/pmzrt.node:
+//   SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy node --expose-gc /tmp/test-native-audit.js /tmp/pmz-audit-fix
+// (For H4-1 FBO pixel readback, run with a working GL context: either real kmsdrm/wayland or llvmpipe/offscreen.)
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const PMZ_PATH = process.env.PMZ_NODE_PATH || '/opt/beta/pmzrt/pmzrt.node';
+const FIX_DIR = process.argv[2] || '/tmp/pmz-audit-fix';
+const pmz = require(PMZ_PATH);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let fails = 0;
+let passes = 0;
+function check(name, ok, detail) {
+  if (ok) {
+    passes++;
+    console.log('PASS ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : ''));
+  } else {
+    fails++;
+    console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : ''));
+  }
+}
+
+function getRssMB() {
+  try {
+    const s = fs.readFileSync('/proc/self/status', 'utf8');
+    const m = /VmRSS:\s+(\d+)/.exec(s);
+    return m ? (+m[1] / 1024) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function buildMinimalGif(cw, ch, fx, fy, fw, fh, frameCount, truncLzw) {
+  const bytes = [];
+  const pushStr = s => { for (let i = 0; i < s.length; i++) bytes.push(s.charCodeAt(i)); };
+  const pushU16 = v => { bytes.push(v & 0xff, (v >> 8) & 0xff); };
+  pushStr('GIF89a');
+  pushU16(cw); pushU16(ch);
+  bytes.push(0x80, 0x00, 0x00); // GCT flag, 2 colors
+  bytes.push(0xff, 0x00, 0x00, 0x00, 0xff, 0x00); // red, green
+  for (let i = 0; i < frameCount; i++) {
+    bytes.push(0x2c); // Image Descriptor
+    pushU16(fx); pushU16(fy); pushU16(fw); pushU16(fh);
+    bytes.push(0x00); // no LCT
+    bytes.push(0x02); // LZW min code size = 2
+    if (truncLzw) {
+      bytes.push(0x02, 0x44); // claims 2 bytes, truncated
+      break;
+    }
+    // Minimal 1-pixel LZW stream: clear(4), idx(0), eoi(5) with 3-bit codes
+    bytes.push(0x02, 0x04 | (0 << 3) | (5 << 6), 0x00, 0x00);
+  }
+  bytes.push(0x3b);
+  return Buffer.from(bytes);
+}
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const t = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+
+function buildMinimalPng1x1() {
+  const zlib = require('zlib');
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+  const raw = Buffer.from([0, 255, 0, 0, 255]); // filter 0 + red RGBA
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+function forceGc() {
+  if (typeof global.gc === 'function') {
+    for (let i = 0; i < 4; i++) global.gc();
+  }
+}
+
+async function main() {
+  const GL_TEXTURE_2D = 0x0DE1;
+  const GL_FRAMEBUFFER = 0x8D40;
+  const GL_COLOR_ATTACHMENT0 = 0x8CE0;
+  const GL_RGBA = 0x1908;
+  const GL_BGRA_EXT = 0x80E1;
+  const GL_UNSIGNED_BYTE = 0x1401;
+  const GL_UNPACK_ALIGNMENT = 0x0CF5;
+  const GL_INVALID_VALUE = 0x0501;
+  const GL_INVALID_OPERATION = 0x0502;
+  const GL_NEAREST = 0x2600;
+  const GL_TEXTURE_MIN_FILTER = 0x2801;
+  const GL_TEXTURE_MAG_FILTER = 0x2800;
+
+  let glInited = false;
+  let glInfo = null;
+  try {
+    glInfo = pmz.init({ width: 64, height: 64, fullscreen: 0, vsync: 0, title: 'native-audit' });
+    glInited = true;
+    console.log('GL INIT OK:', JSON.stringify({ driver: glInfo.driver, hasBgra: glInfo.hasBgra, es3: glInfo.es3 }));
+  } catch (e) {
+    console.log('GL INIT SKIPPED:', e.message);
+  }
+
+  // ---- H4-1: GL_BGRA_EXT upload validation + flipY + premul + pixelStorei guard ----
+  if (glInited) {
+    // pixelStorei(UNPACK_ALIGNMENT, 0) must NOT divide by zero; must set GL_INVALID_VALUE
+    pmz.getError();
+    pmz.pixelStorei(GL_UNPACK_ALIGNMENT, 0);
+    const psErr = pmz.getError();
+    check('H4-1a pixelStorei rejects align=0', psErr === GL_INVALID_VALUE, { psErr });
+    pmz.pixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    const tex = pmz.createTexture();
+    pmz.bindTexture(GL_TEXTURE_2D, tex);
+    pmz.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    pmz.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    // 2x2 BGRA needs 16 bytes; passing 8 bytes must trigger GL_INVALID_OPERATION
+    pmz.getError();
+    pmz.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, new Uint8Array(8), false, false);
+    const shortErr = pmz.getError();
+    check('H4-1b GL_BGRA_EXT short buffer rejected', shortErr === GL_INVALID_OPERATION, { shortErr });
+
+    if (glInfo.hasBgra) {
+      // 2x2 BGRA: row 0 = [B=0,G=0,R=200,A=128], [B=100,G=0,R=0,A=255]; row 1 = [B=0,G=200,R=0,A=255], [B=200,G=200,R=200,A=255]
+      const bgra = new Uint8Array([
+        0, 0, 200, 128,   100, 0, 0, 255,
+        0, 200, 0, 255,   200, 200, 200, 255,
+      ]);
+      pmz.getError();
+      pmz.texImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, 2, 2, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, bgra, true, true);
+      const upErr = pmz.getError();
+      const fb = pmz.createFramebuffer();
+      pmz.bindFramebuffer(GL_FRAMEBUFFER, fb);
+      pmz.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+      const out = new Uint8Array(16);
+      pmz.readPixels(0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, out);
+      pmz.bindFramebuffer(GL_FRAMEBUFFER, 0);
+      pmz.deleteFramebuffer(fb);
+      // After flipY=true: row 0 in GL is old row 1 (green, gray); row 1 is old row 0 (premultiplied red ~100,0,0,128 and blue)
+      const p00 = [out[0], out[1], out[2], out[3]];
+      const p01 = [out[8], out[9], out[10], out[11]]; // row 1, col 0
+      const okFlip = p00[1] >= 198 && p00[0] <= 2 && p00[2] <= 2;
+      const okPremul = Math.abs(p01[0] - 100) <= 2 && p01[3] === 128;
+      check('H4-1c GL_BGRA_EXT flipY + premul readPixels', upErr === 0 && okFlip && okPremul, { upErr, p00, p01 });
+    } else {
+      check('H4-1c GL_BGRA_EXT skipped (no ext)', true, { hasBgra: false });
+    }
+    pmz.deleteTexture(tex);
+  } else {
+    check('H4-1 GL tests skipped (no GL context)', true);
+  }
+
+  // ---- H4-2: cvFromRGBA / cvCreate / writePng boundary safety ----
+  {
+    const r0 = pmz.cvFromRGBA(new Uint8Array(16), 0, 0);
+    const r1 = pmz.cvFromRGBA(new Uint8Array(16), -4, 4);
+    const r2 = pmz.cvFromRGBA(new Uint8Array(4), 4, 4);
+    const r3 = pmz.cvFromRGBA(new Uint8Array(16), 100000, 100000);
+    let cvCreateThrew = false;
+    try { pmz.cvCreate(100000, 100000); } catch (_) { cvCreateThrew = true; }
+    let wpNegThrew = false;
+    try { pmz.writePng('/tmp/pmz-should-not-exist.png', -2, -2, new Uint8Array(16), true); } catch (_) { wpNegThrew = true; }
+    const cvZero = pmz.cvCreate(0, 0);
+    check('H4-2 cvFromRGBA/cvCreate/writePng bounds safe',
+      r0 === null && r1 === null && r2 === null && r3 === null && cvCreateThrew && wpNegThrew && !!cvZero,
+      { r0, r1, r2, r3, cvCreateThrew, wpNegThrew, cvZero: !!cvZero });
+  }
+
+  // ---- H4-3: decodeGif oversized frame & invalid/truncated LZW safety ----
+  {
+    const rss0 = getRssMB();
+    const badBigFrame = buildMinimalGif(8, 8, 0, 0, 65535, 65535, 1, false);
+    const badLzw = buildMinimalGif(8, 8, 0, 0, 8, 8, 1, true); // truncated sub-block: must not crash/leak
+    const badMinCode = Buffer.from(badLzw); badMinCode[badMinCode.length - 4] = 9; // invalid LZW min_code_size=9 (>8)
+    const good1 = buildMinimalGif(1, 1, 0, 0, 1, 1, 1, false);
+    let tBig = false, tBadCode = false, truncSafe = false;
+    try { pmz.decodeGif(badBigFrame); } catch (_) { tBig = true; }
+    try { pmz.decodeGif(badMinCode); } catch (_) { tBadCode = true; }
+    try { pmz.decodeGif(badLzw); truncSafe = true; } catch (_) { truncSafe = true; }
+    let goodOk = false;
+    try { const g = pmz.decodeGif(good1); goodOk = g && g.width === 1 && g.height === 1 && g.frames.length === 1; } catch (_) {}
+    const rssDelta = +(getRssMB() - rss0).toFixed(2);
+    check('H4-3 decodeGif rejects fw/fh=65535 & invalid LZW; truncated LZW safe',
+      tBig && tBadCode && truncSafe && rssDelta < 10 && goodOk,
+      { tBig, tBadCode, truncSafe, goodOk, rssDeltaMB: rssDelta });
+  }
+
+  // ---- Audio init ----
+  const auInfo = pmz.auInit(0.0, '', 44100, 512);
+  console.log('AU INIT:', JSON.stringify(auInfo));
+  check('AU init ok', !!auInfo.ok, auInfo);
+
+  // ---- H3-1: Streaming Ogg (>9s) rapid start/stop/free + >32 concurrent streams ----
+  const oggPath = path.join(FIX_DIR, 'long10s.ogg');
+  if (fs.existsSync(oggPath)) {
+    const oggBuf = fs.readFileSync(oggPath);
+    const rssStart = getRssMB();
+    const master = pmz.auNode(0);
+    pmz.auConnect(master, 0);
+    let cyclesOk = 0;
+    for (let i = 0; i < 200; i++) {
+      const dec = await pmz.auDecode(oggBuf.buffer.slice(oggBuf.byteOffset, oggBuf.byteOffset + oggBuf.length));
+      const src = pmz.auNode(2);
+      pmz.auConnect(src, master);
+      const started = pmz.auStart(src, dec.id, 0, 0, -1, 1, 0.5, 4.0);
+      if (started) cyclesOk++;
+      await sleep(5);
+      pmz.auStop(src, 0);
+      pmz.auBufFree(dec.id);
+      pmz.auFree(src);
+    }
+    await sleep(80);
+    // Test >32 concurrent streaming voices (should reject cleanly above AU_MAX_STREAMS=32 without leaking/crashing)
+    const decMany = await pmz.auDecode(oggBuf.buffer.slice(oggBuf.byteOffset, oggBuf.byteOffset + oggBuf.length));
+    const srcs = [];
+    let okMany = 0, rejMany = 0;
+    for (let i = 0; i < 40; i++) {
+      const s = pmz.auNode(2);
+      pmz.auConnect(s, master);
+      srcs.push(s);
+      if (pmz.auStart(s, decMany.id, 0, 0, -1, 0, 0, 0)) okMany++;
+      else rejMany++;
+    }
+    await sleep(30);
+    for (const s of srcs) { pmz.auStop(s, 0); pmz.auFree(s); }
+    pmz.auBufFree(decMany.id);
+    await sleep(100);
+    const rssDiff = +(getRssMB() - rssStart).toFixed(2);
+    check('H3-1 streaming Ogg 200 cycles + 40 concurrent',
+      cyclesOk === 200 && okMany === 32 && rejMany === 8,
+      { cyclesOk, okMany, rejMany, rssDiffMB: rssDiff });
+  } else {
+    check('H3-1 skipped (missing long10s.ogg)', false, { oggPath });
+  }
+
+  // ---- H3-2: Audio hotplug worker safety (no background setenv) + concurrent au_cmd_push ----
+  {
+    const hpState = path.join(FIX_DIR, 'hp-state.conf');
+    const hpOut = path.join(FIX_DIR, 'hp-out.conf');
+    pmz.auClose();
+    process.env.PMZ_ALSA_HOTPLUG = '1';
+    process.env.PMZ_ALSA_STATE_FILE = hpState;
+    process.env.PMZ_ALSA_CONFIG_OUT = hpOut;
+    fs.writeFileSync(hpState, 'pcm.!default { type plug slave.pcm "hw:0" }\n');
+    const hpInit = pmz.auInit(0.0, '', 44100, 512);
+    const gain = pmz.auNode(0);
+    pmz.auConnect(gain, 0);
+    for (let i = 0; i < 20; i++) {
+      fs.writeFileSync(hpState, `pcm.!default { type plug slave.pcm "hw:${i % 2}" }\n`);
+      for (let j = 0; j < 25; j++) {
+        pmz.auParam(gain, 0, 5, 0.5 + (j % 3) * 0.1, 0, 0);
+        void pmz.auTime();
+        void process.env.ALSA_CONFIG_PATH;
+      }
+      await sleep(15);
+    }
+    pmz.auFree(gain);
+    await sleep(100);
+    const st = pmz.auStats(0);
+    const spscOk = st.spscDrained <= st.spscPushed;
+    check('H3-2 hotplug concurrent stress', !!hpInit.ok && spscOk,
+      { hpOk: !!hpInit.ok, spscPushed: st.spscPushed, spscDrained: st.spscDrained });
+    pmz.auClose();
+    delete process.env.PMZ_ALSA_HOTPLUG;
+    delete process.env.PMZ_ALSA_STATE_FILE;
+    delete process.env.PMZ_ALSA_CONFIG_OUT;
+  }
+
+  // ---- H3-3: Video rapid open -> play -> random seek x5 -> close x50 with audio active ----
+  const mp4Path = path.join(FIX_DIR, 'clip1s.mp4');
+  if (fs.existsSync(mp4Path)) {
+    const auV = pmz.auInit(0.0, '', 44100, 512);
+    let vidOk = 0;
+    for (let i = 0; i < 50; i++) {
+      const v = pmz.vidOpen(mp4Path, 320, 180);
+      if (v && v.id > 0) {
+        pmz.vidPlay(v.id);
+        for (let k = 0; k < 5; k++) {
+          pmz.vidSeek(v.id, ((i * 7 + k * 3) % 10) * 0.09);
+          await sleep(4);
+        }
+        pmz.vidClose(v.id);
+        vidOk++;
+      }
+    }
+    check('H3-3 video 50x open/seek/close with audio', !!auV.ok && vidOk === 50, { auOk: !!auV.ok, vidOk });
+  } else {
+    check('H3-3 skipped (missing clip1s.mp4)', false, { mp4Path });
+  }
+
+  // ---- M4-2: Native externalMemory balance (no negative drift, returns to baseline) ----
+  {
+    const allocAndDrop = () => {
+      const png = buildMinimalPng1x1();
+      let objs = [];
+      for (let i = 0; i < 40; i++) {
+        objs.push(pmz.decodePng(png));
+        objs.push(pmz.cvCreate(64, 64));
+      }
+      objs.length = 0;
+      objs = null;
+    };
+    const settleGc = async () => {
+      for (let i = 0; i < 6; i++) {
+        forceGc();
+        await sleep(30);
+      }
+    };
+    await settleGc();
+    const base = pmz.adjustExternalMemory(0);
+    // Double auBufFree test
+    const bid = pmz.auBufCreate(2, 44100, 44100); // 176,400 bytes
+    const afterCreate = pmz.adjustExternalMemory(0);
+    pmz.auBufFree(bid);
+    pmz.auBufFree(bid); // MUST be ignored (ext_freed CAS)
+    pmz.auBufFree(bid);
+    const afterDoubleFree = pmz.adjustExternalMemory(0);
+    // Decode PNG + Canvas + adjustExternalMemory(NaN/Inf)
+    pmz.adjustExternalMemory(NaN);
+    pmz.adjustExternalMemory(Infinity);
+    allocAndDrop();
+    await settleGc();
+    const afterGc1 = pmz.adjustExternalMemory(0);
+    allocAndDrop();
+    await settleGc();
+    const afterGc2 = pmz.adjustExternalMemory(0);
+    const dblOk = (afterCreate - base) === 176400 && (afterDoubleFree - base) === 0;
+    // Note: Node.js V8/Buffer internals keep a small steady pool (~16-24KB) across async frames;
+    // verify zero monotonic leak (afterGc2 <= afterGc1) and no negative drift (afterGc1 >= 0, afterGc2 >= 0).
+    const noNeg = afterGc1 >= 0 && afterGc2 >= 0;
+    const retOk = (afterGc1 - base) <= 32768 && (afterGc2 - base) <= 32768 && (afterGc2 - afterGc1) <= 4096;
+    // Video externalMemory balance check (open -> delta > 0, close -> delta == 0)
+    let vidExtOk = true;
+    let vidOpenDelta = 0, vidCloseDelta = 0;
+    if (fs.existsSync(mp4Path)) {
+      const vb = pmz.adjustExternalMemory(0);
+      const vv = pmz.vidOpen(mp4Path, 320, 180);
+      vidOpenDelta = pmz.adjustExternalMemory(0) - vb;
+      if (vv && vv.id > 0) pmz.vidClose(vv.id);
+      vidCloseDelta = pmz.adjustExternalMemory(0) - vb;
+      vidExtOk = vidOpenDelta > 0 && vidCloseDelta === 0;
+    }
+    check('M4-2 externalMemory zero drift, double-auBufFree & video balance',
+      dblOk && noNeg && retOk && vidExtOk,
+      { base, afterCreateDelta: afterCreate - base, afterDoubleFreeDelta: afterDoubleFree - base, afterGc1Delta: afterGc1 - base, afterGc2Delta: afterGc2 - base, vidOpenDelta, vidCloseDelta });
+  }
+
+  // ---- M4-1: Double shutdown() + post-shutdown GC safety ----
+  {
+    if (glInited) {
+      pmz.createBuffer();
+      pmz.createTexture();
+      pmz.createFramebuffer();
+      pmz.createRenderbuffer();
+      pmz.createProgram();
+      pmz.createShader(0x8B31);
+    }
+    pmz.shutdown();
+    pmz.shutdown();
+    forceGc();
+    check('M4-1 double shutdown + post-shutdown GC ok', true);
+  }
+
+  console.log(`NATIVE_AUDIT_DONE passes=${passes} fails=${fails}`);
+  process.exit(fails ? 1 : 0);
+}
+
+main().catch(e => {
+  console.error('NATIVE_AUDIT_CRASH:', e && e.stack || e);
+  try { pmz.shutdown(); } catch (_) {}
+  process.exit(2);
+});

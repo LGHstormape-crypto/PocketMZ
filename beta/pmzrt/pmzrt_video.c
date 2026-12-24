@@ -63,7 +63,10 @@ typedef struct {
   volatile int ready, playing, paused, ended, loop, muted, closing;
   volatile double vol;
   volatile double curTime;
-  volatile double seekReq;   // < 0 = none
+  double seekReq;            // protected by v->mx; < 0 = none
+  int seekPending;           // atomic mirror for fast lock-free polling
+  int64_t extBytes;
+  int extReported;
   double wallBase;
   double wallPts;
   char err[256];
@@ -80,17 +83,19 @@ static double vid_now_sec(void) {
 }
 
 static void vid_ring_clear(PmzVid *v) {
+  au_audio_lock();
   __atomic_store_n(&v->arPos, 0, __ATOMIC_RELEASE);
   __atomic_store_n(&v->awPos, 0, __ATOMIC_RELEASE);
   v->audioBaseSet = 0;
+  au_audio_unlock();
 }
 
-// Called from pmzrt_audio.c au_mix_block (wait-free SPSC consumer).
+// Called from pmzrt_audio.c au_mix_block (runs with SDL audio device lock held; never locks au_dev_mx or v->mx).
 static void vid_mix_audio(float *aL, float *aR, int n, int rate) {
   (void)rate;
   for (int k = 0; k < VID_MAX; k++) {
     PmzVid *v = &g_vids[k];
-    if (!v->used || !v->hasAudio || !v->aring || !__atomic_load_n(&v->playing, __ATOMIC_ACQUIRE)) continue;
+    if (!__atomic_load_n(&v->used, __ATOMIC_ACQUIRE) || !v->hasAudio || !v->aring || !__atomic_load_n(&v->playing, __ATOMIC_ACQUIRE)) continue;
     uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_RELAXED);
     uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_ACQUIRE);
     uint64_t avail = w > r ? w - r : 0;
@@ -109,7 +114,7 @@ static void vid_mix_audio(float *aL, float *aR, int n, int rate) {
 }
 
 static double vid_clock(PmzVid *v) {
-  if (au_dev && v->hasAudio && v->audioBaseSet) {
+  if (__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) && v->hasAudio && v->audioBaseSet) {
     uint64_t played = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
     uint64_t written = __atomic_load_n(&v->awPos, __ATOMIC_ACQUIRE);
     double aclk = v->audioBasePts + (double)played / (double)(v->arate > 0 ? v->arate : 44100);
@@ -125,7 +130,7 @@ static double vid_clock(PmzVid *v) {
 }
 
 static void vid_push_audio(PmzVid *v, const int16_t *pcm, int frames, double pts) {
-  if (!au_dev || !v->aring || frames <= 0) return;
+  if (!__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) || !v->aring || frames <= 0) return;
   if (!v->audioBaseSet) {
     v->audioBasePts = pts >= 0 ? pts : 0.0;
     v->wallPts = v->audioBasePts;
@@ -133,7 +138,7 @@ static void vid_push_audio(PmzVid *v, const int16_t *pcm, int frames, double pts
     v->audioBaseSet = 1;
   }
   int off = 0;
-  while (off < frames && !v->closing && v->seekReq < 0) {
+  while (off < frames && !v->closing && !__atomic_load_n(&v->seekPending, __ATOMIC_ACQUIRE)) {
     uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
     uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_RELAXED);
     uint64_t freeF = (uint64_t)VID_ARING - (w - r);
@@ -163,7 +168,7 @@ static void vid_publish_frame(PmzVid *v, AVFrame *vf, double pts, int isFirst) {
   if (!isFirst && v->playing && pts >= 0) {
     double waitStart = vid_now_sec();
     for (;;) {
-      if (v->closing || v->seekReq >= 0) return;
+      if (v->closing || __atomic_load_n(&v->seekPending, __ATOMIC_ACQUIRE)) return;
       if (!v->playing) { waitStart = vid_now_sec(); SDL_Delay(8); continue; }
       double clk = vid_clock(v);
       double diff = pts - clk;
@@ -190,10 +195,16 @@ static int SDLCALL vid_thread(void *ud) {
   int lastPlaying = 0;
 
   while (!v->closing) {
-    // Handle pending seek
-    double sq = v->seekReq;
+    // Handle pending seek (protected by v->mx)
+    double sq = -1.0;
+    if (__atomic_load_n(&v->seekPending, __ATOMIC_ACQUIRE)) {
+      SDL_LockMutex(v->mx);
+      sq = v->seekReq;
+      v->seekReq = -1.0;
+      __atomic_store_n(&v->seekPending, 0, __ATOMIC_RELEASE);
+      SDL_UnlockMutex(v->mx);
+    }
     if (sq >= 0) {
-      v->seekReq = -1;
       int64_t ts = (int64_t)(sq * AV_TIME_BASE);
       av_seek_frame(v->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
       avcodec_flush_buffers(v->vcc);
@@ -214,10 +225,10 @@ static int SDLCALL vid_thread(void *ud) {
     if (gotFirst && (!pl || v->ended)) { SDL_Delay(10); continue; }
 
     // Throttle demuxing if audio ring already has > 0.6s buffered and no video frame needed immediately
-    if (gotFirst && au_dev && v->hasAudio) {
+    if (gotFirst && __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) && v->hasAudio) {
       uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
       uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_RELAXED);
-      if (w - r > (uint64_t)(v->arate * 3 / 5)) { SDL_Delay(5); continue; }
+      if (w >= r && w - r > (uint64_t)(v->arate * 3 / 5)) { SDL_Delay(5); continue; }
     }
 
     int rc = av_read_frame(v->fmt, pkt);
@@ -241,7 +252,7 @@ static int SDLCALL vid_thread(void *ud) {
         }
         // Drain remaining audio ring buffer before marking ended
         int waitMs = 0;
-        while (au_dev && v->hasAudio && !v->closing && v->playing && waitMs < 1500) {
+        while (__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) && v->hasAudio && !v->closing && v->playing && waitMs < 1500) {
           uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
           uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_RELAXED);
           if (w <= r + 128) break;
@@ -297,16 +308,25 @@ static int SDLCALL vid_thread(void *ud) {
 
 static PmzVid *vid_find(int id) {
   if (id <= 0) return NULL;
-  for (int i = 0; i < VID_MAX; i++) if (g_vids[i].used && g_vids[i].id == id) return &g_vids[i];
+  for (int i = 0; i < VID_MAX; i++) if (__atomic_load_n(&g_vids[i].used, __ATOMIC_ACQUIRE) && g_vids[i].id == id) return &g_vids[i];
   return NULL;
 }
 
-static void vid_free_slot(PmzVid *v) {
-  if (!v || !v->used) return;
+static void vid_free_slot(napi_env env, PmzVid *v) {
+  if (!v || !__atomic_load_n(&v->used, __ATOMIC_ACQUIRE)) return;
   __atomic_store_n(&v->playing, 0, __ATOMIC_RELEASE);
   v->closing = 1;
+  // Wait for decode thread OUTSIDE audio locks (lock order: au_dev_mx -> SDL_LockAudioDevice -> v->mx).
   if (v->th) { SDL_WaitThread(v->th, NULL); v->th = NULL; }
-  if (v->tex && glDeleteTextures) { glDeleteTextures(1, &v->tex); v->tex = 0; }
+  // Exclude vid_mix_audio() before freeing v->aring and clearing slot.
+  au_audio_lock();
+  __atomic_store_n(&v->used, 0, __ATOMIC_RELEASE);
+  au_audio_unlock();
+  if (env && v->extReported && v->extBytes > 0) {
+    int64_t adj; napi_adjust_external_memory(env, -v->extBytes, &adj);
+    v->extReported = 0; v->extBytes = 0;
+  }
+  if (v->tex && g_inited && glDeleteTextures) { glDeleteTextures(1, &v->tex); v->tex = 0; }
   if (v->sws) sws_freeContext(v->sws);
   if (v->swr) swr_free(&v->swr);
   if (v->vcc) avcodec_free_context(&v->vcc);
@@ -319,54 +339,64 @@ static void vid_free_slot(PmzVid *v) {
   memset(v, 0, sizeof *v);
 }
 
-static void vid_close_all(void) {
-  for (int i = 0; i < VID_MAX; i++) if (g_vids[i].used) vid_free_slot(&g_vids[i]);
-  if (g_vidProg && glDeleteProgram) { glDeleteProgram(g_vidProg); g_vidProg = 0; }
-  if (g_vidVbo && glDeleteBuffers) { glDeleteBuffers(1, &g_vidVbo); g_vidVbo = 0; }
-  if (g_vidVao && g_has_vao && glDeleteVertexArrays) { glDeleteVertexArrays(1, &g_vidVao); g_vidVao = 0; }
+static void vid_close_all(napi_env env) {
+  for (int i = 0; i < VID_MAX; i++) if (__atomic_load_n(&g_vids[i].used, __ATOMIC_ACQUIRE)) vid_free_slot(env, &g_vids[i]);
+  if (g_inited) {
+    if (g_vidProg && glDeleteProgram) glDeleteProgram(g_vidProg);
+    if (g_vidVbo && glDeleteBuffers) glDeleteBuffers(1, &g_vidVbo);
+    if (g_vidVao && g_has_vao && glDeleteVertexArrays) glDeleteVertexArrays(1, &g_vidVao);
+  }
+  g_vidProg = 0; g_vidVbo = 0; g_vidVao = 0;
 }
 
 // vidOpen(pathOrBuffer, maxW, maxH) -> { id, width, height, duration, hasAudio } | { error }
 DEFR(vidOpen, 3,
   av_log_set_level(AV_LOG_ERROR);
   int slot = -1;
-  for (int i = 0; i < VID_MAX; i++) if (!g_vids[i].used) { slot = i; break; }
+  for (int i = 0; i < VID_MAX; i++) if (!__atomic_load_n(&g_vids[i].used, __ATOMIC_ACQUIRE)) { slot = i; break; }
   napi_value o; napi_create_object(env, &o);
   if (slot < 0) { set_str(env, o, "error", "too many open videos"); return o; }
   PmzVid *v = &g_vids[slot];
   memset(v, 0, sizeof *v);
-  v->used = 1; v->id = g_vidSeq++; v->vidx = -1; v->aidx = -1; v->vol = 1.0; v->seekReq = -1;
-  v->arate = au_rate > 0 ? au_rate : 44100;
+  v->id = g_vidSeq++; v->vidx = -1; v->aidx = -1; v->vol = 1.0; v->seekReq = -1;
+  __atomic_store_n(&v->seekPending, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&v->used, 1, __ATOMIC_RELEASE);
+  v->arate = au_get_rate();
   int maxW = I(1), maxH = I(2); if (maxW <= 0) maxW = 640; if (maxH <= 0) maxH = 480;
 
   void *bp = NULL; size_t blen = 0;
   if (argbytes(env, a_[0], &bp, &blen) && blen > 0) {
-    v->memBuf = malloc(blen); if (!v->memBuf) { vid_free_slot(v); set_str(env, o, "error", "oom"); return o; }
+    v->memBuf = malloc(blen); if (!v->memBuf) { vid_free_slot(env, v); set_str(env, o, "error", "oom"); return o; }
     memcpy(v->memBuf, bp, blen); v->memLen = blen;
     v->memR.p = v->memBuf; v->memR.n = blen; v->memR.pos = 0;
     uint8_t *iob = av_malloc(32768);
+    if (!iob) { vid_free_slot(env, v); set_str(env, o, "error", "oom"); return o; }
     v->avio = avio_alloc_context(iob, 32768, 0, &v->memR, vmem_read, NULL, vmem_seek);
+    if (!v->avio) { av_free(iob); vid_free_slot(env, v); set_str(env, o, "error", "avio alloc failed"); return o; }
     v->fmt = avformat_alloc_context();
+    if (!v->fmt) { vid_free_slot(env, v); set_str(env, o, "error", "avformat alloc failed"); return o; }
     v->fmt->pb = v->avio; v->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
-    if (avformat_open_input(&v->fmt, NULL, NULL, NULL) < 0) { vid_free_slot(v); set_str(env, o, "error", "avformat_open_input(mem) failed"); return o; }
+    if (avformat_open_input(&v->fmt, NULL, NULL, NULL) < 0) { vid_free_slot(env, v); set_str(env, o, "error", "avformat_open_input(mem) failed"); return o; }
   } else {
     char *ps = arg_utf8(env, a_[0]);
-    if (!ps || !ps[0]) { free(ps); vid_free_slot(v); set_str(env, o, "error", "empty video path"); return o; }
+    if (!ps || !ps[0]) { free(ps); vid_free_slot(env, v); set_str(env, o, "error", "empty video path"); return o; }
     snprintf(v->path, sizeof v->path, "%s", ps); free(ps);
-    if (avformat_open_input(&v->fmt, v->path, NULL, NULL) < 0) { vid_free_slot(v); set_str(env, o, "error", "avformat_open_input failed"); return o; }
+    if (avformat_open_input(&v->fmt, v->path, NULL, NULL) < 0) { vid_free_slot(env, v); set_str(env, o, "error", "avformat_open_input failed"); return o; }
   }
 
-  if (avformat_find_stream_info(v->fmt, NULL) < 0) { vid_free_slot(v); set_str(env, o, "error", "find_stream_info failed"); return o; }
+  if (avformat_find_stream_info(v->fmt, NULL) < 0) { vid_free_slot(env, v); set_str(env, o, "error", "find_stream_info failed"); return o; }
   const AVCodec *vc = NULL, *ac = NULL;
   v->vidx = av_find_best_stream(v->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, &vc, 0);
-  if (v->vidx < 0 || !vc) { vid_free_slot(v); set_str(env, o, "error", "no video stream"); return o; }
+  if (v->vidx < 0 || !vc) { vid_free_slot(env, v); set_str(env, o, "error", "no video stream"); return o; }
   v->vcc = avcodec_alloc_context3(vc);
-  avcodec_parameters_to_context(v->vcc, v->fmt->streams[v->vidx]->codecpar);
+  if (!v->vcc || avcodec_parameters_to_context(v->vcc, v->fmt->streams[v->vidx]->codecpar) < 0) {
+    vid_free_slot(env, v); set_str(env, o, "error", "video codec context failed"); return o;
+  }
   v->vcc->thread_count = 2;
-  if (avcodec_open2(v->vcc, vc, NULL) < 0) { vid_free_slot(v); set_str(env, o, "error", "video codec open failed"); return o; }
+  if (avcodec_open2(v->vcc, vc, NULL) < 0) { vid_free_slot(env, v); set_str(env, o, "error", "video codec open failed"); return o; }
   v->vtb = av_q2d(v->fmt->streams[v->vidx]->time_base);
   v->srcW = v->vcc->width; v->srcH = v->vcc->height;
-  if (v->srcW <= 0 || v->srcH <= 0) { vid_free_slot(v); set_str(env, o, "error", "bad video size"); return o; }
+  if (v->srcW <= 0 || v->srcH <= 0 || v->srcW > 8192 || v->srcH > 8192) { vid_free_slot(env, v); set_str(env, o, "error", "bad video size"); return o; }
   double sc = 1.0;
   if (v->srcW > maxW) sc = fmin(sc, (double)maxW / v->srcW);
   if (v->srcH > maxH) sc = fmin(sc, (double)maxH / v->srcH);
@@ -375,13 +405,12 @@ DEFR(vidOpen, 3,
   v->duration = v->fmt->duration != AV_NOPTS_VALUE ? (double)v->fmt->duration / AV_TIME_BASE : 0.0;
 
   v->sws = sws_getContext(v->srcW, v->srcH, v->vcc->pix_fmt, v->outW, v->outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
-  if (!v->sws) { vid_free_slot(v); set_str(env, o, "error", "sws_getContext failed"); return o; }
+  if (!v->sws) { vid_free_slot(env, v); set_str(env, o, "error", "sws_getContext failed"); return o; }
 
   v->aidx = av_find_best_stream(v->fmt, AVMEDIA_TYPE_AUDIO, -1, v->vidx, &ac, 0);
   if (v->aidx >= 0 && ac) {
     v->acc = avcodec_alloc_context3(ac);
-    avcodec_parameters_to_context(v->acc, v->fmt->streams[v->aidx]->codecpar);
-    if (avcodec_open2(v->acc, ac, NULL) == 0) {
+    if (v->acc && avcodec_parameters_to_context(v->acc, v->fmt->streams[v->aidx]->codecpar) >= 0 && avcodec_open2(v->acc, ac, NULL) == 0) {
       AVChannelLayout outL; av_channel_layout_default(&outL, 2);
       if (swr_alloc_set_opts2(&v->swr, &outL, AV_SAMPLE_FMT_S16, v->arate, &v->acc->ch_layout, v->acc->sample_fmt, v->acc->sample_rate, 0, NULL) == 0 && swr_init(v->swr) == 0) {
         v->aring = calloc(VID_ARING * 2, sizeof(int16_t));
@@ -392,13 +421,19 @@ DEFR(vidOpen, 3,
     } else { avcodec_free_context(&v->acc); v->aidx = -1; }
   }
 
-  size_t fbytes = (size_t)v->outW * v->outH * 4;
+  size_t fbytes = (size_t)v->outW * (size_t)v->outH * 4u;
   v->rgba[0] = calloc(1, fbytes); v->rgba[1] = calloc(1, fbytes);
   v->mx = SDL_CreateMutex();
-  if (!v->rgba[0] || !v->rgba[1] || !v->mx) { vid_free_slot(v); set_str(env, o, "error", "oom"); return o; }
+  if (!v->rgba[0] || !v->rgba[1] || !v->mx) { vid_free_slot(env, v); set_str(env, o, "error", "oom"); return o; }
 
   v->th = SDL_CreateThread(vid_thread, "pmzvid", v);
-  if (!v->th) { vid_free_slot(v); set_str(env, o, "error", "thread failed"); return o; }
+  if (!v->th) { vid_free_slot(env, v); set_str(env, o, "error", "thread failed"); return o; }
+
+  v->extBytes = (int64_t)fbytes * 2 + (int64_t)v->memLen + (v->aring ? (int64_t)VID_ARING * 4 : 0);
+  if (v->extBytes > 0) {
+    int64_t adj; napi_adjust_external_memory(env, v->extBytes, &adj);
+    v->extReported = 1;
+  }
 
   set_int(env, o, "id", v->id);
   set_int(env, o, "width", v->srcW); set_int(env, o, "height", v->srcH);
@@ -406,13 +441,19 @@ DEFR(vidOpen, 3,
   set_int(env, o, "duration", v->duration); set_int(env, o, "hasAudio", v->hasAudio);
   return o;)
 
-DEF(vidPlay, 1, PmzVid *v = vid_find(I(0)); if (v) { if (v->ended) v->seekReq = 0; __atomic_store_n(&v->playing, 1, __ATOMIC_RELEASE); })
+DEF(vidPlay, 1, PmzVid *v = vid_find(I(0)); if (v) {
+  if (v->ended && v->mx) { SDL_LockMutex(v->mx); v->seekReq = 0.0; __atomic_store_n(&v->seekPending, 1, __ATOMIC_RELEASE); SDL_UnlockMutex(v->mx); }
+  __atomic_store_n(&v->playing, 1, __ATOMIC_RELEASE);
+})
 DEF(vidPause, 1, PmzVid *v = vid_find(I(0)); if (v) __atomic_store_n(&v->playing, 0, __ATOMIC_RELEASE);)
-DEF(vidSeek, 2, PmzVid *v = vid_find(I(0)); if (v) { double s = D(1); if (s < 0) s = 0; v->seekReq = s; })
+DEF(vidSeek, 2, PmzVid *v = vid_find(I(0)); if (v) {
+  double s = D(1); if (s < 0 || !isfinite(s)) s = 0;
+  if (v->mx) { SDL_LockMutex(v->mx); v->seekReq = s; __atomic_store_n(&v->seekPending, 1, __ATOMIC_RELEASE); SDL_UnlockMutex(v->mx); }
+})
 DEF(vidSetVolume, 2, PmzVid *v = vid_find(I(0)); if (v) { double g = D(1); v->vol = g < 0 ? 0 : g > 2 ? 2 : g; })
 DEF(vidSetMuted, 2, PmzVid *v = vid_find(I(0)); if (v) __atomic_store_n(&v->muted, B(1) ? 1 : 0, __ATOMIC_RELEASE);)
 DEF(vidSetLoop, 2, PmzVid *v = vid_find(I(0)); if (v) v->loop = B(1) ? 1 : 0;)
-DEF(vidClose, 1, PmzVid *v = vid_find(I(0)); if (v) vid_free_slot(v);)
+DEF(vidClose, 1, PmzVid *v = vid_find(I(0)); if (v) vid_free_slot(env, v);)
 
 DEFR(vidState, 1,
   PmzVid *v = vid_find(I(0));
