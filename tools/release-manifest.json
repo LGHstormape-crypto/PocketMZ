@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "port_entry": {
+    "src": "scripts/ports/PocketMZ.sh",
+    "dst": "PocketMZ.sh"
+  },
+  "root_files": [
+    { "src": "scripts/LICENSE", "dst": "LICENSE" },
+    { "src": "scripts/README.md", "dst": "README.md" },
+    { "src": "scripts/pocketmz.gptk", "dst": "pocketmz.gptk" },
+    { "src": "assets/icon-256.png", "dst": "icon-256.png" },
+    { "src": "THIRD_PARTY_LICENSES.md", "dst": "THIRD_PARTY_LICENSES.md" }
+  ],
+  "optional_root_files": [
+    { "src": "THIRD-PARTY.txt", "dst": "THIRD-PARTY.txt" }
+  ],
+  "scripts_runtime": [
+    "pocketmz-audio-quirk.sh",
+    "pocketmz-betascan.sh",
+    "pocketmz-bundle.sh",
+    "pocketmz-cache-trim.py",
+    "pocketmz-chroot.sh",
+    "pocketmz-compat-aggregate.py",
+    "pocketmz-env.sh",
+    "pocketmz-fonts.py",
+    "pocketmz-install.sh",
+    "pocketmz-launcher-ds.py",
+    "pocketmz-launcher.py",
+    "pocketmz-library.py",
+    "pocketmz-licenses.sh",
+    "pocketmz-maint.sh",
+    "pocketmz-menu.sh",
+    "pocketmz-mkgame.sh",
+    "pocketmz-pack.sh",
+    "pocketmz-pad.py",
+    "pocketmz-probe.py",
+    "pocketmz-run.sh",
+    "pocketmz-sysinfo.sh",
+    "pocketmz-uninstall.sh",
+    "pocketmz_meta.py",
+    "pocketmz_scrape.py"
+  ],
+  "beta_files": [
+    "beta-mount.sh",
+    "beta-version.sh",
+    "pmz-quirks.sh",
+    "run-pmzrun.sh",
+    "overlay.js",
+    "pmzrun.js"
+  ],
+  "beta_pmzrt_runtime_js": [
+    "canvas2d.js",
+    "memguard.js",
+    "postproc.js",
+    "vfs.js",
+    "webaudio.js",
+    "webcompat.js",
+    "webgl.js"
+  ],
+  "beta_pmzrt_native": [
+    "pmzrt.node"
+  ],
+  "patches_exclude": [
+    "PocketMZ_Debug.js"
+  ],
+  "dirs": [
+    { "src": "scripts/launcher", "dst": "launcher", "exclude": ["library", "dev-sample"] },
+    { "src": "scripts/ports", "dst": "ports", "exclude": [] },
+    { "src": "scripts/vendor", "dst": "vendor", "exclude": ["__pycache__", "*.pyc"] }
+  ],
+  "required_vendor_files": [
+    "scripts/vendor/README.txt",
+    "scripts/vendor/sdl2/__init__.py",
+    "scripts/vendor/sdl2/dll.py",
+    "scripts/vendor/sdl2/events.py",
+    "scripts/vendor/sdl2/gamecontroller.py",
+    "scripts/vendor/sdl2/hints.py",
+    "scripts/vendor/sdl2/joystick.py",
+    "scripts/vendor/sdl2/render.py",
+    "scripts/vendor/sdl2/sdlimage.py",
+    "scripts/vendor/sdl2/sdlttf.py",
+    "scripts/vendor/sdl2/surface.py",
+    "scripts/vendor/sdl2/video.py"
+  ],
+  "forbidden_patterns": [
+    "*.c",
+    "*.h",
+    "*.bak*",
+    "*.pyc",
+    "*libpmz_crash*",
+    "*pmz-crash*",
+    "__pycache__",
+    "test-*.js",
+    "test-*.sh",
+    "build.sh",
+    "deploy.sh"
+  ],
+  "executables": [
+    "PocketMZ.sh",
+    "PocketMZ/data/pocketmz-audio-quirk.sh",
+    "PocketMZ/data/pocketmz-betascan.sh",
+    "PocketMZ/data/pocketmz-bundle.sh",
+    "PocketMZ/data/pocketmz-chroot.sh",
+    "PocketMZ/data/pocketmz-env.sh",
+    "PocketMZ/data/pocketmz-install.sh",
+    "PocketMZ/data/pocketmz-licenses.sh",
+    "PocketMZ/data/pocketmz-maint.sh",
+    "PocketMZ/data/pocketmz-menu.sh",
+    "PocketMZ/data/pocketmz-mkgame.sh",
+    "PocketMZ/data/pocketmz-pack.sh",
+    "PocketMZ/data/pocketmz-run.sh",
+    "PocketMZ/data/pocketmz-sysinfo.sh",
+    "PocketMZ/data/pocketmz-uninstall.sh",
+    "PocketMZ/data/beta/beta-mount.sh",
+    "PocketMZ/data/beta/beta-version.sh",
+    "PocketMZ/data/beta/pmz-quirks.sh",
+    "PocketMZ/data/beta/run-pmzrun.sh",
+    "PocketMZ/data/ports/PocketMZ.sh"
+  ]
+}

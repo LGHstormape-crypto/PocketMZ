@@ -1,10 +1,12 @@
 #!/bin/sh
 # Pack the PortMaster release package (β runtime default + NW.js fallback).
+# Reads tools/release-manifest.json (or $RZ/release-manifest.json) as single source of truth.
 # Usage: pocketmz-bundle.sh [dir]   default /storage/PocketMZ-ports-<version>
 #        Produces <dir>/PocketMZ.sh + <dir>/PocketMZ/{pocketmz.tar, VERSION}
 #        Copy both PocketMZ.sh and PocketMZ/ into roms/ports/ and start PocketMZ from Ports.
 set -e
-RZ=/storage/pocketmz
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+RZ="${POCKETMZ_DATA:-/storage/pocketmz}"
 VER=$(cat "$RZ/VERSION" 2>/dev/null || date +%Y%m%d)
 [ "$1" = --ports ] && shift
 BETA_ONLY=0
@@ -12,6 +14,13 @@ BETA_ONLY=0
 PORTS="${1:-/storage/PocketMZ-ports-$VER}"
 OUT="$PORTS/PocketMZ/pocketmz.tar"
 mkdir -p "$PORTS/PocketMZ"
+
+MANIFEST=""
+for cand in "$RZ/release-manifest.json" "$SCRIPT_DIR/../tools/release-manifest.json"; do
+  [ -f "$cand" ] && { MANIFEST="$cand"; break; }
+done
+[ -n "$MANIFEST" ] || { echo "ERROR: release-manifest.json not found (checked $RZ and $SCRIPT_DIR/../tools)" >&2; exit 1; }
+
 [ "$BETA_ONLY" = 1 ] || [ -f "$RZ/rootfs.sqfs" ] || { echo "no $RZ/rootfs.sqfs" >&2; exit 1; }
 BETA_IMG="$RZ/beta-runtime.sqfs"
 if [ "$BETA_ONLY" = 1 ]; then
@@ -42,34 +51,97 @@ if [ "$BETA_ONLY" = 1 ]; then
 else
   [ -f "$BETA_IMG" ] || { echo "no $BETA_IMG (build with beta/beta-image.sh)" >&2; exit 1; }
 fi
-cd "$RZ"
-LIST=""
-[ "$BETA_ONLY" = 1 ] || LIST="rootfs.sqfs beta-runtime.sqfs"
-for f in VERSION patches launcher vendor ports README.md LICENSE THIRD-PARTY.txt pocketmz.gptk \
-         pocketmz-env.sh pocketmz-run.sh pocketmz-menu.sh pocketmz-mkgame.sh pocketmz-chroot.sh pocketmz-install.sh pocketmz-maint.sh \
-         pocketmz-uninstall.sh pocketmz-betascan.sh pocketmz-pack.sh pocketmz-licenses.sh pocketmz-audio-quirk.sh \
-         pocketmz-launcher.py pocketmz-library.py pocketmz_meta.py pocketmz_scrape.py pocketmz-pad.py pocketmz-fonts.py \
-         beta/beta-mount.sh beta/run-pmzrun.sh beta/beta-version.sh beta/pmz-quirks.sh; do
-  [ -e "$f" ] || { echo "missing $RZ/$f" >&2; exit 1; }
-  LIST="$LIST $f"
-done
-[ -f pocketmz-probe.py ] && LIST="$LIST pocketmz-probe.py"
-[ -f pocketmz-cache-trim.py ] && LIST="$LIST pocketmz-cache-trim.py"
-[ -f pocketmz-sysinfo.sh ] && LIST="$LIST pocketmz-sysinfo.sh"
-[ -f THIRD_PARTY_LICENSES.md ] && LIST="$LIST THIRD_PARTY_LICENSES.md"
-if [ "$BETA_ONLY" = 1 ]; then
-  STAGE_TAR="/tmp/pmz-beta-bundle-$$"
-  rm -rf "$STAGE_TAR" && mkdir -p "$STAGE_TAR"
-  cp -f "$BETA_IMG" "$STAGE_TAR/beta-runtime.sqfs"
-  for f in $LIST; do
-    mkdir -p "$STAGE_TAR/$(dirname "$f")"
-    cp -a "$RZ/$f" "$STAGE_TAR/$f"
-  done
-  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py -C "$STAGE_TAR" beta-runtime.sqfs $LIST
-  rm -rf "$STAGE_TAR"
-else
-  tar -cf "$OUT" --exclude=launcher/library --exclude=launcher/dev-sample --exclude=patches/PocketMZ_Debug.js --exclude=.handheld-hotkeys --exclude=pocketmz-hotkeys.py $LIST
-fi
+
+STAGE_TAR="/tmp/pmz-beta-bundle-$$"
+rm -rf "$STAGE_TAR" && mkdir -p "$STAGE_TAR"
+cleanup_stage() { rm -rf "$STAGE_TAR" 2>/dev/null || true; }
+trap cleanup_stage EXIT
+
+python3 - "$RZ" "$MANIFEST" "$STAGE_TAR" "$BETA_ONLY" "$BETA_IMG" <<'PY'
+import fnmatch, json, os, shutil, sys
+
+rz, mf_path, stage, beta_only, beta_img = sys.argv[1:6]
+with open(mf_path, "r", encoding="utf-8") as f:
+    mf = json.load(f)
+
+forbidden = mf.get("forbidden_patterns", [])
+def is_bad(rel):
+    parts = [p for p in rel.replace("\\", "/").split("/") if p]
+    base = parts[-1] if parts else rel
+    return any(fnmatch.fnmatch(base, pat) or any(fnmatch.fnmatch(p, pat) for p in parts) for pat in forbidden)
+
+def copy_file(src, dst_rel):
+    dst = os.path.join(stage, dst_rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+copy_file(os.path.join(rz, "VERSION"), "VERSION")
+copy_file(mf_path, "release-manifest.json")
+copy_file(beta_img, "beta-runtime.sqfs")
+if beta_only != "1":
+    copy_file(os.path.join(rz, "rootfs.sqfs"), "rootfs.sqfs")
+
+# Required root files (icon-256.png optional on older /storage installs)
+for ent in mf.get("root_files", []):
+    dst_rel = ent["dst"]
+    p = os.path.join(rz, dst_rel)
+    if os.path.isfile(p):
+        copy_file(p, dst_rel)
+    elif dst_rel == "icon-256.png":
+        continue
+    else:
+        raise RuntimeError(f"missing required file: {p}")
+
+# Optional root files (e.g. THIRD-PARTY.txt generated when packing rootfs.sqfs)
+for ent in mf.get("optional_root_files", []):
+    p = os.path.join(rz, ent["dst"])
+    if os.path.isfile(p):
+        copy_file(p, ent["dst"])
+
+for fn in mf.get("scripts_runtime", []):
+    p = os.path.join(rz, fn)
+    if not os.path.isfile(p):
+        raise RuntimeError(f"missing runtime script: {p}")
+    copy_file(p, fn)
+
+for fn in mf.get("beta_files", []):
+    p = os.path.join(rz, "beta", fn)
+    if not os.path.isfile(p):
+        raise RuntimeError(f"missing beta file: {p}")
+    copy_file(p, f"beta/{fn}")
+
+for fn in mf.get("beta_pmzrt_runtime_js", []) + mf.get("beta_pmzrt_native", []):
+    p = os.path.join(rz, "beta", "pmzrt", fn)
+    if os.path.isfile(p):
+        copy_file(p, f"beta/pmzrt/{fn}")
+
+patch_excl = set(mf.get("patches_exclude", []))
+pdir = os.path.join(rz, "patches")
+if os.path.isdir(pdir):
+    for fn in sorted(os.listdir(pdir)):
+        if fn.startswith("PocketMZ_") and fn.endswith(".js") and fn not in patch_excl:
+            copy_file(os.path.join(pdir, fn), f"patches/{fn}")
+
+for d in mf.get("dirs", []):
+    src_root = os.path.join(rz, d["dst"])
+    if not os.path.isdir(src_root):
+        if d["dst"] == "vendor":
+            raise RuntimeError(f"missing required vendor dir: {src_root}")
+        continue
+    excl = set(d.get("exclude", []))
+    for dp, dns, fns in os.walk(src_root):
+        dns[:] = sorted(x for x in dns if x not in excl and not is_bad(x))
+        for fn in sorted(fns):
+            if any(fnmatch.fnmatch(fn, ex) for ex in excl):
+                continue
+            fp = os.path.join(dp, fn)
+            rel_sub = os.path.relpath(fp, src_root).replace("\\", "/")
+            if is_bad(rel_sub):
+                continue
+            copy_file(fp, f"{d['dst']}/{rel_sub}")
+PY
+
+tar -cf "$OUT" -C "$STAGE_TAR" .
 cp "$RZ/VERSION" "$PORTS/PocketMZ/VERSION"
 cp "$RZ/ports/PocketMZ.sh" "$PORTS/PocketMZ.sh"
 chmod +x "$PORTS/PocketMZ.sh"

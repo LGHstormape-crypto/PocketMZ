@@ -44,9 +44,11 @@ function main() {
   assert(menuSh.includes('es_input.cfg'), 'pocketmz-menu.sh must respect es_input.cfg priority');
   assert(runPmzSh.includes('[ -n "$GCDB" ] && [ ! -f "$GCDB" ] && GCDB=""'), 'run-pmzrun.sh must clear nonexistent GCDB');
   assert(runPmzSh.includes('pmz-quirks.sh'), 'run-pmzrun.sh must source pmz-quirks.sh');
-  assert(bundleSh.includes('beta/pmz-quirks.sh'), 'pocketmz-bundle.sh must include beta/pmz-quirks.sh');
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO, 'tools', 'release-manifest.json'), 'utf8'));
+  assert(bundleSh.includes('release-manifest.json'), 'pocketmz-bundle.sh must read release-manifest.json');
+  assert(manifest.beta_files.includes('pmz-quirks.sh'), 'release-manifest.json must include beta/pmz-quirks.sh');
   const audioQuirkSh = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-audio-quirk.sh'), 'utf8');
-  assert(bundleSh.includes('pocketmz-audio-quirk.sh'), 'pocketmz-bundle.sh must include pocketmz-audio-quirk.sh');
+  assert(manifest.scripts_runtime.includes('pocketmz-audio-quirk.sh'), 'release-manifest.json must include pocketmz-audio-quirk.sh');
   assert(pocketmzSh.includes('pocketmz-audio-quirk.sh') && pocketmzSh.includes('_pmz_audio_pid'), 'PocketMZ.sh must manage audio quirk daemon lifecycle');
   assert(!audioQuirkSh.includes('set-sink-volume'), 'pocketmz-audio-quirk.sh must not overwrite sink volumes handled by setPulseaudio.sh');
   assert(audioQuirkSh.includes('move-sink-input') && audioQuirkSh.includes('set-sink-mute'), 'pocketmz-audio-quirk.sh must migrate sink-inputs and unmute default sink');

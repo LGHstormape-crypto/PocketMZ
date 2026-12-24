@@ -70,9 +70,9 @@ function main() {
   }
   console.log('[ci-fast] JS unit tests OK (' + unitTests.length + ' files)');
 
-  // 4. Python py_compile + --selftest (include .pyw GUI entry)
+  // 4. Python py_compile + --selftest (include .pyw GUI entry; skip vendored upstream PySDL2)
   const py = findPython();
-  const pyFiles = walk(path.join(REPO, 'scripts'), (_, n) => n.endsWith('.py') || n.endsWith('.pyw'))
+  const pyFiles = walk(path.join(REPO, 'scripts'), (fp, n) => !fp.replace(/\\/g, '/').includes('/scripts/vendor/') && (n.endsWith('.py') || n.endsWith('.pyw')))
     .concat(walk(path.join(REPO, 'tools'), (_, n) => n.endsWith('.py') || n.endsWith('.pyw')))
     .sort();
   execFileSync(py, ['-m', 'py_compile', ...pyFiles], { stdio: 'inherit' });
@@ -87,6 +87,7 @@ function main() {
   execFileSync(py, [path.join(REPO, 'tests/test_pmz_converter.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_transfer.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_library_dedup.py')], { stdio: 'inherit' });
+  execFileSync(py, [path.join(REPO, 'tests/test_release_package.py')], { stdio: 'inherit' });
   console.log('[ci-fast] Python selftests OK');
 }
 

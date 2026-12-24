@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Sync runtime files from repo to BananaOS (RG DS Plus) using tools/release-manifest.json.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,11 +33,25 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+find_py() {
+  for c in "${PYTHON:-}" python3 python "/c/Users/storm/AppData/Local/Python/bin/python.exe"; do
+    [ -n "$c" ] || continue
+    "$c" -c "import sys" >/dev/null 2>&1 && { printf '%s\n' "$c"; return 0; }
+  done
+  echo "ERROR: usable python3/python not found" >&2
+  return 1
+}
+PY="$(find_py)"
+MANIFEST="$REPO/tools/release-manifest.json"
+RM_PY="$REPO/tools/release_manifest.py"
+
+"$PY" "$RM_PY" --repo "$REPO" --manifest "$MANIFEST" validate --require-native
+
 SSH_OPTS=(-i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 REMOTE="${TARGET_USER}@${TARGET_HOST}"
 
 rsh() {
-  ssh "${SSH_OPTS[@]}" "$REMOTE" "timeout -k 5 25 sh -s"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "timeout -k 5 45 sh -s"
 }
 
 if [ "$FORCE" != 1 ]; then
@@ -74,7 +89,9 @@ EOF
   rsh <<EOF
 set -e
 sync
-mount -o loop,ro "$REMOTE_DATA/beta-runtime.sqfs" "$REMOTE_DATA/beta/rt"
+if [ -d "$REMOTE_DATA/beta/rt" ]; then
+  mount -o loop,ro "$REMOTE_DATA/beta-runtime.sqfs" "$REMOTE_DATA/beta/rt" 2>/dev/null || true
+fi
 if dmesg | tail -n 25 | grep -qiE 'zlib decompression failed|SQUASHFS error: Failed to read block'; then
   echo "ERROR: SquashFS read error in dmesg" >&2
   exit 1
@@ -82,91 +99,134 @@ fi
 EOF
 fi
 
-echo "[sync-bananaos] Uploading beta/, patches/, and core scripts..."
-scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrun.js" "$REPO/beta/overlay.js" "$REPO/beta/run-pmzrun.sh" "$REMOTE:$REMOTE_DATA/beta/"
-scp -O "${SSH_OPTS[@]}" "$REPO/beta/pmzrt/"*.js "$REPO/beta/pmzrt/pmzrt.node" "$REMOTE:$REMOTE_DATA/beta/pmzrt/"
-scp -O "${SSH_OPTS[@]}" "$REPO/patches/PocketMZ_"*.js "$REMOTE:$REMOTE_DATA/patches/"
-scp -O "${SSH_OPTS[@]}" \
-  "$REPO/scripts/pocketmz-run.sh" "$REPO/scripts/pocketmz-mkgame.sh" "$REPO/scripts/pocketmz-maint.sh" \
-  "$REPO/scripts/pocketmz-env.sh" "$REPO/scripts/pocketmz-chroot.sh" \
-  "$REPO/scripts/pocketmz-menu.sh" "$REPO/scripts/pocketmz-library.py" \
-  "$REPO/scripts/pocketmz_meta.py" "$REPO/scripts/pocketmz_scrape.py" \
-  "$REPO/scripts/pocketmz-launcher-ds.py" "$REPO/scripts/pocketmz-launcher.py" "$REMOTE:$REMOTE_DATA/"
-
-echo "[sync-bananaos] Verifying MD5 parity..."
-LOCAL_MANIFEST=""
-calc_md5() {
-  if command -v md5sum >/dev/null 2>&1; then
-    md5sum "$1" | awk '{print $1}'
-  else
-    python3 -c "import hashlib,sys; print(hashlib.md5(open(sys.argv[1],'rb').read()).hexdigest())" "$1"
-  fi
+to_py_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
 }
+REPO_PY="$(to_py_path "$REPO")"
+MANIFEST_PY="$(to_py_path "$MANIFEST")"
+SSH_KEY_PY="$(to_py_path "$SSH_KEY")"
+SQFS_PATH_PY="$(to_py_path "$SQFS_PATH")"
 
-FILES_TO_CHECK=(
-  "beta/pmzrun.js"
-  "beta/overlay.js"
-  "beta/run-pmzrun.sh"
-  "beta/pmzrt/pmzrt.node"
-  "scripts/pocketmz-run.sh"
-  "scripts/pocketmz-mkgame.sh"
-  "scripts/pocketmz-maint.sh"
-  "scripts/pocketmz-env.sh"
-  "scripts/pocketmz-chroot.sh"
-  "scripts/pocketmz-menu.sh"
-  "scripts/pocketmz-library.py"
-  "scripts/pocketmz_meta.py"
-  "scripts/pocketmz_scrape.py"
-  "scripts/pocketmz-launcher-ds.py"
-  "scripts/pocketmz-launcher.py"
+echo "[sync-bananaos] Streaming manifest-driven runtime files to $REMOTE:$REMOTE_DATA..."
+LOCAL_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" "$SQFS_PATH_PY" <<'PY'
+import base64, hashlib, io, json, os, subprocess, sys, tarfile
+
+repo, mf_path, remote_data, ssh_key, remote, with_sqfs, sqfs_path = sys.argv[1:8]
+sys.path.insert(0, os.path.join(repo, "tools"))
+from release_manifest import load_manifest, resolve_data_entries
+
+manifest = load_manifest(mf_path)
+pairs = resolve_data_entries(repo, manifest, include_native=True, include_optional=False)
+pairs.append(("tools/release-manifest.json", "release-manifest.json"))
+
+# Stream clean tar directly to remote_data (base64-encoded python avoids Windows/BusyBox quote issues)
+remote_extract = (
+    "import os, sys, tarfile\n"
+    f"root = {remote_data!r}\n"
+    "os.makedirs(root, exist_ok=True)\n"
+    "with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as tf:\n"
+    "    for m in tf:\n"
+    "        rel = os.path.normpath(m.name).replace('\\\\', '/')\n"
+    "        if rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
+    "            raise RuntimeError('Unsafe tar path: ' + m.name)\n"
+    "        if not m.isfile():\n"
+    "            continue\n"
+    "        dest = os.path.join(root, rel)\n"
+    "        os.makedirs(os.path.dirname(dest), exist_ok=True)\n"
+    "        tmp = dest + '.pmzsync.tmp'\n"
+    "        with open(tmp, 'wb') as out:\n"
+    "            src = tf.extractfile(m)\n"
+    "            while True:\n"
+    "                chunk = src.read(65536)\n"
+    "                if not chunk: break\n"
+    "                out.write(chunk)\n"
+    "        os.replace(tmp, dest)\n"
 )
-for f in "$REPO/beta/pmzrt/"*.js; do
-  FILES_TO_CHECK+=("beta/pmzrt/$(basename "$f")")
-done
-for f in "$REPO/patches/PocketMZ_"*.js; do
-  FILES_TO_CHECK+=("patches/$(basename "$f")")
-done
-if [ "$WITH_SQFS" = 1 ]; then
-  SQFS_MD5="$(calc_md5 "$SQFS_PATH")"
-  LOCAL_MANIFEST+="${SQFS_MD5}  beta-runtime.sqfs"$'\n'
-fi
-for rel in "${FILES_TO_CHECK[@]}"; do
-  m="$(calc_md5 "$REPO/$rel")"
-  LOCAL_MANIFEST+="${m}  ${rel}"$'\n'
-done
-
-REMOTE_MANIFEST="$(rsh <<EOF
-python3 - <<'PY'
-import hashlib, os
-root = "$REMOTE_DATA"
-files = [
-    "beta/pmzrun.js", "beta/overlay.js", "beta/run-pmzrun.sh", "beta/pmzrt/pmzrt.node",
-    "pocketmz-run.sh", "pocketmz-mkgame.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
-    "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
-    "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
+b64 = base64.b64encode(remote_extract.encode("utf-8")).decode("ascii")
+ssh_cmd = [
+    "ssh", "-i", ssh_key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+    "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+    "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+    remote, f"python3 -c \"import base64; exec(base64.b64decode('{b64}').decode())\"",
 ]
-for fn in sorted(os.listdir(root + "/beta/pmzrt")):
-    if fn.endswith(".js"): files.append("beta/pmzrt/" + fn)
-for fn in sorted(os.listdir(root + "/patches")):
-    if fn.startswith("PocketMZ_") and fn.endswith(".js"): files.append("patches/" + fn)
-if $WITH_SQFS == 1:
-    files.insert(0, "beta-runtime.sqfs")
-for rel in files:
-    p = os.path.join(root, rel)
-    out_rel = "scripts/" + rel if rel in (
-        "pocketmz-run.sh", "pocketmz-mkgame.sh", "pocketmz-maint.sh", "pocketmz-env.sh", "pocketmz-chroot.sh",
-        "pocketmz-menu.sh", "pocketmz-library.py", "pocketmz_meta.py", "pocketmz_scrape.py",
-        "pocketmz-launcher-ds.py", "pocketmz-launcher.py",
-    ) else rel
+proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+        for src_rel, dst_rel in pairs:
+            fp = os.path.join(repo, src_rel.replace("/", os.sep))
+            ti = tf.gettarinfo(fp, arcname=dst_rel)
+            with open(fp, "rb") as f:
+                tf.addfile(ti, f)
+    proc.stdin.close()
+except Exception:
+    try: proc.stdin.close()
+    except Exception: pass
+    out, err = proc.communicate()
+    sys.stderr.write(err.decode("utf-8", "replace") + out.decode("utf-8", "replace"))
+    raise
+out, err = proc.communicate()
+if proc.returncode != 0:
+    sys.stderr.write(err.decode("utf-8", "replace") + out.decode("utf-8", "replace"))
+    sys.exit(proc.returncode)
+
+def md5_of(path):
     h = hashlib.md5()
-    with open(p, "rb") as f:
+    with open(path, "rb") as f:
         while True:
             c = f.read(1048576)
             if not c: break
             h.update(c)
-    print(f"{h.hexdigest()}  {out_rel}")
+    return h.hexdigest()
+
+lines = []
+if with_sqfs == "1":
+    lines.append(f"{md5_of(sqfs_path)}  beta-runtime.sqfs")
+for src_rel, dst_rel in pairs:
+    lines.append(f"{md5_of(os.path.join(repo, src_rel.replace('/', os.sep)))}  {dst_rel}")
+print("\n".join(sorted(lines)))
 PY
-EOF
+)"
+
+echo "[sync-bananaos] Verifying MD5 parity..."
+REMOTE_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" <<'PY'
+import base64, json, os, subprocess, sys
+repo, mf_path, remote_data, ssh_key, remote, with_sqfs = sys.argv[1:7]
+sys.path.insert(0, os.path.join(repo, "tools"))
+from release_manifest import load_manifest, resolve_data_entries
+
+manifest = load_manifest(mf_path)
+pairs = resolve_data_entries(repo, manifest, include_native=True, include_optional=False)
+dsts = [d for _, d in pairs] + ["release-manifest.json"]
+if with_sqfs == "1":
+    dsts.append("beta-runtime.sqfs")
+remote_py = (
+    "import hashlib, json, os\n"
+    f"root = {remote_data!r}\n"
+    f"dsts = {json.dumps(dsts)}\n"
+    "out = []\n"
+    "for rel in dsts:\n"
+    "    p = os.path.join(root, rel)\n"
+    "    h = hashlib.md5()\n"
+    "    with open(p, 'rb') as f:\n"
+    "        while True:\n"
+    "            c = f.read(1048576)\n"
+    "            if not c: break\n"
+    "            h.update(c)\n"
+    "    out.append(h.hexdigest() + '  ' + rel)\n"
+    "print('\\n'.join(sorted(out)))\n"
+)
+b64 = base64.b64encode(remote_py.encode("utf-8")).decode("ascii")
+p = subprocess.run(
+    ["ssh", "-i", ssh_key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+     "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+     remote, f"python3 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""],
+    capture_output=True, text=True, timeout=45
+)
+if p.returncode != 0:
+    sys.stderr.write(p.stderr)
+    sys.exit(p.returncode)
+print(p.stdout.strip())
+PY
 )"
 
 LOCAL_SORTED="$(printf '%s\n' "$LOCAL_MANIFEST" | tr -d '\r' | sed '/^$/d' | sort)"
@@ -182,18 +242,38 @@ echo "[sync-bananaos] Running chroot node --check & pmzrt.node load test..."
 rsh <<EOF
 set -e
 RT="$REMOTE_DATA/beta/rt"
-mkdir -p /tmp/pmz_sync_chk/pmzrt
-trap 'umount "\$RT/mnt" 2>/dev/null || true; rm -rf /tmp/pmz_sync_chk' EXIT
-cp "$REMOTE_DATA/beta/pmzrun.js" /tmp/pmz_sync_chk/pmzrun.js
-cp "$REMOTE_DATA/beta/overlay.js" /tmp/pmz_sync_chk/overlay.js
-cp "$REMOTE_DATA/patches/PocketMZ_"*.js /tmp/pmz_sync_chk/
-cp "$REMOTE_DATA/beta/pmzrt/pmzrt.node" /tmp/pmz_sync_chk/pmzrt/pmzrt.node
-mount --bind /tmp/pmz_sync_chk "\$RT/mnt"
-chroot "\$RT" /usr/bin/node --check /mnt/pmzrun.js
-chroot "\$RT" /usr/bin/node --check /mnt/overlay.js
-for f in /tmp/pmz_sync_chk/PocketMZ_*.js; do
-  chroot "\$RT" /usr/bin/node --check "/mnt/\$(basename "\$f")"
+TMP_RT=""
+TMP_CHK="/tmp/pmz_sync_chk"
+cleanup() {
+  if [ -n "\$TMP_RT" ]; then
+    umount "\$TMP_RT/mnt" 2>/dev/null || true
+    umount "\$TMP_RT" 2>/dev/null || true
+    rm -rf "\$TMP_RT"
+  else
+    umount "\$RT/mnt" 2>/dev/null || true
+  fi
+  rm -rf "\$TMP_CHK"
+}
+trap cleanup EXIT
+mkdir -p "\$TMP_CHK/pmzrt"
+cp "$REMOTE_DATA/beta/pmzrun.js" "\$TMP_CHK/pmzrun.js"
+cp "$REMOTE_DATA/beta/overlay.js" "\$TMP_CHK/overlay.js"
+cp "$REMOTE_DATA/patches/PocketMZ_"*.js "\$TMP_CHK/"
+cp "$REMOTE_DATA/beta/pmzrt/pmzrt.node" "\$TMP_CHK/pmzrt/pmzrt.node"
+if [ -d "\$RT/mnt" ]; then
+  TARGET_RT="\$RT"
+else
+  TMP_RT="/tmp/pmz_rt_chk_\$\$"
+  mkdir -p "\$TMP_RT"
+  mount -t squashfs -o loop,ro "$REMOTE_DATA/beta-runtime.sqfs" "\$TMP_RT"
+  TARGET_RT="\$TMP_RT"
+fi
+mount --bind "\$TMP_CHK" "\$TARGET_RT/mnt"
+chroot "\$TARGET_RT" /usr/bin/node --check /mnt/pmzrun.js
+chroot "\$TARGET_RT" /usr/bin/node --check /mnt/overlay.js
+for f in "\$TMP_CHK"/PocketMZ_*.js; do
+  chroot "\$TARGET_RT" /usr/bin/node --check "/mnt/\$(basename "\$f")"
 done
-chroot "\$RT" /usr/bin/node -e "const p=require('/mnt/pmzrt/pmzrt.node'); if (typeof p.mallocTrim!=='function'||typeof p.rgbaDownsample!=='function') process.exit(1); console.log('CHROOT_VERIFY_OK', typeof p.mallocTrim, typeof p.rgbaDownsample);"
+chroot "\$TARGET_RT" /usr/bin/node -e "const p=require('/mnt/pmzrt/pmzrt.node'); if (typeof p.mallocTrim!=='function'||typeof p.rgbaDownsample!=='function') process.exit(1); console.log('CHROOT_VERIFY_OK', typeof p.mallocTrim, typeof p.rgbaDownsample);"
 EOF
 echo "[sync-bananaos] ALL DONE."
