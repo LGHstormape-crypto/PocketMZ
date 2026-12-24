@@ -28,17 +28,13 @@ if [ -z "$MENU" ]; then
 fi
 [ -z "$L" ] && [ -n "$POCKETMZ_LAUNCHER" ] && L="$POCKETMZ_LAUNCHER"
 [ -n "$L" ] && export POCKETMZ_LAUNCHER="$L"
-game_id() {
-  local p="${1%/}" base parent
-  base=$(basename -- "$p")
-  case "$base" in
-    [Ww][Ww][Ww]|[Gg][Aa][Mm][Ee])
-      parent=$(basename -- "$(dirname -- "$p")")
-      [ -n "$parent" ] && [ "$parent" != "/" ] && [ "$parent" != "." ] && base="$parent" ;;
-  esac
+sanitize_id() {
+  local raw="$1"
   python3 -c 'import hashlib, re, sys
-s = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", sys.argv[1]).lstrip(" ").rstrip(" .")
-if not s:
+s = sys.argv[1].replace("\r", "").replace("\n", "")
+s = re.sub(r"[\\/:*?\"<>|$`\x27\x00-\x1f\x7f]+", "_", s).strip(" .")
+s = re.sub(r"\.{2,}", "_", s)
+if not s or s in (".", ".."):
     s = "game"
 elif len(s.encode("utf-8")) > 180:
     h = hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
@@ -51,9 +47,28 @@ elif len(s.encode("utf-8")) > 180:
         b += cb
     prefix = "".join(out).rstrip(" .") or "game"
     s = prefix + "_" + h
-print(s)' "$base" 2>/dev/null || printf '%s\n' "$base" | tr '\\/:*?"<>|\t\r\n' '_' | sed 's/^ *//; s/[ .]*$//'
+print(s)' "$raw" 2>/dev/null || {
+    local fb
+    fb=$(printf '%s' "$raw" | tr '\\/:*?"<>|$`'"'"'\t\r\n' '_' | sed 's/^[ .]*//; s/[ .]*$//; s/\.\./_/g')
+    [ -n "$fb" ] && [ "$fb" != "." ] && [ "$fb" != ".." ] || fb="game"
+    printf '%s\n' "$fb"
+  }
 }
-[ -z "$ID" ] && ID=$(game_id "$SRC")
+game_id() {
+  local p="${1%/}" base parent
+  base=$(basename -- "$p")
+  case "$base" in
+    [Ww][Ww][Ww]|[Gg][Aa][Mm][Ee])
+      parent=$(basename -- "$(dirname -- "$p")")
+      [ -n "$parent" ] && [ "$parent" != "/" ] && [ "$parent" != "." ] && base="$parent" ;;
+  esac
+  sanitize_id "$base"
+}
+if [ -z "$ID" ]; then
+  ID=$(game_id "$SRC")
+elif [ "$MENU" != 1 ]; then
+  ID=$(sanitize_id "$ID")
+fi
 WEB=""; [ ! -f "$SRC/index.html" ] && [ -f "$SRC/www/index.html" ] && WEB="www/"
 LOG="$RZ/games/$ID/run.log"
 . /etc/profile >/dev/null 2>&1

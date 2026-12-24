@@ -30,6 +30,33 @@
     // Never drop what the current map needs: menus and battles return to it, and reloading
     // tilesets / standing pictures from the SD card took 0.7-5 s each when closing a menu.
     const imageUrl = (folder, name) => "img/" + folder + "/" + Utils.encodeURI(name) + ".png";
+    const collectLiveBitmaps = () => {
+        const live = new Set();
+        const seen = new Set();
+        const walk = node => {
+            if (!node || typeof node !== "object" || seen.has(node)) return;
+            seen.add(node);
+            if (node.bitmap) live.add(node.bitmap);
+            if (node._bitmap) live.add(node._bitmap);
+            if (node._backBitmap) live.add(node._backBitmap);
+            if (Array.isArray(node.bitmaps)) {
+                for (const bm of node.bitmaps) if (bm) live.add(bm);
+            }
+            if (Array.isArray(node.children)) {
+                for (const ch of node.children) walk(ch);
+            }
+        };
+        try {
+            const sm = window.SceneManager;
+            if (sm) {
+                walk(sm._scene);
+                if (Array.isArray(sm._stack)) {
+                    for (const sc of sm._stack) walk(sc);
+                }
+            }
+        } catch (e) {}
+        return live;
+    };
     const protectedUrls = () => {
         const set = new Set();
         try {
@@ -40,10 +67,33 @@
                 const chars = [$gamePlayer, ...$gamePlayer.followers()._data, ...$gameMap.events()];
                 for (const c of chars) if (c && c.characterName()) set.add(imageUrl("characters", c.characterName()));
             }
+            if (window.$gameScreen && Array.isArray($gameScreen._pictures)) {
+                for (const pic of $gameScreen._pictures) {
+                    const nm = pic && typeof pic.name === "function" ? pic.name() : (pic && pic._name);
+                    if (nm) set.add(imageUrl("pictures", nm));
+                }
+            }
+            if (window.$gameMap) {
+                if (typeof $gameMap.battleback1Name === "function" && $gameMap.battleback1Name()) {
+                    set.add(imageUrl("battlebacks1", $gameMap.battleback1Name()));
+                }
+                if (typeof $gameMap.battleback2Name === "function" && $gameMap.battleback2Name()) {
+                    set.add(imageUrl("battlebacks2", $gameMap.battleback2Name()));
+                }
+            }
+            if (window.$gameTroop && typeof $gameTroop.members === "function") {
+                for (const en of $gameTroop.members()) {
+                    if (en && typeof en.battlerName === "function" && en.battlerName()) {
+                        set.add(imageUrl("enemies", en.battlerName()));
+                        set.add(imageUrl("sv_enemies", en.battlerName()));
+                    }
+                }
+            }
             if (window.$gameParty) {
                 for (const a of $gameParty.members()) {
                     if (a.faceName()) set.add(imageUrl("faces", a.faceName()));
                     if (a.characterName()) set.add(imageUrl("characters", a.characterName()));
+                    if (typeof a.battlerName === "function" && a.battlerName()) set.add(imageUrl("sv_actors", a.battlerName()));
                 }
             }
         } catch (e) {}
@@ -54,16 +104,18 @@
         const cache = this._cache;
         const urls = Object.keys(cache);
         let total = 0;
-        for (const url of urls) total += bitmapPixels(cache[url]);
+        for (const url of urls) total += cache[url] ? bitmapPixels(cache[url]) : 0;
         if (total <= budget) return 0;
         const target = budget * 0.7;
         const keep = protectedUrls();
+        const live = collectLiveBitmaps();
         urls.sort((a, b) => (lastUse.get(a) || 0) - (lastUse.get(b) || 0));
         let dropped = 0;
         for (const url of urls) {
             if (total <= target) break;
             const bitmap = cache[url];
-            if (!bitmap.isReady() || keep.has(url)) continue; // loading, or the map needs it
+            if (!bitmap) { delete cache[url]; lastUse.delete(url); continue; }
+            if (!bitmap.isReady() || keep.has(url) || live.has(bitmap)) continue; // loading, map/picture/battle needs it, or live on scene tree
             total -= bitmapPixels(bitmap);
             delete cache[url];
             lastUse.delete(url);

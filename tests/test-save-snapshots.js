@@ -38,17 +38,15 @@ function testAtomicAndStorage() {
     assert.strictEqual(st.flush(), true);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(lsFile, 'utf8')), { cg_unlocked: '1' });
 
-    // Refuse overwriting non-empty localStorage with {} unless clear() was called
+    // Removing the last key explicitly via removeItem() must persist {} to disk
     const st2 = webcompat.createPersistentStorage(lsFile, { debounceMs: 50 });
-    // Simulate external non-empty file while store is empty
-    const lsFile2 = path.join(dir, 'pmz_localstorage2.json');
-    fs.writeFileSync(lsFile2, '{"k":"v"}', 'utf8');
-    const stEmpty = webcompat.createPersistentStorage(path.join(dir, 'nonexist.json'));
-    // Test explicit clear vs non-clear guard on same file:
     st2.removeItem('cg_unlocked');
-    assert.strictEqual(st2.flush(), false, 'should refuse accidental empty overwrite without clear()');
-    assert.deepStrictEqual(JSON.parse(fs.readFileSync(lsFile, 'utf8')), { cg_unlocked: '1' });
+    assert.strictEqual(st2.flush(), true, 'removing last key explicitly should flush {}');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(lsFile, 'utf8')), {});
 
+    // Explicit clear() on non-empty storage also persists {}
+    st2.setItem('k2', 'v2');
+    assert.strictEqual(st2.flush(), true);
     st2.clear();
     assert.strictEqual(st2.flush(), true, 'explicit clear() should be allowed to flush {}');
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(lsFile, 'utf8')), {});

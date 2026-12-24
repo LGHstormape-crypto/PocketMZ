@@ -824,6 +824,7 @@ class WebGLRenderingContext {
       f._att = null;
       if (this._fb === f) {
         this._fb = null;
+        if (this._defaultFboId) this._pmz.bindFramebuffer(GL.FRAMEBUFFER, this._defaultFboId);
         this._applyViewport();
         this._applyScissor();
       }

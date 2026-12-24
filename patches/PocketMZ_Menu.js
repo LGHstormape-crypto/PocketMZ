@@ -1028,10 +1028,29 @@
                 if (isMenuBlocking() || paused || !this._scene) return;
                 if (slow && (slowTick ^= 1)) return;
                 const m = ff ? FF_SPEED : speed;
-                for (let i = 0; i < m; i++) {
-                    if (isMenuBlocking() || paused || !this._scene) break;
-                    if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
-                    _updateScene.apply(this, arguments);
+                const _in = window.Input;
+                const _tin = window.TouchInput;
+                const _origIT = (m > 1 && _in && typeof _in.isTriggered === "function") ? _in.isTriggered : null;
+                const _origIR = (m > 1 && _in && typeof _in.isRepeated === "function") ? _in.isRepeated : null;
+                const _origTIT = (m > 1 && _tin && typeof _tin.isTriggered === "function") ? _tin.isTriggered : null;
+                const _origTIR = (m > 1 && _tin && typeof _tin.isRepeated === "function") ? _tin.isRepeated : null;
+                try {
+                    for (let i = 0; i < m; i++) {
+                        if (isMenuBlocking() || paused || !this._scene) break;
+                        if (i > 0 && typeof this.isSceneChanging === "function" && this.isSceneChanging()) break;
+                        if (i === 1) {
+                            if (_origIT) _in.isTriggered = () => false;
+                            if (_origIR) _in.isRepeated = () => false;
+                            if (_origTIT) _tin.isTriggered = () => false;
+                            if (_origTIR) _tin.isRepeated = () => false;
+                        }
+                        _updateScene.apply(this, arguments);
+                    }
+                } finally {
+                    if (_origIT) _in.isTriggered = _origIT;
+                    if (_origIR) _in.isRepeated = _origIR;
+                    if (_origTIT) _tin.isTriggered = _origTIT;
+                    if (_origTIR) _tin.isRepeated = _origTIR;
                 }
             };
             if (typeof SceneManager.updateInputData === "function") {
@@ -1650,13 +1669,14 @@
         const re = IS_MZ ? /^file(\d+)\.rmmzsave$/i : /^file(\d+)\.rpgsave$/i;
         const out = [null];
         let count = 0;
+        const minId = IS_MZ ? 0 : 1;
         const title = (window.$dataSystem && $dataSystem.gameTitle) ? String($dataSystem.gameTitle) : "";
         const gid = globalId !== undefined ? globalId : (window.DataManager ? DataManager._globalId : "RPGMV");
         for (const fn of entries) {
             const m = re.exec(fn);
             if (!m) continue;
             const id = parseInt(m[1], 10);
-            if (!isFinite(id) || id < 1) continue;
+            if (!isFinite(id) || id < minId) continue;
             let st;
             try { st = fs.statSync(path.join(dir, fn)); } catch (e) { continue; }
             if (!st || !st.isFile() || !(st.size > 0)) continue;

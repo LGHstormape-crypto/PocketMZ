@@ -111,7 +111,7 @@ function createStorage(filePath, opts = {}) {
       const key = String(k);
       if (Object.prototype.hasOwnProperty.call(store, key)) {
         delete store[key];
-        clearedExplicitly = false;
+        if (Object.keys(store).length === 0) clearedExplicitly = true;
         schedule();
       }
     },

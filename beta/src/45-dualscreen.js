@@ -351,10 +351,35 @@ function dualReturnToMapFromMenu() {
   }
 }
 
+function dualReleaseFreezeTex(prop) {
+  const tex = dualState[prop];
+  if (tex) {
+    if (typeof pmz !== 'undefined' && pmz && typeof pmz.deleteTexture === 'function') {
+      try { pmz.deleteTexture(tex); } catch (_) {}
+    }
+    dualState[prop] = 0;
+  }
+}
+
+function dualUploadCanvasTex(texId, cv, w, h) {
+  pmz.bindTexture(0x0DE1, texId);
+  if (cv && cv._cv && typeof pmz.texImageCv === 'function') {
+    pmz.texImageCv(0x0DE1, 0, 0x1908, 0x1908, 0x1401, cv._cv, false, true, false, 0, 0, texId, 0);
+    return;
+  }
+  const ctx = (cv && cv.getContext) ? cv.getContext('2d') : dualState.ctx;
+  const bytes = ctx.getImageData(0, 0, w, h).data;
+  pmz.texImage2D(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, bytes);
+}
+
 function dualClearModeDCache() {
   dualState.hasBotFreeze = false;
+  dualState.hasMenuGameFreeze = false;
   dualState.savedMenuState = null;
   dualState.pendingRestoreMenu = false;
+  dualReleaseFreezeTex('topFreezeTex');
+  dualReleaseFreezeTex('botFreezeTex');
+  dualReleaseFreezeTex('menuGameFreezeTex');
 }
 
 function dualSetMode(next) {
@@ -493,7 +518,7 @@ function dualApplyPendingMode() {
               pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
               pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
               pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
-              pmz.texImage2D(0x0DE1, 0, 0x1908, bgC.width, bgC.height, 0, 0x1908, 0x1401, bgCtx.getImageData(0, 0, bgC.width, bgC.height).data);
+              dualUploadCanvasTex(dualState.topFreezeTex, bgC, bgC.width, bgC.height);
               dualState.topFreezeFromGL = false;
             }
           } catch (e2) {}
@@ -556,8 +581,12 @@ function dualApplyPendingMode() {
   if (dualState.mode === next) return;
   try {
     dualReleaseActiveMouse();
+    const prevMode = dualState.mode;
     const prevBottom = isGameOnBottom();
     dualState.mode = next;
+    if ((prevMode === 'D1' || prevMode === 'D2') && (next === 'A' || next === 'B' || next === 'C')) {
+      dualClearModeDCache();
+    }
     if (next !== 'D1') {
       dualState.pendingMenuEnter = false;
       dualState.enteredMenuScene = false;
@@ -1885,7 +1914,7 @@ function dualMakeCapsuleTex(propCanvas, propTex, label, bg, stroke, width, heigh
   pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
   pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
   pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
-  pmz.texImage2D(0x0DE1, 0, 0x1908, c.width, ch, 0, 0x1908, 0x1401, x.getImageData(0, 0, c.width, ch).data);
+  dualUploadCanvasTex(t, c, c.width, ch);
   dualState[propTex] = t;
   return t;
 }
@@ -1969,19 +1998,19 @@ function dualPresent(frameDrew) {
       if (dualState.dirty) {
         dualRedrawCanvas();
         dualState.dirty = false;
-        const bytes = dualState.ctx.getImageData(0, 0, DUAL_W, DUAL_PANEL_H).data;
-        pmz.bindTexture(0x0DE1, dualState.tex);
-        pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
+        dualUploadCanvasTex(dualState.tex, dualState.canvas, DUAL_W, DUAL_PANEL_H);
       }
       dualDrawQuad(st, dualState.tex, DUAL_BOT_REG.x, DUAL_BOT_REG.glY, DUAL_BOT_REG.width, DUAL_BOT_REG.height, false, false);
     } else if (dualState.mode === 'A') {
+      if (dualState.hasMenuGameFreeze || dualState.menuGameFreezeTex) {
+        dualState.hasMenuGameFreeze = false;
+        dualReleaseFreezeTex('menuGameFreezeTex');
+      }
       if (dualState.dirty) {
         dualRedrawCanvas();
         dualState.dirty = false;
         if (!dualState.modeAEmpty) {
-          const bytes = dualState.ctx.getImageData(0, 0, DUAL_W, DUAL_PANEL_H).data;
-          pmz.bindTexture(0x0DE1, dualState.tex);
-          pmz.texImage2D(0x0DE1, 0, 0x1908, DUAL_W, DUAL_PANEL_H, 0, 0x1908, 0x1401, bytes);
+          dualUploadCanvasTex(dualState.tex, dualState.canvas, DUAL_W, DUAL_PANEL_H);
         }
       }
       if (dualState.modeAEmpty) {

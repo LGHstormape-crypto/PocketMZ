@@ -63,6 +63,7 @@ async function runScript(el) {
           document.currentScript = null;
           try { await afterScript(name); } catch (e2) { otherErrors.push('hook ' + name + ': ' + e2.stack); }
           await new Promise(r => setImmediate(r));
+          if (name === (MV ? 'main' : 'plugins')) mainDone = true;
           fire(el, 'load');
           return;
         } catch (eRetry) { e = eRetry; }

@@ -93,13 +93,14 @@
         const re = IS_MZ ? /^file(\d+)\.rmmzsave$/i : /^file(\d+)\.rpgsave$/i;
         const out = [null];
         let count = 0;
+        const minId = IS_MZ ? 0 : 1;
         const title = (window.$dataSystem && $dataSystem.gameTitle) ? String($dataSystem.gameTitle) : "";
         const gid = globalId !== undefined ? globalId : (window.DataManager ? DataManager._globalId : "RPGMV");
         for (const fn of entries) {
             const m = re.exec(fn);
             if (!m) continue;
             const id = parseInt(m[1], 10);
-            if (!isFinite(id) || id < 1) continue;
+            if (!isFinite(id) || id < minId) continue;
             let st;
             try { st = fs.statSync(path.join(dir, fn)); } catch (e) { continue; }
             if (!st || !st.isFile() || !(st.size > 0)) continue;

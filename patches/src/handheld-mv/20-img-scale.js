@@ -155,15 +155,34 @@
                 off("write failed: " + (e && e.message));
                 try { C.fs.unlinkSync(tmp); } catch (e2) { /* nothing to remove */ }
             };
+            const encodeJobCanvas = (job, onBlob) => {
+                const cv = job.canvas;
+                if (cv && cv._pix && cv._pix.data && cv._pix.width === job.sw && cv._pix.height === job.sh) {
+                    const tc = document.createElement("canvas");
+                    tc.width = job.sw; tc.height = job.sh;
+                    const tctx = tc.getContext && tc.getContext("2d");
+                    if (!tctx || typeof tctx.createImageData !== "function" || typeof tctx.putImageData !== "function") {
+                        tc.width = 0; tc.height = 0;
+                        return onBlob(null);
+                    }
+                    const id = tctx.createImageData(job.sw, job.sh);
+                    id.data.set(cv._pix.data);
+                    tctx.putImageData(id, 0, 0);
+                    tc.toBlob(blob => { tc.width = 0; tc.height = 0; onBlob(blob); }, "image/png");
+                    return;
+                }
+                if (!cv || cv.width !== job.sw || cv.height !== job.sh) return onBlob(null);
+                cv.toBlob(onBlob, "image/png");
+            };
             const run = job => {
                 const done = () => { C.queued.delete(job.key); C.busy = false; pump(); };
                 try {
-                    const cv = job.canvas;
-                    if (!C.prepare() || cv.width !== job.sw || cv.height !== job.sh) return done();   // canvas released meanwhile
-                    cv.toBlob(blob => {
+                    if (!C.prepare()) return done();
+                    encodeJobCanvas(job, blob => {
                         if (!blob) return done();
                         blob.arrayBuffer().then(ab => {
                             const buf = Buffer.from(ab);
+                            if (!buf || buf.length === 0) return done();
                             const fin = C.path.join(ensureDir(job.rel.dir), job.name), tmp = fin + ".tmp";
                             if (C.fs.existsSync(fin)) return done();
                             C.fs.writeFile(tmp, buf, e1 => {
@@ -178,7 +197,7 @@
                                 });
                             });
                         }).catch(e => { off("write failed: " + (e && e.message)); done(); });
-                    }, "image/png");
+                    });
                 } catch (e) { off("write failed: " + (e && e.message)); done(); }
             };
             const pump = () => {
@@ -186,20 +205,24 @@
                 C.busy = true;
                 setTimeout(() => run(C.queue.shift()), 100);
             };
-            // queue the freshly made small canvas of this url (w x h = original size)
+            // queue the freshly made small canvas or _pix IMG of this url (w x h = original size)
             C.save = (url, w, h, canvas) => {
                 try {
-                    if (!C.write || window.PMZ_IMG_OFF) return;
+                    if (!C.write || window.PMZ_IMG_OFF || !canvas) return false;
+                    const sw = (canvas._pix && canvas._pix.width) || canvas.width;
+                    const sh = (canvas._pix && canvas._pix.height) || canvas.height;
+                    if (!(sw > 0 && sh > 0)) return false;
                     const rel = relOf(url);
                     const src = rel && srcStat(rel);
-                    if (!src) return;
-                    const name = `${rel.file}.pmz-${w}x${h}-${canvas.width}x${canvas.height}-${src.size}-${src.mtime}.png`;
+                    if (!src) return false;
+                    const name = `${rel.file}.pmz-${w}x${h}-${sw}x${sh}-${src.size}-${src.mtime}.png`;
                     const key = rel.dir + "/" + name;
-                    if (C.queued.has(key) || listing(rel.dir).includes(name)) return;
+                    if (C.queued.has(key) || listing(rel.dir).includes(name)) return false;
                     C.queued.add(key);
-                    C.queue.push({ rel, name, key, canvas, sw: canvas.width, sh: canvas.height });
+                    C.queue.push({ rel, name, key, canvas, sw, sh });
                     pump();
-                } catch (e) { off("write failed: " + (e && e.message)); }
+                    return true;
+                } catch (e) { off("write failed: " + (e && e.message)); return false; }
             };
             C.idle = () => new Promise(res => { const t = () => (C.busy || C.queue.length) ? setTimeout(t, 50) : res(); t(); });
             // size of a source image from its PNG header (the 16 byte header and the encrypted first
@@ -484,7 +507,7 @@
             // the full-size image goes back to MV's pool of reusable <img> elements
             img.src = ""; img.onload = img.onerror = null;
             if (Bitmap._reuseImages) Bitmap._reuseImages.push(img);
-            if (c && c.tagName === "CANVAS") IMG_CACHE.save(this._url, w, h, c);
+            if (c && (c.tagName === "CANVAS" || (c._pix && c._pix.data))) IMG_CACHE.save(this._url, w, h, c);
             adopt(this, c, w, h);
         };
         for (const [prop, key] of [["width", "_pmzW"], ["height", "_pmzH"]]) {

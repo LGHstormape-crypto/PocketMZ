@@ -1456,7 +1456,9 @@ class DualLauncher:
                 if gid == self.preview_gid:
                     self.preview_gid = ""
                 for k in list(self.title_tex_cache.keys()):
-                    if gid in k:
+                    ks = str(k)
+                    bn = os.path.basename(ks)
+                    if ks == f"fallback:{gid}" or bn.startswith(f"{gid}-") or bn.startswith(f"{gid}."):
                         old_tex = self.title_tex_cache.pop(k, None)
                         if old_tex:
                             sdl2.SDL_DestroyTexture(old_tex[0])

@@ -55,6 +55,10 @@ function frameLoop() {
     // does. The run ends by itself (MAXSEC / timeout in run-pmzrun.sh).
     if (e.type === 'keydown' || e.type === 'buttondown' || e.type === 'controlleradded' || e.type === 'controllerremoved') log('input ignored ' + JSON.stringify(e));
   }
+  if (typeof quitting !== 'undefined' && quitting) {
+    rafPending.clear();
+    return;
+  }
   if (typeof dualStepTimers === 'function') dualStepTimers(tStart);
   stepVirtualMouse(tStart);
   const fsVid = visibleFullscreenVideo();
@@ -137,7 +141,7 @@ function frameLoop() {
       const ovPostNeed = ppActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && frames.length > 0;
+      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
@@ -148,7 +152,7 @@ function frameLoop() {
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
           if (mainGL) { mainGL._defaultFboId = savedDefFbo; }
         }
-        if (typeof dualPresent === 'function') dualPresent(drew || ovSwapped);
+        if (typeof dualPresent === 'function') dualPresent(drew);
         if (shotPending) takeShot();
         pmz.swap();
         tEnd = nowMs();

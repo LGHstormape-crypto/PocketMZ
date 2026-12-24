@@ -1326,7 +1326,9 @@ class Menu:
                 if gid == self.preview_gid:
                     self.preview_gid = ""
                 for k in list(self.preview_tex_cache.keys()):
-                    if gid in k:
+                    ks = str(k)
+                    bn = os.path.basename(ks)
+                    if ks == f"fallback:{gid}" or bn.startswith(f"{gid}-") or bn.startswith(f"{gid}."):
                         ptx = self.preview_tex_cache.pop(k, None)
                         if ptx:
                             sdl2.SDL_DestroyTexture(ptx)

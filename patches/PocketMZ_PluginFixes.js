@@ -2053,14 +2053,24 @@
                 }
             } catch (e) {}
         };
+        const sceneUsesBmp = (sc, bmp) => {
+            const pc = sc && sc._spriteset && sc._spriteset._pictureContainer;
+            const ch = pc && pc.children;
+            if (!ch) return false;
+            for (let i = 0; i < ch.length; i++) {
+                if (ch[i] && ch[i].bitmap === bmp) return true;
+            }
+            return false;
+        };
         const isBmpInUse = bmp => {
             try {
-                const pc = window.SceneManager && SceneManager._scene && SceneManager._scene._spriteset &&
-                    SceneManager._scene._spriteset._pictureContainer;
-                const ch = pc && pc.children;
-                if (!ch) return false;
-                for (let i = 0; i < ch.length; i++) {
-                    if (ch[i] && ch[i].bitmap === bmp) return true;
+                const sm = window.SceneManager;
+                if (!sm) return false;
+                if (sceneUsesBmp(sm._scene, bmp)) return true;
+                if (Array.isArray(sm._stack)) {
+                    for (let i = 0; i < sm._stack.length; i++) {
+                        if (sceneUsesBmp(sm._stack[i], bmp)) return true;
+                    }
                 }
             } catch (e) {}
             return false;
@@ -2156,10 +2166,13 @@
             const _sbTermDt = Scene_Base.prototype.terminate;
             Scene_Base.prototype.terminate = function() {
                 const r = _sbTermDt.apply(this, arguments);
-                for (const bmp of cache.values()) {
-                    if (bmp) { bmp._pmzDTextCached = false; releaseBmp(bmp); }
+                for (const [k, bmp] of Array.from(cache.entries())) {
+                    if (!bmp) { cache.delete(k); continue; }
+                    if (isBmpInUse(bmp)) continue;
+                    bmp._pmzDTextCached = false;
+                    releaseBmp(bmp);
+                    cache.delete(k);
                 }
-                cache.clear();
                 return r;
             };
         }
