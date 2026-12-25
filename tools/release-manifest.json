@@ -62,7 +62,8 @@
     "pmzrt.node"
   ],
   "patches_exclude": [
-    "PocketMZ_Debug.js"
+    "PocketMZ_Debug.js",
+    "PocketMZ_Audio.js"
   ],
   "dirs": [
     { "src": "scripts/launcher", "dst": "launcher", "exclude": ["library", "dev-sample"] },
@@ -93,6 +94,8 @@
     "__pycache__",
     "test-*.js",
     "test-*.sh",
+    "PocketMZ_Debug.js",
+    "PocketMZ_Audio.js",
     "build.sh",
     "deploy.sh"
   ],
