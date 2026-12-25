@@ -157,6 +157,27 @@ async function main() {
     } else {
       check('H4-1c GL_BGRA_EXT skipped (no ext)', true, { hasBgra: false });
     }
+    // R2-C5: 2^30-scale overflow & negative dimension rejection in texImage2D / texSubImage2D / readPixels
+    {
+      const GL_FLOAT = 0x1406;
+      const tiny = new Uint8Array(16);
+      const huge = 1073741824; // 2^30 -> 64-bit bytes_needed would wrap to 0 without saturation/cap
+      pmz.getError();
+      pmz.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, huge, huge, 0, GL_RGBA, GL_FLOAT, tiny, true, false);
+      const eTex = pmz.getError();
+      pmz.texSubImage2D(GL_TEXTURE_2D, 0, 0, 0, huge, huge, GL_RGBA, GL_FLOAT, tiny, true, false);
+      const eSub = pmz.getError();
+      pmz.readPixels(0, 0, huge, huge, GL_RGBA, GL_FLOAT, tiny);
+      const eRead = pmz.getError();
+      pmz.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, -1, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, tiny, false, false);
+      const eNeg = pmz.getError();
+      pmz.readPixels(0, 0, 4, -1, GL_RGBA, GL_UNSIGNED_BYTE, tiny);
+      const eNegR = pmz.getError();
+      check('R2-C5 2^30 overflow & negative dims rejected',
+        eTex === GL_INVALID_VALUE && eSub === GL_INVALID_VALUE && eRead === GL_INVALID_VALUE &&
+        eNeg === GL_INVALID_VALUE && eNegR === GL_INVALID_VALUE,
+        { eTex, eSub, eRead, eNeg, eNegR });
+    }
     pmz.deleteTexture(tex);
   } else {
     check('H4-1 GL tests skipped (no GL context)', true);
@@ -237,6 +258,70 @@ async function main() {
     for (const s of srcs) { pmz.auStop(s, 0); pmz.auFree(s); }
     pmz.auBufFree(decMany.id);
     await sleep(100);
+    // R2-C2/C3: auClose with active streaming Ogg -> post-close auStop/auFree -> auInit re-entry -> repeated auInit
+    {
+      const decRe = await pmz.auDecode(oggBuf.buffer.slice(oggBuf.byteOffset, oggBuf.byteOffset + oggBuf.length));
+      const srcRe = pmz.auNode(2);
+      pmz.auConnect(srcRe, master);
+      const stRe1 = pmz.auStart(srcRe, decRe.id, 0, 0, -1, 1, 0.5, 4.0);
+      await sleep(25);
+      // Close audio while streaming voice is STILL playing (must clear ANode.st cleanly)
+      pmz.auClose();
+      // Post-close stop/free must NOT double-free or UAF AStream
+      pmz.auStop(srcRe, 0);
+      pmz.auFree(srcRe);
+      pmz.auBufFree(decRe.id);
+      // Re-init after close, start another streaming voice, then call auInit AGAIN without auClose (re-entry guard)
+      const re1 = pmz.auInit(0.0, '', 44100, 512);
+      const decRe2 = await pmz.auDecode(oggBuf.buffer.slice(oggBuf.byteOffset, oggBuf.byteOffset + oggBuf.length));
+      const srcRe2 = pmz.auNode(2);
+      pmz.auConnect(srcRe2, master);
+      const stRe2 = pmz.auStart(srcRe2, decRe2.id, 0, 0, -1, 1, 0.2, 3.0);
+      await sleep(25);
+      const re2 = pmz.auInit(0.0, '', 44100, 512);
+      await sleep(20);
+      pmz.auFree(srcRe2);
+      pmz.auBufFree(decRe2.id);
+      await sleep(40);
+      check('R2-C2/C3 auClose active stream + auFree + auInit re-entry',
+        !!stRe1 && !!re1.ok && !!stRe2 && !!re2.ok,
+        { stRe1, re1Ok: !!re1.ok, stRe2, re2Ok: !!re2.ok });
+    }
+    // R2-C4: auBufFree -> auBufRead / auBufWrite / auStart must reject while refs > 0
+    {
+      const pcmId = pmz.auBufCreate(2, 44100, 44100);
+      const sPlay = pmz.auNode(2);
+      pmz.auConnect(sPlay, master);
+      const sStarted = pmz.auStart(sPlay, pcmId, 0, 0, -1, 1, 0, 1);
+      await sleep(15);
+      // Free external handle while voice still holds a ref (ext_freed=1, used=1)
+      pmz.auBufFree(pcmId);
+      const readAfterFree = pmz.auBufRead(pcmId, 0, 0, 16);
+      pmz.auBufWrite(pcmId, 0, new Float32Array(16), 0);
+      const sSecond = pmz.auNode(2);
+      const startAfterFree = pmz.auStart(sSecond, pcmId, 0, 0, -1, 0, 0, 0);
+      pmz.auStop(sPlay, 0);
+      pmz.auFree(sPlay);
+      pmz.auFree(sSecond);
+      // Same check for streaming Ogg buffer
+      const decOgg = await pmz.auDecode(oggBuf.buffer.slice(oggBuf.byteOffset, oggBuf.byteOffset + oggBuf.length));
+      const sOgg1 = pmz.auNode(2);
+      pmz.auConnect(sOgg1, master);
+      const oggStarted = pmz.auStart(sOgg1, decOgg.id, 0, 0, -1, 1, 0.5, 4.0);
+      await sleep(20);
+      pmz.auBufFree(decOgg.id);
+      const oggReadAfter = pmz.auBufRead(decOgg.id, 0, 0, 16);
+      const sOgg2 = pmz.auNode(2);
+      const oggStartAfter = pmz.auStart(sOgg2, decOgg.id, 0, 0, -1, 0, 0, 0);
+      pmz.auStop(sOgg1, 0);
+      pmz.auFree(sOgg1);
+      pmz.auFree(sOgg2);
+      await sleep(60);
+      check('R2-C4 auBufFree blocks auBufRead/auStart while refs>0',
+        !!sStarted && readAfterFree === null && startAfterFree === false &&
+        !!oggStarted && oggReadAfter === null && oggStartAfter === false,
+        { sStarted, readAfterFree, startAfterFree, oggStarted, oggReadAfter, oggStartAfter });
+    }
     const rssDiff = +(getRssMB() - rssStart).toFixed(2);
     check('H3-1 streaming Ogg 200 cycles + 40 concurrent',
       cyclesOk === 200 && okMany === 32 && rejMany === 8,

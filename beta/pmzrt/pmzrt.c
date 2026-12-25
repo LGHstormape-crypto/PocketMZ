@@ -738,10 +738,33 @@ static int bpp_of(GLenum f, GLenum t) {
   default: return comps_of(f);
   }
 }
-static size_t row_bytes(int w, int bpp, int align) { if (align < 1) align = 1; size_t r = (size_t)w * bpp; return (r + (size_t)align - 1u) / (size_t)align * (size_t)align; }
+static size_t row_bytes(int w, int bpp, int align) {
+  if (w <= 0 || bpp <= 0) return 0;
+  if (align < 1) align = 1;
+  size_t wu = (size_t)w, bu = (size_t)bpp, au = (size_t)align;
+  if (wu > SIZE_MAX / bu) return SIZE_MAX;
+  size_t r = wu * bu;
+  if (r > SIZE_MAX - (au - 1u)) return SIZE_MAX;
+  return (r + au - 1u) / au * au;
+}
 static size_t bytes_needed(int w, int h, GLenum f, GLenum t, int align) {
   if (w <= 0 || h <= 0) return 0;
-  int bpp = bpp_of(f, t); return row_bytes(w, bpp, align) * (h - 1) + (size_t)w * bpp;
+  int bpp = bpp_of(f, t);
+  size_t rb = row_bytes(w, bpp, align);
+  if (rb == SIZE_MAX) return SIZE_MAX;
+  size_t last = (size_t)w * (size_t)bpp;
+  if (h > 1) {
+    size_t hm1 = (size_t)(h - 1);
+    if (rb > 0 && hm1 > SIZE_MAX / rb) return SIZE_MAX;
+    size_t prev = rb * hm1;
+    if (prev > SIZE_MAX - last) return SIZE_MAX;
+    return prev + last;
+  }
+  return last;
+}
+static inline int tex_dims_valid(int w, int h) {
+  int max_dim = (g_max_tex_size > 0 && g_max_tex_size <= 32768) ? g_max_tex_size : 32768;
+  return w >= 0 && h >= 0 && w <= max_dim && h <= max_dim;
 }
 // Apply UNPACK_FLIP_Y / UNPACK_PREMULTIPLY_ALPHA on a copy of the source rows (GLES has neither). Returns src if nothing to do.
 static const uint8_t *prep_pixels(const uint8_t *src, int w, int h, GLenum f, GLenum t, int flip, int premul, uint8_t **owned) {
@@ -749,7 +772,7 @@ static const uint8_t *prep_pixels(const uint8_t *src, int w, int h, GLenum f, GL
   int do_pm = premul && (f == GL_RGBA || f == GL_BGRA_EXT) && t == GL_UNSIGNED_BYTE;
   if ((!flip && !do_pm) || w <= 0 || h <= 0) return src;
   int bpp = bpp_of(f, t); size_t rb = row_bytes(w, bpp, g_unpackAlign);
-  if (rb == 0 || (size_t)h > SIZE_MAX / rb) return src;
+  if (rb == 0 || rb == SIZE_MAX || (size_t)h > SIZE_MAX / rb) return src;
   uint8_t *out = malloc(rb * (size_t)h); if (!out) return src;
   for (int y = 0; y < h; y++) {
     const uint8_t *s = src + (size_t)(flip ? h - 1 - y : y) * rb; uint8_t *d = out + (size_t)y * rb;
@@ -767,7 +790,8 @@ static const uint8_t *prep_pixels(const uint8_t *src, int w, int h, GLenum f, GL
 DEF(texImage2D, 11,
   void *p = NULL; size_t len = 0; int have = argbytes(env, a_[8], &p, &len);
   int w = I(3), h = I(4); GLenum fmt = E(6), ty = E(7); uint8_t *own = NULL;
-  if (have && len < bytes_needed(w, h, fmt, ty, g_unpackAlign)) { g_softErr = GL_INVALID_OPERATION; }
+  if (!tex_dims_valid(w, h)) { g_softErr = GL_INVALID_VALUE; }
+  else if (have && len < bytes_needed(w, h, fmt, ty, g_unpackAlign)) { g_softErr = GL_INVALID_OPERATION; }
   else {
     const uint8_t *src = have ? prep_pixels(p, w, h, fmt, ty, B(9), B(10), &own) : NULL;
     glTexImage2D(E(0), I(1), I(2), w, h, I(5), fmt, ty, src); free(own);
@@ -776,12 +800,14 @@ DEF(texImage2D, 11,
 DEF(texSubImage2D, 11,
   void *p = NULL; size_t len = 0; int have = argbytes(env, a_[8], &p, &len);
   int w = I(4), h = I(5); GLenum fmt = E(6), ty = E(7); uint8_t *own = NULL;
-  if (!have || len < bytes_needed(w, h, fmt, ty, g_unpackAlign)) { g_softErr = GL_INVALID_OPERATION; }
+  if (!tex_dims_valid(w, h)) { g_softErr = GL_INVALID_VALUE; }
+  else if (!have || len < bytes_needed(w, h, fmt, ty, g_unpackAlign)) { g_softErr = GL_INVALID_OPERATION; }
   else { const uint8_t *src = prep_pixels(p, w, h, fmt, ty, B(9), B(10), &own);
     glTexSubImage2D(E(0), I(1), I(2), I(3), w, h, fmt, ty, src); free(own); })
 DEF(readPixels, 7,
   void *p; size_t len; int w = I(2), h = I(3); GLenum fmt = E(4), ty = E(5);
-  if (!argbytes(env, a_[6], &p, &len) || len < bytes_needed(w, h, fmt, ty, g_packAlign)) g_softErr = GL_INVALID_OPERATION;
+  if (!tex_dims_valid(w, h)) g_softErr = GL_INVALID_VALUE;
+  else if (!argbytes(env, a_[6], &p, &len) || len < bytes_needed(w, h, fmt, ty, g_packAlign)) g_softErr = GL_INVALID_OPERATION;
   else glReadPixels(I(0), I(1), w, h, fmt, ty, p))
 
 // ---- framebuffers / renderbuffers ----
@@ -1245,6 +1271,7 @@ static napi_value WritePng(napi_env env, napi_callback_info info) {
 
 #define EXPORT(name, fn) do { napi_value fv_; napi_create_function(env, name, NAPI_AUTO_LENGTH, fn, NULL, &fv_); napi_set_named_property(env, exports, name, fv_); } while (0)
 NAPI_MODULE_INIT() {
+  au_init_mutexes();
   EXPORT("init", Init_); EXPORT("pollEvents", PollEvents); EXPORT("swap", Swap); EXPORT("shutdown", Shutdown); EXPORT("touchInfo", TouchInfo);
   EXPORT("glClearColor", GlClearColor); EXPORT("glClear", GlClear); EXPORT("glViewport", GlViewport);
   EXPORT("drawTestTriangle", DrawTestTriangle); EXPORT("decodePng", DecodePng); EXPORT("decodeJpeg", DecodeJpeg); EXPORT("decodeWebp", DecodeWebp); EXPORT("decodeGif", DecodeGif); EXPORT("writePng", WritePng); EXPORT("adjustExternalMemory", AdjustExternalMemory);

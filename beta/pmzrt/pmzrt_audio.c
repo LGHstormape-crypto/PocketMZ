@@ -101,14 +101,19 @@ static inline int au_get_rate(void) {
 }
 // Unidirectional lock order: au_dev_mx -> SDL_LockAudioDevice(au_dev) -> v->mx.
 // Never call from au_cb / vid_mix_audio, and never hold while calling SDL_WaitThread.
-static void au_audio_lock(void) {
+static void au_init_mutexes(void) {
+  if (!au_alloc_mx) au_alloc_mx = SDL_CreateMutex();
+  if (!au_cap_mx) au_cap_mx = SDL_CreateMutex();
+  if (!au_dev_mx) au_dev_mx = SDL_CreateMutex();
+}
+static SDL_AudioDeviceID au_audio_lock(void) {
   if (au_dev_mx) SDL_LockMutex(au_dev_mx);
   SDL_AudioDeviceID dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
   if (dev) SDL_LockAudioDevice(dev);
+  return dev;
 }
-static void au_audio_unlock(void) {
-  SDL_AudioDeviceID dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
-  if (dev) SDL_UnlockAudioDevice(dev);
+static void au_audio_unlock(SDL_AudioDeviceID locked_dev) {
+  if (locked_dev) SDL_UnlockAudioDevice(locked_dev);
   if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
 }
 typedef enum {
@@ -246,6 +251,28 @@ static void buf_unref(int id) {
     b->ogg_len = 0; b->nch = 0; b->n = 0; b->sr = 0; b->refs = 0;
     __atomic_store_n(&b->used, 0, __ATOMIC_RELEASE);
   }
+}
+
+static ABuf *buf_try_ref_ex(int id, int allow_ext_freed) {
+  ABuf *b = au_buf(id);
+  if (!b || !__atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) return NULL;
+  if (!allow_ext_freed && __atomic_load_n(&b->ext_freed, __ATOMIC_ACQUIRE)) return NULL;
+  int r = __atomic_load_n(&b->refs, __ATOMIC_ACQUIRE);
+  while (r > 0) {
+    if (!allow_ext_freed && __atomic_load_n(&b->ext_freed, __ATOMIC_ACQUIRE)) return NULL;
+    if (__atomic_compare_exchange_n(&b->refs, &r, r + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      if (!allow_ext_freed && __atomic_load_n(&b->ext_freed, __ATOMIC_ACQUIRE)) {
+        buf_unref(id);
+        return NULL;
+      }
+      return b;
+    }
+  }
+  return NULL;
+}
+
+static ABuf *buf_try_ref(int id) {
+  return buf_try_ref_ex(id, 0);
 }
 
 // ---- double-buffered Ogg Vorbis streaming ----
@@ -588,26 +615,6 @@ static void au_cmd_apply(const ACmd *c) {
   }
 }
 
-static void au_cmd_push(const ACmd *c) {
-  __atomic_add_fetch(&au_spsc_pushed, 1, __ATOMIC_RELAXED);
-  if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
-    au_cmd_apply(c);
-    __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
-    return;
-  }
-  uint32_t w = au_cmd_w;
-  while ((uint32_t)(w - __atomic_load_n(&au_cmd_r, __ATOMIC_ACQUIRE)) >= AU_CMD_CAP) {
-    if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
-      au_cmd_apply(c);
-      __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
-      return;
-    }
-    SDL_Delay(1);
-  }
-  au_cmds[w & AU_CMD_MASK] = *c;
-  __atomic_store_n(&au_cmd_w, w + 1, __ATOMIC_RELEASE);
-}
-
 static void au_cmd_drain(void) {
   uint32_t r = au_cmd_r;
   uint32_t w = __atomic_load_n(&au_cmd_w, __ATOMIC_ACQUIRE);
@@ -620,6 +627,38 @@ static void au_cmd_drain(void) {
   }
   __atomic_store_n(&au_cmd_r, r, __ATOMIC_RELEASE);
   __atomic_add_fetch(&au_spsc_drained, cnt, __ATOMIC_RELAXED);
+}
+
+static void au_cmd_push(const ACmd *c) {
+  __atomic_add_fetch(&au_spsc_pushed, 1, __ATOMIC_RELAXED);
+  if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
+    if (au_dev_mx) SDL_LockMutex(au_dev_mx);
+    if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE)) {
+      au_cmd_drain();
+      au_cmd_apply(c);
+      __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
+      if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+      return;
+    }
+    if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+  }
+  uint32_t w = au_cmd_w;
+  while ((uint32_t)(w - __atomic_load_n(&au_cmd_r, __ATOMIC_ACQUIRE)) >= AU_CMD_CAP) {
+    if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE) && !__atomic_load_n(&au_reopening, __ATOMIC_ACQUIRE)) {
+      if (au_dev_mx) SDL_LockMutex(au_dev_mx);
+      if (!__atomic_load_n(&au_active, __ATOMIC_ACQUIRE)) {
+        au_cmd_drain();
+        au_cmd_apply(c);
+        __atomic_add_fetch(&au_spsc_drained, 1, __ATOMIC_RELAXED);
+        if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+        return;
+      }
+      if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+    }
+    SDL_Delay(1);
+  }
+  au_cmds[w & AU_CMD_MASK] = *c;
+  __atomic_store_n(&au_cmd_w, w + 1, __ATOMIC_RELEASE);
 }
 
 // ---- mixing ----
@@ -920,8 +959,8 @@ static int au_reopen_route(const AuRoute *next, const char *cfg_out) {
     return -1;
   }
   if (!au_dev_mx) return -1;
-  __atomic_store_n(&au_reopening, 1, __ATOMIC_RELEASE);
   SDL_LockMutex(au_dev_mx);
+  __atomic_store_n(&au_reopening, 1, __ATOMIC_RELEASE);
   SDL_AudioDeviceID old_dev = __atomic_load_n(&au_dev, __ATOMIC_ACQUIRE);
   if (old_dev) {
     SDL_CloseAudioDevice(old_dev);
@@ -947,11 +986,13 @@ static int au_reopen_route(const AuRoute *next, const char *cfg_out) {
     __atomic_store_n(&au_active, 1, __ATOMIC_RELEASE);
     SDL_PauseAudioDevice(ndev, 0);
     au_cur_route = eff;
+    __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
   } else {
     __atomic_store_n(&au_active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
+    au_cmd_drain();
   }
   SDL_UnlockMutex(au_dev_mx);
-  __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
   return ndev ? 0 : -1;
 }
 
@@ -1001,6 +1042,14 @@ static void au_close(void) {
   __atomic_store_n(&au_reopening, 0, __ATOMIC_RELEASE);
   if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
   au_cmd_drain();
+  int nN = __atomic_load_n(&au_nN, __ATOMIC_ACQUIRE);
+  for (int id = 1; id < nN; id++) {
+    ANode *nd = au_node(id);
+    if (nd && __atomic_load_n(&nd->used, __ATOMIC_ACQUIRE) && nd->type == 2) {
+      if (nd->vstate == 1) voice_end(id);
+      else if (nd->st) { stream_retire(nd->st); nd->st = NULL; }
+    }
+  }
   if (au_stream_thr) {
     __atomic_store_n(&au_stream_run, 0, __ATOMIC_RELEASE);
     if (au_stream_sem) SDL_SemPost(au_stream_sem);
@@ -1018,9 +1067,10 @@ static void au_close(void) {
 // auInit(volume, dumpPath, wantRate, wantFrames) -> { rate, frames, driver, device, ok }
 DEFR(auInit, 4,
   napi_value o; napi_create_object(env, &o);
-  if (!au_alloc_mx) au_alloc_mx = SDL_CreateMutex();
-  if (!au_cap_mx) au_cap_mx = SDL_CreateMutex();
-  if (!au_dev_mx) au_dev_mx = SDL_CreateMutex();
+  au_init_mutexes();
+  if (__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) || au_inited_sub || au_hotplug_thr || au_stream_thr) {
+    au_close();
+  }
   if (__atomic_load_n(&au_nN, __ATOMIC_ACQUIRE) == 0) {
     ANode *blk = calloc(AU_CHUNK_SZ, sizeof(ANode));
     blk[0].used = 1; blk[0].type = 3;
@@ -1031,7 +1081,13 @@ DEFR(auInit, 4,
   au_no_stream = (se && (!strcmp(se, "0") || !strcmp(se, "off") || !strcmp(se, "false"))) ? 1 : 0;
   au_vol = D(0); if (!(au_vol >= 0)) au_vol = 1;
   char *dp = a_[1] ? arg_utf8(env, a_[1]) : NULL;
-  if (dp && dp[0]) { snprintf(au_dumpPath, sizeof au_dumpPath, "%s", dp); au_capCap = 1 << 20; au_cap = malloc(au_capCap * sizeof(float)); au_capN = 0; }
+  if (dp && dp[0]) {
+    if (au_cap_mx) SDL_LockMutex(au_cap_mx);
+    free(au_cap);
+    snprintf(au_dumpPath, sizeof au_dumpPath, "%s", dp);
+    au_capCap = 1 << 20; au_cap = malloc(au_capCap * sizeof(float)); au_capN = 0;
+    if (au_cap_mx) SDL_UnlockMutex(au_cap_mx);
+  }
   free(dp);
   int want = (int)D(2); if (want < 8000) want = 44100;
   int blk = (int)D(3); if (blk < 64) blk = 512;
@@ -1062,6 +1118,7 @@ DEFR(auInit, 4,
   }
   if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); return o; }
   au_inited_sub = 1;
+  if (au_dev_mx) SDL_LockMutex(au_dev_mx);
   SDL_AudioSpec w, h; SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
   SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
   if (!dev && use_hotplug && au_cur_route.kind == AU_ROUTE_BLUEALSA) {
@@ -1076,12 +1133,16 @@ DEFR(auInit, 4,
     SDL_zero(w); w.freq = want; w.format = AUDIO_F32SYS; w.channels = 2; w.samples = blk; w.callback = au_cb;
     dev = SDL_OpenAudioDevice(NULL, 0, &w, &h, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
   }
-  if (!dev) { set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o; }
+  if (!dev) {
+    if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
+    set_str(env, o, "error", SDL_GetError()); set_int(env, o, "ok", 0); set_int(env, o, "rate", want); return o;
+  }
   __atomic_store_n(&au_rate, h.freq, __ATOMIC_RELEASE);
   au_blk = h.samples;
   __atomic_store_n(&au_dev, dev, __ATOMIC_RELEASE);
   __atomic_store_n(&au_active, 1, __ATOMIC_RELEASE);
   SDL_PauseAudioDevice(dev, 0);
+  if (au_dev_mx) SDL_UnlockMutex(au_dev_mx);
   if (use_hotplug && !au_hotplug_thr) {
     __atomic_store_n(&au_hotplug_run, 1, __ATOMIC_RELEASE);
     au_hotplug_thr = SDL_CreateThread(au_hotplug_worker, "pmz-auhp", NULL);
@@ -1195,17 +1256,20 @@ DEFR(auBufCreate, 3,
   return ret_d(env, id);)
 DEF(auBufWrite, 4,
   void *p; size_t len; int id = (int)D(0), ch = (int)D(1); int64_t st = (int64_t)D(3);
-  ABuf *b = au_buf(id);
-  if (argbytes(env, a_[2], &p, &len) && b && __atomic_load_n(&b->used, __ATOMIC_ACQUIRE) && b->d) {
-    const float *src = p; int64_t cnt = len / 4;
-    if (ch >= 0 && ch < b->nch && st >= 0) { if (st + cnt > b->n) cnt = b->n - st;
-      for (int64_t i = 0; i < cnt; i++) { float v = src[i] * 32768.0f; b->d[(st + i) * b->nch + ch] = v >= 32767 ? 32767 : v <= -32768 ? -32768 : (int16_t)lrintf(v); } }
+  ABuf *b = buf_try_ref(id);
+  if (b) {
+    if (argbytes(env, a_[2], &p, &len) && b->d) {
+      const float *src = p; int64_t cnt = len / 4;
+      if (ch >= 0 && ch < b->nch && st >= 0) { if (st + cnt > b->n) cnt = b->n - st;
+        for (int64_t i = 0; i < cnt; i++) { float v = src[i] * 32768.0f; b->d[(st + i) * b->nch + ch] = v >= 32767 ? 32767 : v <= -32768 ? -32768 : (int16_t)lrintf(v); } }
+    }
+    buf_unref(id);
   })
 DEFR(auBufRead, 4,
   int id = (int)D(0), ch = (int)D(1); int64_t st = (int64_t)D(2), cnt = (int64_t)D(3);
-  ABuf *b = au_buf(id);
-  if (!b || !__atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) return ret_null(env);
-  if (ch < 0 || ch >= b->nch) ch = 0; if (st < 0) st = 0; if (st > b->n) st = b->n; if (st + cnt > b->n) cnt = b->n - st;
+  ABuf *b = buf_try_ref(id);
+  if (!b) return ret_null(env);
+  if (ch < 0 || ch >= b->nch) ch = 0; if (st < 0) st = 0; if (st > b->n) st = b->n; if (cnt < 0) cnt = 0; if (st + cnt > b->n) cnt = b->n - st;
   napi_value ab, ta; float *p; napi_create_arraybuffer(env, cnt * 4, (void **)&p, &ab);
   if (b->d) {
     for (int64_t i = 0; i < cnt; i++) p[i] = b->d[(st + i) * b->nch + ch] / 32768.0f;
@@ -1233,6 +1297,7 @@ DEFR(auBufRead, 4,
       ov_clear(&vf);
     }
   }
+  buf_unref(id);
   napi_create_typedarray(env, napi_float32_array, cnt, ab, 0, &ta);
   return ta;)
 DEF(auBufFree, 1,
@@ -1402,10 +1467,12 @@ DEF(auPan, 4,
 
 DEFR(auStart, 8,
   int id = (int)D(0), bi = (int)D(1);
-  ANode *n = au_node(id); ABuf *b = au_buf(bi);
-  if (!n || !__atomic_load_n(&n->used, __ATOMIC_ACQUIRE) || n->type != 2 || !b || !__atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) {
+  ANode *n = au_node(id);
+  if (!n || !__atomic_load_n(&n->used, __ATOMIC_ACQUIRE) || n->type != 2) {
     return ret_b(env, 0);
   }
+  ABuf *b = buf_try_ref(bi);
+  if (!b) return ret_b(env, 0);
   int cur_rate = au_get_rate();
   double when = D(2), off = D(3), dur = D(4);
   int64_t startF = when > 0 ? llround(when * cur_rate) : 0;
@@ -1419,18 +1486,19 @@ DEFR(auStart, 8,
   AStream *ast = NULL;
   if (b->ogg) {
     ast = stream_open(bi, b);
-    if (!ast) return ret_b(env, 0);
+    if (!ast) { buf_unref(bi); return ret_b(env, 0); }
     ast->total = b->n; ast->loop = loop; ast->ls = ls; ast->le = le;
     if (loop) stream_cache_ls(ast, b, ls);
     int64_t init_pos = (int64_t)pos;
     stream_fill_slot(ast, 0, init_pos);
     if (!stream_register(ast)) {
       stream_destroy(ast);
+      buf_unref(bi);
       return ret_b(env, 0);
     }
     stream_request_prefetch(ast, 1, ast->slot[0].base + ast->slot[0].count);
   }
-  __atomic_add_fetch(&b->refs, 1, __ATOMIC_ACQ_REL);
+  // Ownership of buf_try_ref(bi) reference transfers to AU_CMD_START.
   ACmd cmd = {
     .op = AU_CMD_START, .a = id, .b = bi, .c = loop,
     .d0 = pos, .i0 = startF, .i1 = endPos, .i2 = ls, .i3 = le, .ptr = ast
@@ -1442,11 +1510,13 @@ DEF(auSrcLoop, 4,
   int id = (int)D(0);
   ANode *n = au_node(id);
   if (n && __atomic_load_n(&n->used, __ATOMIC_ACQUIRE) && n->type == 2) {
-    ABuf *b = au_buf(n->buf);
-    if (b && __atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) {
+    int bi = __atomic_load_n(&n->buf, __ATOMIC_ACQUIRE);
+    ABuf *b = buf_try_ref_ex(bi, 1);
+    if (b) {
       int loop = D(1) != 0;
       int64_t ls = llround(D(2) * b->sr), le = llround(D(3) * b->sr);
       if (ls < 0) ls = 0; if (le > b->n) le = b->n; if (le <= ls) { ls = 0; le = b->n; }
+      buf_unref(bi);
       ACmd cmd = { .op = AU_CMD_LOOP, .a = id, .b = loop, .i0 = ls, .i1 = le };
       au_cmd_push(&cmd);
     }

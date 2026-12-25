@@ -83,11 +83,11 @@ static double vid_now_sec(void) {
 }
 
 static void vid_ring_clear(PmzVid *v) {
-  au_audio_lock();
+  SDL_AudioDeviceID locked_dev = au_audio_lock();
   __atomic_store_n(&v->arPos, 0, __ATOMIC_RELEASE);
   __atomic_store_n(&v->awPos, 0, __ATOMIC_RELEASE);
   v->audioBaseSet = 0;
-  au_audio_unlock();
+  au_audio_unlock(locked_dev);
 }
 
 // Called from pmzrt_audio.c au_mix_block (runs with SDL audio device lock held; never locks au_dev_mx or v->mx).
@@ -319,9 +319,9 @@ static void vid_free_slot(napi_env env, PmzVid *v) {
   // Wait for decode thread OUTSIDE audio locks (lock order: au_dev_mx -> SDL_LockAudioDevice -> v->mx).
   if (v->th) { SDL_WaitThread(v->th, NULL); v->th = NULL; }
   // Exclude vid_mix_audio() before freeing v->aring and clearing slot.
-  au_audio_lock();
+  SDL_AudioDeviceID locked_dev = au_audio_lock();
   __atomic_store_n(&v->used, 0, __ATOMIC_RELEASE);
-  au_audio_unlock();
+  au_audio_unlock(locked_dev);
   if (env && v->extReported && v->extBytes > 0) {
     int64_t adj; napi_adjust_external_memory(env, -v->extBytes, &adj);
     v->extReported = 0; v->extBytes = 0;
