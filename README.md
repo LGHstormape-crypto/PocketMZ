@@ -15,9 +15,9 @@
 
 ### 1. 安装方式
 
-- **BananaOS（RG DS Plus）国区商店 / 手动 Port 二合一包（`PocketMZ-BananaOS-DS-v*.zip`，当前 `v2026.12.24.1`）**：
+- **BananaOS（RG DS Plus）国区商店 / 手动 Port 二合一包（`PocketMZ-BananaOS-DS-v*.zip`，当前 `v2026.12.25.1`）**：
   - **国区商店安装（推荐）**：在商店应用列表搜索安装 **PocketMZ**，后续更新直接覆盖升级并自动保留用户数据。
-  - **Windows 直接解压手动安装**：直接解压 `PocketMZ-BananaOS-DS-v2026.12.24.1.zip`，将 `PocketMZ.sh` 与 `PocketMZ/` 拷贝到 **TF1 `/data/roms/ports/`** 或 **TF2 `/run/sd2/roms/ports/`** 即可运行（内置权限自愈与显式解释器调用，无需 SSH 补权限）。
+  - **Windows 直接解压手动安装**：直接解压 `PocketMZ-BananaOS-DS-v2026.12.25.1.zip`，将 `PocketMZ.sh` 与 `PocketMZ/` 拷贝到 **TF1 `/data/roms/ports/`** 或 **TF2 `/run/sd2/roms/ports/`** 即可运行（内置权限自愈与显式解释器调用，无需 SSH 补权限）。
     1. 解压后让 `PocketMZ.sh` 和 `PocketMZ/` 直接位于 `ports/` 顶层，不要多套一层外层目录；
     2. 勿用 Windows 记事本编辑 `.sh` 文件，以防换行符变为 CRLF。
 - **PortMaster 单屏版（ROCKNIX 等）**：下载 `PocketMZ-beta-only-v*.tar.gz`（约 82 MB，支持开源 `panfrost` 与闭源 `libmali` / PowerVR）或 `PocketMZ-full-v*.tar.gz`（含 NW.js 回退，需 `panfrost`），解压后将 `PocketMZ.sh` 与 `PocketMZ/` 放到 `roms/ports/` 根目录。
