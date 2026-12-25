@@ -364,7 +364,7 @@ function dualReleaseFreezeTex(prop) {
 function dualUploadCanvasTex(texId, cv, w, h) {
   pmz.bindTexture(0x0DE1, texId);
   if (cv && cv._cv && typeof pmz.texImageCv === 'function') {
-    pmz.texImageCv(0x0DE1, 0, 0x1908, 0x1908, 0x1401, cv._cv, false, true, false, 0, 0, texId, 0);
+    pmz.texImageCv(0x0DE1, 0, 0x1908, 0x1908, 0x1401, cv._cv, false, false, false, 0, 0, texId, 0);
     return;
   }
   const ctx = (cv && cv.getContext) ? cv.getContext('2d') : dualState.ctx;

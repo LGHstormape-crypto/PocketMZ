@@ -37,18 +37,23 @@ function main() {
   // 0. Module assembly consistency check
   execFileSync(process.execPath, [path.join(REPO, 'tools', 'build-modules.js'), '--check'], { stdio: 'inherit' });
 
-  // 1. LF check on all .sh files
-  const shFiles = [];
+  // 1. LF check on all .sh, .py/.pyw (non-vendor), and scripts/VERSION
+  const lfFiles = [];
   for (const sub of ['scripts', 'beta', 'tools', 'tests']) {
-    walk(path.join(REPO, sub), (_, n) => n.endsWith('.sh'), shFiles);
+    walk(path.join(REPO, sub), (fp, n) => {
+      if (fp.replace(/\\/g, '/').includes('/scripts/vendor/')) return false;
+      return n.endsWith('.sh') || n.endsWith('.py') || n.endsWith('.pyw');
+    }, lfFiles);
   }
-  for (const f of shFiles.sort()) {
+  const verFile = path.join(REPO, 'scripts', 'VERSION');
+  if (fs.existsSync(verFile)) lfFiles.push(verFile);
+  for (const f of lfFiles.sort()) {
     const raw = fs.readFileSync(f);
     if (raw.includes(Buffer.from('\r\n'))) {
       throw new Error('CRLF line ending found in ' + path.relative(REPO, f));
     }
   }
-  console.log('[ci-fast] LF check OK (' + shFiles.length + ' .sh files)');
+  console.log('[ci-fast] LF check OK (' + lfFiles.length + ' .sh/.py/.pyw/VERSION files)');
 
   // 2. node --check on all .js files in beta/, patches/, tests/
   const jsFiles = [];

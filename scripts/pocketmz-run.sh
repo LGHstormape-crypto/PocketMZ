@@ -32,8 +32,7 @@ sanitize_id() {
   local raw="$1"
   python3 -c 'import hashlib, re, sys
 s = sys.argv[1].replace("\r", "").replace("\n", "")
-s = re.sub(r"[\\/:*?\"<>|$`\x27\x00-\x1f\x7f]+", "_", s).strip(" .")
-s = re.sub(r"\.{2,}", "_", s)
+s = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", s).lstrip(" ").rstrip(" .")
 if not s or s in (".", ".."):
     s = "game"
 elif len(s.encode("utf-8")) > 180:
@@ -49,7 +48,7 @@ elif len(s.encode("utf-8")) > 180:
     s = prefix + "_" + h
 print(s)' "$raw" 2>/dev/null || {
     local fb
-    fb=$(printf '%s' "$raw" | tr '\\/:*?"<>|$`'"'"'\t\r\n' '_' | sed 's/^[ .]*//; s/[ .]*$//; s/\.\./_/g')
+    fb=$(printf '%s' "$raw" | tr '\\/:*?"<>|\t\r\n' '_' | sed 's/^ *//; s/[ .]*$//')
     [ -n "$fb" ] && [ "$fb" != "." ] && [ "$fb" != ".." ] || fb="game"
     printf '%s\n' "$fb"
   }
@@ -323,13 +322,43 @@ is_proc_mounted() {
 # Saves & backups live on the game card (/storage/roms/savestates/rpgmz/<id>/) so OS reflashes never lose them.
 # Migrate any legacy saves from the thin copy safely, then bind-mount into chroot via POCKETMZ_SAVE_DIR / POCKETMZ_BACKUP_DIR.
 if [ -z "$MENU" ]; then
-  SAVE_ROOT="${POCKETMZ_SAVE_BASE:-/storage/roms/savestates/rpgmz}/$ID"
+  SAVE_ROOT=""
+  for _sb in "${POCKETMZ_SAVE_BASE:-/storage/roms/savestates/rpgmz}" /run/sd2/roms/savestates/rpgmz /data/roms/savestates/rpgmz /storage/roms/savestates/rpgmz /userdata/roms/savestates/rpgmz; do
+    [ -n "$_sb" ] || continue
+    if [ -d "$_sb/$ID/save" ] && [ -n "$(ls -A "$_sb/$ID/save" 2>/dev/null)" ]; then
+      SAVE_ROOT="$_sb/$ID"
+      break
+    fi
+  done
+  if [ -z "$SAVE_ROOT" ]; then
+    case "$SRC" in
+      /run/sd2/*) SAVE_ROOT="/run/sd2/roms/savestates/rpgmz/$ID" ;;
+      /data/*) SAVE_ROOT="/data/roms/savestates/rpgmz/$ID" ;;
+      /storage/*) SAVE_ROOT="/storage/roms/savestates/rpgmz/$ID" ;;
+      /userdata/*) SAVE_ROOT="/userdata/roms/savestates/rpgmz/$ID" ;;
+      *) SAVE_ROOT="${POCKETMZ_SAVE_BASE:-/storage/roms/savestates/rpgmz}/$ID" ;;
+    esac
+  fi
   SAVEDIR="$SAVE_ROOT/save"
   BKDIR="$SAVE_ROOT/save-backups"
-  mkdir -p "$SAVEDIR" "$BKDIR"
+  _pmz_save_writable=0
+  if mkdir -p "$SAVEDIR" "$BKDIR" 2>/dev/null; then
+    if command -v pmz_can_write >/dev/null 2>&1; then
+      pmz_can_write "$SAVEDIR" && _pmz_save_writable=1
+    else
+      _sw="$SAVEDIR/.pmz_w_$$"
+      (: > "$_sw") 2>/dev/null && { rm -f "$_sw" 2>/dev/null; _pmz_save_writable=1; }
+      rm -f "$_sw" 2>/dev/null || true
+    fi
+  fi
+  if [ "$_pmz_save_writable" != 1 ]; then
+    msg "存档目录不可写（存储卡可能只读或损坏）：$SAVEDIR"
+    sleep 4
+    exit 1
+  fi
   if [ -z "$(ls -A "$SAVEDIR" 2>/dev/null)" ]; then
-    for _lsb in /run/sd2/savestates/rpgmz /data/saves/rpgmz; do
-      [ "$_lsb" = "${POCKETMZ_SAVE_BASE:-}" ] && continue
+    for _lsb in /run/sd2/roms/savestates/rpgmz /data/roms/savestates/rpgmz /run/sd2/savestates/rpgmz /data/saves/rpgmz; do
+      [ "$_lsb" = "$(dirname -- "$SAVE_ROOT")" ] && continue
       _lsd="$_lsb/$ID/save"
       if [ -d "$_lsd" ] && [ -n "$(ls -A "$_lsd" 2>/dev/null)" ]; then
         for _sf in "$_lsd"/* "$_lsd"/.[!.]*; do
@@ -344,22 +373,49 @@ if [ -z "$MENU" ]; then
   fi
   OLD_SAVE="$POCKETMZ_GAME/${WEB}save"
   if [ -d "$OLD_SAVE" ] && ! is_proc_mounted "$OLD_SAVE" && [ -n "$(ls -A "$OLD_SAVE" 2>/dev/null)" ]; then
+    _has_conflict=0
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
       [ -e "$_sf" ] || continue
       _bn=$(basename -- "$_sf")
-      [ -e "$SAVEDIR/$_bn" ] || cp -r "$_sf" "$SAVEDIR/$_bn"
+      if [ -e "$SAVEDIR/$_bn" ]; then
+        _has_conflict=1
+        break
+      fi
     done
-    rm -rf "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]* 2>/dev/null || true
+    _conflict_bk=""
+    [ "$_has_conflict" = 1 ] && _conflict_bk="$BKDIR/$(date +%Y%m%d-%H%M%S)-underlay-conflict"
+    for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
+      [ -e "$_sf" ] || continue
+      _bn=$(basename -- "$_sf")
+      if [ -e "$SAVEDIR/$_bn" ]; then
+        if mkdir -p "$_conflict_bk" && cp -r "$_sf" "$_conflict_bk/$_bn"; then
+          rm -rf "$_sf"
+        fi
+      else
+        if cp -r "$_sf" "$SAVEDIR/$_bn"; then
+          rm -rf "$_sf"
+        fi
+      fi
+    done
     echo "migrated legacy saves to $SAVEDIR"
   fi
   OLD_BK="$POCKETMZ_GAME/save-backups"
   if [ -d "$OLD_BK" ] && ! is_proc_mounted "$OLD_BK" && [ -n "$(ls -A "$OLD_BK" 2>/dev/null)" ]; then
-    for _bf in "$OLD_BK"/*; do
+    _conflict_bk=""
+    for _bf in "$OLD_BK"/* "$OLD_BK"/.[!.]*; do
       [ -e "$_bf" ] || continue
-      _bn=$(basename "$_bf")
-      [ -e "$BKDIR/$_bn" ] || cp -r "$_bf" "$BKDIR/$_bn"
+      _bn=$(basename -- "$_bf")
+      if [ -e "$BKDIR/$_bn" ]; then
+        [ -n "$_conflict_bk" ] || _conflict_bk="$BKDIR/$(date +%Y%m%d-%H%M%S)-underlay-bk-conflict"
+        if mkdir -p "$_conflict_bk" && cp -r "$_bf" "$_conflict_bk/$_bn"; then
+          rm -rf "$_bf"
+        fi
+      else
+        if cp -r "$_bf" "$BKDIR/$_bn"; then
+          rm -rf "$_bf"
+        fi
+      fi
     done
-    rm -rf "$OLD_BK"/* 2>/dev/null || true
     echo "migrated legacy save backups to $BKDIR"
   fi
   export POCKETMZ_SAVE_DIR="$SAVEDIR" POCKETMZ_BACKUP_DIR="$BKDIR" POCKETMZ_WEB="$WEB"
@@ -395,11 +451,13 @@ if os.path.isfile(cfg_path):
         pass
 picked = None
 if target == "other":
-    picked = next((s for s in slots if not s.get("isSameAsSave") and s.get("freeMB", 0) >= 50), None)
+    picked = next((s for s in slots if not s.get("isSameAsSave") and not s.get("readOnly") and s.get("freeMB", 0) >= 50), None)
 elif target == "same":
-    picked = next((s for s in slots if s.get("isSameAsSave") and s.get("freeMB", 0) >= 50), None)
+    picked = next((s for s in slots if s.get("isSameAsSave") and not s.get("readOnly") and s.get("freeMB", 0) >= 50), None)
 else:
-    picked = next((s for s in slots if s.get("id") == target and s.get("freeMB", 0) >= 50), None)
+    picked = next((s for s in slots if s.get("id") == target and not s.get("readOnly") and s.get("freeMB", 0) >= 50), None)
+if picked is None:
+    picked = next((s for s in slots if not s.get("readOnly") and s.get("freeMB", 0) >= 50), None)
 if picked and picked.get("hostPath"):
     try:
         os.makedirs(picked["hostPath"], exist_ok=True)
@@ -422,31 +480,117 @@ cands = sorted([d for d in os.listdir(bk) if pat.match(d) and os.path.isdir(os.p
 print(os.path.join(bk, cands[-1]) if cands else "")
 PY
 )
+    _pmz_bk_ok=1
     if [ -z "$LASTBK" ] || ! diff -r -x 'snapshot.json' -x '*.pmz.tmp' -x '*.tmp' "$SAVEDIR" "$LASTBK" >/dev/null 2>&1; then
       NEWBK="$BKDIR_AUTO/$(date +%Y%m%d-%H%M%S)"
-      mkdir -p "$NEWBK" && cp -r "$SAVEDIR/." "$NEWBK/" && echo "save backup: $NEWBK"
-      python3 - "$NEWBK" <<'PY' 2>/dev/null || true
-import json, os, sys, time
+      if mkdir -p "$NEWBK" && cp -r "$SAVEDIR/." "$NEWBK/"; then
+        echo "save backup: $NEWBK"
+        python3 - "$NEWBK" <<'PY' 2>/dev/null || true
+import json, os, re, sys, time, zlib
+
 d = sys.argv[1]
-fc, tb = 0, 0
+_B64 = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")}
+
+def lz_b64(s):
+    if not s:
+        return None
+    n, val, pos, idx = len(s), _B64.get(s[0]), 32, 1
+    if val is None:
+        return None
+    dic, enl, ds, nb, res = {0: "", 1: "", 2: ""}, 4, 4, 3, []
+    def rb(k):
+        nonlocal val, pos, idx
+        bits, mp, pw = 0, 1 << k, 1
+        while pw != mp:
+            rb_v = val & pos
+            pos >>= 1
+            if pos == 0:
+                pos = 32
+                if idx < n:
+                    val = _B64.get(s[idx])
+                    if val is None: return None
+                    idx += 1
+                elif idx == n:
+                    val = 0; idx += 1
+                else:
+                    return None
+            if rb_v > 0: bits |= pw
+            pw <<= 1
+        return bits
+    nxt = rb(2)
+    if nxt is None or nxt > 2: return None
+    if nxt == 2: return ""
+    c = rb(8 if nxt == 0 else 16)
+    if c is None: return None
+    w = dic[3] = chr(c)
+    res.append(w)
+    while idx <= n:
+        c = rb(nb)
+        if c is None: return None
+        if c == 0 or c == 1:
+            b = rb(8 if c == 0 else 16)
+            if b is None: return None
+            dic[ds] = chr(b); c = ds; ds += 1; enl -= 1
+        elif c == 2:
+            return "".join(res)
+        if enl == 0: enl = 1 << nb; nb += 1
+        ent = dic[c] if c in dic else (w + w[0] if c == ds else None)
+        if ent is None: return None
+        res.append(ent); dic[ds] = w + ent[0]; ds += 1; enl -= 1; w = ent
+        if enl == 0: enl = 1 << nb; nb += 1
+    return None
+
+def check_slot_save(path, fn):
+    try:
+        if os.path.getsize(path) == 0:
+            return False
+        with open(path, "rb") as sf:
+            raw = sf.read().decode("utf-8")
+        if fn.lower().endswith(".rmmzsave"):
+            dec = zlib.decompress(raw.encode("latin1")).decode("utf-8")
+        else:
+            dec = lz_b64(raw.strip())
+            if not dec:
+                return False
+        obj = json.loads(dec)
+        return isinstance(obj, dict) and {"system", "party", "player"} <= set(obj.keys())
+    except Exception:
+        return False
+
+slot_re = re.compile(r'^file\d+\.(rmmzsave|rpgsave)$', re.I)
+fc, tb, corrupt_files = 0, 0, []
 for root, _, files in os.walk(d):
-    for fn in files:
+    for fn in sorted(files):
         if fn == "snapshot.json" or fn.endswith((".tmp", ".pmz.tmp")): continue
         p = os.path.join(root, fn)
         fc += 1
         try: tb += os.path.getsize(p)
         except OSError: pass
+        if root == d and slot_re.match(fn) and not check_slot_save(p, fn):
+            corrupt_files.append(fn)
+
+meta = {"version": 1, "type": "auto", "locked": False, "createdAt": int(time.time() * 1000), "fileCount": fc, "totalBytes": tb}
+if corrupt_files:
+    meta["corrupt"] = True
+    meta["corruptFiles"] = corrupt_files
+    print(f"WARN: corrupt save file(s) detected in snapshot {d}: {', '.join(corrupt_files)}")
 tmp = os.path.join(d, "snapshot.json.pmz.tmp")
 with open(tmp, "w", encoding="utf-8") as f:
-    json.dump({"version": 1, "type": "auto", "locked": False, "createdAt": int(time.time() * 1000), "fileCount": fc, "totalBytes": tb}, f, indent=2)
+    json.dump(meta, f, indent=2)
 os.replace(tmp, os.path.join(d, "snapshot.json"))
 PY
+      else
+        rm -rf "$NEWBK" 2>/dev/null || true
+        echo "save backup failed (I/O error), skipping rotation"
+        _pmz_bk_ok=0
+      fi
     fi
+    if [ "$_pmz_bk_ok" = 1 ]; then
     python3 - "$BKDIR_AUTO" <<'PY' 2>/dev/null || true
 import json, os, re, shutil, sys
 bk = sys.argv[1]
 pat = re.compile(r'^\d{8}-\d{6}')
-groups = {"auto": [], "pre-cheat": [], "before-restore": []}
+groups = {"auto": [], "pre-cheat": [], "before-restore": [], "corrupt": []}
 for d in sorted(os.listdir(bk)):
     full = os.path.join(bk, d)
     if not pat.match(d) or not os.path.isdir(full):
@@ -459,6 +603,7 @@ for d in sorted(os.listdir(bk)):
         stype, locked = "before-restore", False
     else:
         stype, locked = "auto", False
+    is_corrupt = False
     meta_path = os.path.join(full, "snapshot.json")
     if os.path.isfile(meta_path):
         try:
@@ -469,19 +614,23 @@ for d in sorted(os.listdir(bk)):
                     stype = meta["type"]
                 if isinstance(meta.get("locked"), bool):
                     locked = meta["locked"]
+                is_corrupt = bool(meta.get("corrupt"))
         except Exception:
             pass
     if locked or stype == "manual":
         continue
+    if is_corrupt and stype == "auto":
+        stype = "corrupt"
     if stype in groups:
         groups[stype].append(full)
-limits = {"auto": 5, "pre-cheat": 3, "before-restore": 3}
+limits = {"auto": 5, "pre-cheat": 3, "before-restore": 3, "corrupt": 1}
 for stype, items in groups.items():
     lim = limits[stype]
     if len(items) > lim:
         for old in items[:-lim]:
             shutil.rmtree(old, ignore_errors=True)
 PY
+    fi
   fi
 fi
 

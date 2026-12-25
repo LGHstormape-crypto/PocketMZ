@@ -59,21 +59,67 @@
         }
     };
 
+    const healOrphanedMzBackups = () => {
+        if (!fs || !path) return 0;
+        const dir = saveDir();
+        if (!dir || !fs.existsSync(dir)) return 0;
+        let entries;
+        try { entries = fs.readdirSync(dir); } catch (_) { return 0; }
+        let healed = 0;
+        for (const fn of entries) {
+            const m = /^(.+\.rmmzsave)_$/i.exec(fn);
+            if (!m) continue;
+            const bakPath = path.join(dir, fn);
+            const livePath = path.join(dir, m[1]);
+            try {
+                const bakSt = fs.statSync(bakPath);
+                if (!bakSt || !bakSt.isFile() || !(bakSt.size > 0)) continue;
+                let liveOk = false;
+                if (fs.existsSync(livePath)) {
+                    const liveSt = fs.statSync(livePath);
+                    if (liveSt && liveSt.isFile() && liveSt.size > 0) liveOk = true;
+                }
+                if (!liveOk) {
+                    fs.renameSync(bakPath, livePath);
+                    fsyncDirSafe(dir);
+                    healed++;
+                }
+            } catch (_) {}
+        }
+        return healed;
+    };
+    if (IS_MZ) healOrphanedMzBackups();
+
     if (fs && path && window.StorageManager) {
         const S = StorageManager;
-        if (!IS_MZ && typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.localFilePath === "function") {
-            const _origSaveLocal = S.saveToLocalFile;
-            S.saveToLocalFile = function(savefileId, json) {
-                if (typeof S.isLocalMode === "function" && !S.isLocalMode()) {
-                    return _origSaveLocal.apply(this, arguments);
-                }
-                if (!window.LZString || typeof LZString.compressToBase64 !== "function") {
-                    return _origSaveLocal.apply(this, arguments);
-                }
-                const compressed = LZString.compressToBase64(json);
-                return atomicWriteSave(this.localFilePath(savefileId), compressed, "utf8");
+        if (!IS_MZ) {
+            if (typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.localFilePath === "function") {
+                const _origSaveLocal = S.saveToLocalFile;
+                S.saveToLocalFile = function(savefileId, json) {
+                    if (typeof S.isLocalMode === "function" && !S.isLocalMode()) {
+                        return _origSaveLocal.apply(this, arguments);
+                    }
+                    if (!window.LZString || typeof LZString.compressToBase64 !== "function") {
+                        return _origSaveLocal.apply(this, arguments);
+                    }
+                    const compressed = LZString.compressToBase64(json);
+                    return atomicWriteSave(this.localFilePath(savefileId), compressed, "utf8");
+                };
+                S.saveToLocalFile._pmzAtomic = true;
+            }
+            const wrapMvBackupNoop = (name, retVal) => {
+                const orig = S[name];
+                if (typeof orig === "function" && orig._pmzSafe) return;
+                S[name] = function() {
+                    if (typeof S.isLocalMode === "function" && S.isLocalMode()) return retVal;
+                    return typeof orig === "function" ? orig.apply(this, arguments) : retVal;
+                };
+                S[name]._pmzSafe = true;
             };
-            S.saveToLocalFile._pmzAtomic = true;
+            wrapMvBackupNoop("backup", undefined);
+            wrapMvBackupNoop("cleanBackup", undefined);
+            wrapMvBackupNoop("restoreBackup", undefined);
+            wrapMvBackupNoop("backupExists", false);
         }
         if (IS_MZ && typeof S.fsWriteFile === "function" && !S.fsWriteFile._pmzAtomic) {
             S.fsWriteFile = function(filePath, data) {
@@ -81,7 +127,93 @@
             };
             S.fsWriteFile._pmzAtomic = true;
         }
+        if (IS_MZ && typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.filePath === "function") {
+            S.saveToLocalFile = function(saveName, zip) {
+                const filePath = this.filePath(saveName);
+                return new Promise((resolve, reject) => {
+                    try {
+                        atomicWriteSave(filePath, zip, "utf8");
+                        resolve();
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+            };
+            S.saveToLocalFile._pmzAtomic = true;
+        }
     }
+
+    if (!IS_MZ && window.DataManager && typeof DataManager.saveGame === "function" &&
+        typeof DataManager.saveGameWithoutRescue === "function" && !DataManager.saveGame._pmzSafe) {
+        const _origSaveGame = DataManager.saveGame;
+        DataManager.saveGame = function(savefileId) {
+            if (window.StorageManager && typeof StorageManager.isLocalMode === "function" && StorageManager.isLocalMode()) {
+                try {
+                    return this.saveGameWithoutRescue(savefileId);
+                } catch (e) {
+                    console.error(e);
+                    return false;
+                }
+            }
+            return _origSaveGame.apply(this, arguments);
+        };
+        DataManager.saveGame._pmzSafe = true;
+    }
+
+    const formatPlaytime = frames => {
+        const n = Number(frames);
+        if (!Number.isFinite(n) || n < 0) return "00:00:00";
+        const totalSec = Math.floor(n / 60);
+        const hh = Math.floor(totalSec / 3600);
+        const mm = Math.floor((totalSec % 3600) / 60);
+        const ss = totalSec % 60;
+        const p = v => String(v).padStart(2, "0");
+        return p(hh) + ":" + p(mm) + ":" + p(ss);
+    };
+    const validateSaveFile = filePath => {
+        if (!fs) return { ok: false, reason: "no-fs" };
+        let raw;
+        try {
+            raw = fs.readFileSync(filePath, "utf8");
+        } catch (e) {
+            return { ok: false, reason: "read-error" };
+        }
+        if (!raw || raw.length === 0) return { ok: false, reason: "empty" };
+        let text = null;
+        try {
+            if (!IS_MZ) {
+                if (window.LZString && typeof window.LZString.decompressFromBase64 === "function") {
+                    text = window.LZString.decompressFromBase64(raw);
+                } else {
+                    text = raw;
+                }
+            } else {
+                if (window.pako && typeof window.pako.inflate === "function") {
+                    text = window.pako.inflate(raw, { to: "string" });
+                } else {
+                    const zlib = window.require ? require("zlib") : (typeof require === "function" ? require("zlib") : null);
+                    if (zlib && typeof zlib.inflateSync === "function") {
+                        text = zlib.inflateSync(Buffer.from(raw, "latin1")).toString("utf8");
+                    }
+                }
+            }
+        } catch (e) {
+            return { ok: false, reason: "corrupt" };
+        }
+        if (!text || typeof text !== "string" || text.length === 0) {
+            return { ok: false, reason: "corrupt" };
+        }
+        let obj;
+        try {
+            obj = JSON.parse(text);
+        } catch (e) {
+            return { ok: false, reason: "corrupt" };
+        }
+        if (!obj || typeof obj !== "object" || Array.isArray(obj) || !obj.system || !obj.party || !obj.player) {
+            return { ok: false, reason: "invalid-structure" };
+        }
+        return { ok: true, data: obj, playtime: formatPlaytime(obj.system._framesOnSave) };
+    };
 
     const isEmptyGlobalInfo = info => !Array.isArray(info) || info.every(x => !x);
     const rebuildGlobalInfoFromDisk = globalId => {
@@ -101,22 +233,37 @@
             if (!m) continue;
             const id = parseInt(m[1], 10);
             if (!isFinite(id) || id < minId) continue;
+            const full = path.join(dir, fn);
             let st;
-            try { st = fs.statSync(path.join(dir, fn)); } catch (e) { continue; }
+            try { st = fs.statSync(full); } catch (e) { continue; }
             if (!st || !st.isFile() || !(st.size > 0)) continue;
+            const check = validateSaveFile(full);
+            if (!check.ok) continue;
             const ts = st.mtimeMs ? Math.floor(st.mtimeMs) : (st.mtime && st.mtime.getTime ? st.mtime.getTime() : 0);
             out[id] = {
                 globalId: gid,
                 title,
                 characters: [],
                 faces: [],
-                playtime: "00:00:00",
+                playtime: check.playtime || "00:00:00",
                 timestamp: ts,
             };
             count++;
         }
         return count > 0 ? out : null;
     };
+
+    if (window.DataManager && typeof DataManager.extractSaveContents === "function" && !DataManager.extractSaveContents._pmzGuard) {
+        const _extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            if (!contents || typeof contents !== "object" || !contents.system || !contents.party ||
+                !contents.player || !contents.switches || !contents.variables) {
+                throw new Error("PMZ_SAVE_GUARD: save file is corrupt or cross-linked");
+            }
+            return _extractSaveContents.apply(this, arguments);
+        };
+        DataManager.extractSaveContents._pmzGuard = true;
+    }
 
     if (window.DataManager && typeof DataManager.loadGlobalInfo === "function") {
         const _loadGlobalInfo = DataManager.loadGlobalInfo;
@@ -163,4 +310,4 @@
         }
     }
 
-    window.PMZ_SAVE_GUARD = { atomicWriteSave, rebuildGlobalInfoFromDisk };
+    window.PMZ_SAVE_GUARD = { atomicWriteSave, rebuildGlobalInfoFromDisk, validateSaveFile, healOrphanedMzBackups };

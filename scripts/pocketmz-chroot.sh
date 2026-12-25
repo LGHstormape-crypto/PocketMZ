@@ -49,8 +49,8 @@ bind_to() { # <host dir> <chroot dir> [ro]
   local target="$ROOT/$2"
   [ -d "$target" ] || mkdir -p "$target"
   is_mounted "$target" && umount_tree "$target"
-  mount --bind "$1" "$target"
-  [ "$3" = ro ] && mount -o remount,bind,ro "$target"
+  mount --bind "$1" "$target" || return 1
+  if [ "$3" = ro ]; then mount -o remount,bind,ro "$target" 2>/dev/null || true; fi
   return 0
 }
 
@@ -131,8 +131,9 @@ do_mount() {
   fi
   [ -n "$POCKETMZ_GAME" ] && bind_to "$POCKETMZ_GAME" game
   if [ -n "$POCKETMZ_GAME" ] && [ -n "$POCKETMZ_SAVE_DIR" ]; then
-    mkdir -p "$POCKETMZ_SAVE_DIR" "$POCKETMZ_GAME/${POCKETMZ_WEB}save"
-    bind_to "$POCKETMZ_SAVE_DIR" "game/${POCKETMZ_WEB}save"
+    mkdir -p "$POCKETMZ_SAVE_DIR" "$POCKETMZ_GAME/${POCKETMZ_WEB}save" || { echo "ERROR: failed to create save mount dirs: $POCKETMZ_SAVE_DIR" >&2; return 1; }
+    bind_to "$POCKETMZ_SAVE_DIR" "game/${POCKETMZ_WEB}save" || { echo "ERROR: failed to bind-mount save dir: $POCKETMZ_SAVE_DIR" >&2; return 1; }
+    is_mounted "$ROOT/game/${POCKETMZ_WEB}save" || { echo "ERROR: save dir not mounted after bind: $POCKETMZ_SAVE_DIR" >&2; return 1; }
   fi
   if [ -n "$POCKETMZ_GAME" ] && [ -n "$POCKETMZ_BACKUP_DIR" ]; then
     mkdir -p "$POCKETMZ_BACKUP_DIR" "$POCKETMZ_GAME/save-backups"
@@ -185,11 +186,11 @@ do_umount() {
 }
 
 case "$1" in
-  mount) do_mount ;;
+  mount) do_mount || exit 1 ;;
   umount) do_umount "$2" ;;
   run) shift
        if [ "${PMZ_CHROOT_MOUNTED:-0}" != 1 ] || ! is_mounted "$ROOT/proc" || { [ -n "$POCKETMZ_GAME" ] && ! is_mounted "$ROOT/game"; }; then
-         do_mount
+         do_mount || exit 1
        fi
        # env -i keeps the game environment clean; exported POCKETMZ_* switches (games/<id>/env, tests)
        # go in as NAME=value arguments after the defaults below, so they win

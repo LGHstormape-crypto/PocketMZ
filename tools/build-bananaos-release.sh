@@ -55,8 +55,119 @@ mkdir -p "$OUT_DIR"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pmz-bananaos-rel-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+inspect_sqfs_gate() {
+  local sqfs="$1" tool="" list_file="$WORK/sqfs-list.txt" sevenz=""
+  if command -v unsquashfs >/dev/null 2>&1; then
+    tool="unsquashfs"
+    unsquashfs -ll "$sqfs" > "$list_file"
+  else
+    if command -v 7z >/dev/null 2>&1; then
+      sevenz="7z"
+    elif [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+      sevenz="/c/Program Files/7-Zip/7z.exe"
+    fi
+    if [ -n "$sevenz" ]; then
+      tool="7z"
+      local sqfs_arg="$sqfs"
+      if command -v cygpath >/dev/null 2>&1; then
+        sqfs_arg="$(cygpath -w "$sqfs")"
+      fi
+      "$sevenz" l -slt "$sqfs_arg" > "$list_file"
+    else
+      if [ "${PMZ_STRICT_SQFS_GATE:-0}" = 1 ]; then
+        echo "GATE FAILED: neither unsquashfs nor 7z found to inspect $sqfs" >&2
+        return 1
+      fi
+      echo "WARN: neither unsquashfs nor 7z found; skipping sqfs content gate for $sqfs" >&2
+      return 0
+    fi
+  fi
+  "$PY" - "$tool" "$REPO_DIR" "$list_file" <<'PY'
+import fnmatch, os, sys
+
+tool, repo_dir, list_file = sys.argv[1:4]
+forbidden_pats = ("test-*.js", "test-*.sh", "PocketMZ_Debug.js", "PocketMZ_Audio.js", "*.c", "*.h")
+
+def norm_rel(p):
+    p = p.replace("\\", "/").lstrip("/")
+    if p.startswith("squashfs-root/"):
+        p = p[len("squashfs-root/"):]
+    return p
+
+entries = {}
+with open(list_file, "r", encoding="utf-8", errors="replace") as f:
+    if tool == "unsquashfs":
+        for line in f:
+            line = line.rstrip("\r\n")
+            parts = line.split(None, 5)
+            if len(parts) < 6 or not parts[0].startswith("-"):
+                continue
+            try:
+                sz = int(parts[2])
+            except ValueError:
+                continue
+            entries[norm_rel(parts[5])] = sz
+    else:
+        cur = {}
+        in_entries = False
+        for line in f:
+            s = line.rstrip("\r\n")
+            if s == "----------":
+                in_entries = True
+                cur = {}
+                continue
+            if not in_entries:
+                continue
+            if not s:
+                p = cur.get("Path", "")
+                folder = cur.get("Folder", "")
+                mode = cur.get("Mode", "")
+                sz_s = cur.get("Size", "")
+                if p and folder != "+" and not mode.startswith(("d", "l")) and sz_s.isdigit():
+                    entries[norm_rel(p)] = int(sz_s)
+                cur = {}
+                continue
+            if " = " in s:
+                k, v = s.split(" = ", 1)
+                cur[k] = v
+        p = cur.get("Path", "")
+        if p and cur.get("Folder", "") != "+" and not cur.get("Mode", "").startswith(("d", "l")) and cur.get("Size", "").isdigit():
+            entries[norm_rel(p)] = int(cur["Size"])
+
+bad = []
+for rel in sorted(entries):
+    if not rel.startswith("opt/beta/"):
+        continue
+    base = os.path.basename(rel)
+    if any(fnmatch.fnmatch(base, pat) for pat in forbidden_pats):
+        bad.append(rel)
+
+if bad:
+    print("GATE FAILED: forbidden file(s) inside sqfs under opt/beta/: " + ", ".join(bad), file=sys.stderr)
+    sys.exit(1)
+
+required = [
+    ("opt/beta/pmzrt/pmzrt.node", os.path.join(repo_dir, "beta", "pmzrt", "pmzrt.node")),
+    ("opt/beta/pmzrun.js", os.path.join(repo_dir, "beta", "pmzrun.js")),
+]
+for sqfs_rel, host_path in required:
+    if not os.path.isfile(host_path):
+        print(f"GATE FAILED: missing repo file for sqfs comparison: {host_path}", file=sys.stderr)
+        sys.exit(1)
+    expected = os.path.getsize(host_path)
+    actual = entries.get(sqfs_rel)
+    if actual is None:
+        print(f"GATE FAILED: missing {sqfs_rel} inside sqfs", file=sys.stderr)
+        sys.exit(1)
+    if actual != expected:
+        print(f"GATE FAILED: size mismatch for {sqfs_rel}: sqfs={actual} bytes, repo={expected} bytes", file=sys.stderr)
+        sys.exit(1)
+PY
+}
+
 if [ "$SKIP_REBAKE" = 1 ]; then
   echo "[1/4] Reusing existing beta-runtime.sqfs (--skip-rebake): $SQFS_IN"
+  inspect_sqfs_gate "$SQFS_IN"
   cp -f "$SQFS_IN" "$WORK/beta-runtime.sqfs"
 else
   echo "[1/4] Baking updated beta-runtime.sqfs from $SQFS_IN..."
@@ -64,6 +175,7 @@ else
   mkdir -p "$WORK/sqfs-root/opt/beta/pmzrt" "$WORK/sqfs-root/opt/beta/patches"
   cp -f "$REPO_DIR/beta/pmzrun.js" "$WORK/sqfs-root/opt/beta/pmzrun.js"
   cp -f "$REPO_DIR/beta/overlay.js" "$WORK/sqfs-root/opt/beta/overlay.js"
+  cp -f "$REPO_DIR/beta/effect-lifetimes.json" "$WORK/sqfs-root/opt/beta/effect-lifetimes.json"
   rm -rf "$WORK/sqfs-root/opt/beta/pmzrt/"*
   while IFS= read -r pmzrt_f; do
     [ -n "$pmzrt_f" ] || continue

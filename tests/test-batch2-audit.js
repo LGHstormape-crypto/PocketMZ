@@ -35,15 +35,19 @@ function testDTextPreservesMapBitmapOnMenuTerminate() {
 }
 
 function testSaveGuardMzFile0() {
+  const zlib = require('zlib');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-sg-f0-'));
   try {
-    fs.writeFileSync(path.join(dir, 'file0.rmmzsave'), 'AUTOSAVE_PAYLOAD');
-    fs.writeFileSync(path.join(dir, 'file1.rmmzsave'), 'SLOT1_PAYLOAD');
+    const mkMz = frames => zlib.deflateSync(Buffer.from(JSON.stringify({ system: { _framesOnSave: frames }, party: {}, player: {} }), 'utf8')).toString('latin1');
+    fs.writeFileSync(path.join(dir, 'file0.rmmzsave'), mkMz(7200), 'utf8');
+    fs.writeFileSync(path.join(dir, 'file1.rmmzsave'), mkMz(3660), 'utf8');
+    fs.writeFileSync(path.join(dir, 'file2.rmmzsave'), 'CORRUPT_CROSSLINKED_GARBAGE', 'utf8');
     const code = '(() => {\n' + fs.readFileSync(path.join(REPO, 'patches', 'src', 'menu', '15-save-guard.js'), 'utf8') + '\n})();';
     const ctx = {
-      fs, path, IS_MZ: true,
+      fs, path, Buffer, require, IS_MZ: true,
       saveDir: () => dir,
       window: {
+        require,
         $dataSystem: { gameTitle: 'MZ Test' },
         DataManager: { _globalId: 'MZTEST', loadGlobalInfo: () => [] },
         StorageManager: null,
@@ -54,7 +58,10 @@ function testSaveGuardMzFile0() {
     vm.runInNewContext(code, ctx);
     const healed = ctx.window.PMZ_SAVE_GUARD.rebuildGlobalInfoFromDisk('MZTEST');
     assert.ok(healed && healed[0], 'MZ autosave file0.rmmzsave must be recovered into index 0');
+    assert.strictEqual(healed[0].playtime, '00:02:00', 'real playtime must be restored from _framesOnSave');
     assert.ok(healed[1], 'MZ slot 1 must also be recovered');
+    assert.strictEqual(healed[1].playtime, '00:01:01');
+    assert.strictEqual(healed[2], undefined, 'corrupt file2.rmmzsave must be filtered out');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -136,13 +143,15 @@ function testPocketmzRunSanitizeId() {
   const out = execFileSync(bash, ['-c', `
     python3() { "${pyPosix}" "$@"; }
     ${m[0]}
-    sanitize_id "../../evil*name$1\`id\`"
+    sanitize_id "../../evil*name:bad"
     sanitize_id "[RJ123456] テスト"
     sanitize_id ".."
+    sanitize_id "Lily's Quest...Ver1.0"
   `], { encoding: 'utf8' }).trim().split(/\r?\n/);
-  assert.ok(!out[0].includes('..') && !out[0].includes('/') && !out[0].includes('*') && !out[0].includes('$') && !out[0].includes('`'), 'dangerous chars must be stripped: ' + out[0]);
+  assert.ok(!out[0].includes('/') && !out[0].includes('\\') && !out[0].includes('*') && !out[0].includes(':'), 'illegal path chars must be stripped: ' + out[0]);
   assert.strictEqual(out[1], '[RJ123456] テスト', 'brackets and UTF-8 must be preserved');
   assert.strictEqual(out[2], 'game', 'dot-dot must fall back to game');
+  assert.strictEqual(out[3], "Lily's Quest...Ver1.0", 'apostrophe and ellipsis must stay aligned with pocketmz-library.py');
 }
 
 testMvImgCacheSavesBeforeRelease();

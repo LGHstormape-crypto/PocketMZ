@@ -586,9 +586,34 @@ function patchStorage() {
     S.localFileBackupExists = function (id) { return fs.existsSync(this.localFilePath(id) + '.bak'); };
     S.localFileExists = function (id) { return fs.existsSync(this.localFilePath(id)); };
     S.removeLocalFile = function (id) { const f = this.localFilePath(id); if (fs.existsSync(f)) fs.unlinkSync(f); };
+    S.backup = function () {};
+    S.cleanBackup = function () {};
+    S.restoreBackup = function () {};
+    S.backupExists = function () { return false; };
     log('SAVES: local mode (MV), dir ' + SAVE_DIR);
     return;
   }
+  try {
+    for (const fn of fs.readdirSync(SAVE_DIR)) {
+      const m = /^(.+\.rmmzsave)_$/i.exec(fn);
+      if (!m) continue;
+      const bakPath = path.join(SAVE_DIR, fn);
+      const livePath = path.join(SAVE_DIR, m[1]);
+      try {
+        const bakSt = fs.statSync(bakPath);
+        if (!bakSt || !bakSt.isFile() || !(bakSt.size > 0)) continue;
+        let liveOk = false;
+        if (fs.existsSync(livePath)) {
+          const liveSt = fs.statSync(livePath);
+          if (liveSt && liveSt.isFile() && liveSt.size > 0) liveOk = true;
+        }
+        if (!liveOk) {
+          fs.renameSync(bakPath, livePath);
+          log('SAVES: recovered orphaned backup ' + fn + ' -> ' + m[1]);
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
   S.isLocalMode = () => true;
   S.fileDirectoryPath = () => SAVE_DIR;
   S.fsMkdir = p => { if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true }); };
@@ -601,6 +626,18 @@ function patchStorage() {
     finally { activeSaveWrites--; }
   };
   S.fsWriteFile._pmzAtomic = true;
+  S.saveToLocalFile = function (saveName, zip) {
+    return new Promise((resolve, reject) => {
+      try {
+        fs.mkdirSync(SAVE_DIR, { recursive: true });
+        S.fsWriteFile(S.filePath(saveName), zip);
+        resolve();
+      } catch (e) {
+        reject(e);
+      }
+    });
+  };
+  S.saveToLocalFile._pmzAtomic = true;
   S.localFileExists = n => fs.existsSync(S.filePath(n));
   const so = S.saveObject;
   S.saveObject = function () { pendingSaves++; return so.apply(this, arguments).finally(() => { pendingSaves--; }); };

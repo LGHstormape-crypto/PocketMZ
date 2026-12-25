@@ -395,8 +395,8 @@
         if (!raw || typeof raw !== "string") return [];
         try {
             const arr = JSON.parse(raw);
-            if (!Array.isArray(arr) || arr.length <= 1) return [];
-            return arr.filter(s => s && s.id && (s.mountPath || s.hostPath)).map(s => {
+            if (!Array.isArray(arr) || arr.length === 0) return [];
+            const mapped = arr.filter(s => s && s.id && (s.mountPath || s.hostPath)).map(s => {
                 const useMount = !!(s.mountPath && fs && fs.existsSync(s.mountPath));
                 return {
                     id: String(s.id),
@@ -406,20 +406,36 @@
                     dir: useMount ? String(s.mountPath) : String(s.hostPath || s.mountPath),
                     freeMB: Number(s.freeMB) || 0,
                     isSameAsSave: !!s.isSameAsSave,
+                    readOnly: !!s.readOnly,
                 };
             });
+            if (mapped.length === 0 || (mapped.length === 1 && mapped[0].isSameAsSave)) return [];
+            return mapped;
         } catch (_) {
             return [];
         }
     };
     const BACKUP_SLOTS = parseBackupSlots();
     const resolveActiveSlot = () => {
-        if (BACKUP_SLOTS.length <= 1) return null;
+        if (BACKUP_SLOTS.length === 0) return null;
         const pref = String(set.backupTarget || "other");
         let picked = null;
-        if (pref === "other") picked = BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
-        else if (pref === "same") picked = BACKUP_SLOTS.find(s => s.isSameAsSave) || BACKUP_SLOTS[0];
-        else picked = BACKUP_SLOTS.find(s => s.id === pref) || BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
+        if (pref === "other") {
+            picked = BACKUP_SLOTS.find(s => !s.isSameAsSave && !s.readOnly)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        } else if (pref === "same") {
+            picked = BACKUP_SLOTS.find(s => s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        } else {
+            picked = BACKUP_SLOTS.find(s => s.id === pref)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave && !s.readOnly)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        }
         return picked || null;
     };
     const activeBkDir = () => {
@@ -447,6 +463,12 @@
             return new Error(L.snapVolUnavail + " (" + code + ")");
         }
         return err;
+    };
+    const assertWritableRoot = (bkRoot, slotObj) => {
+        const sl = slotObj || BACKUP_SLOTS.find(s => s.dir === bkRoot);
+        if (sl && sl.readOnly) {
+            throw wrapVolWriteError(Object.assign(new Error("read-only volume"), { code: "EROFS" }));
+        }
     };
     const saveDir = () => {
         try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
@@ -510,17 +532,29 @@
         }
         fs.rmdirSync(target);
     };
-    const scanSaveTree = (rootDir, skipMeta) => {
+    const scanSaveTree = (rootDir, skipMeta, bestEffort) => {
         const files = [];
         let totalBytes = 0;
+        let hadError = false;
         const walkTree = (curDir, relPrefix) => {
             if (!fs.existsSync(curDir)) return;
-            for (const name of fs.readdirSync(curDir)) {
+            let entries;
+            try { entries = fs.readdirSync(curDir); } catch (err) {
+                if (!bestEffort) throw err;
+                hadError = true;
+                return;
+            }
+            for (const name of entries) {
                 if (isTempSaveFile(name)) continue;
                 if (skipMeta && !relPrefix && name === "snapshot.json") continue;
                 const full = path.join(curDir, name);
                 const rel = relPrefix ? (relPrefix + "/" + name) : name;
-                const st = fs.statSync(full);
+                let st;
+                try { st = fs.statSync(full); } catch (err) {
+                    if (!bestEffort) throw err;
+                    hadError = true;
+                    continue;
+                }
                 if (st.isDirectory()) walkTree(full, rel);
                 else if (st.isFile()) {
                     files.push({ rel, full, size: st.size || 0 });
@@ -529,22 +563,61 @@
             }
         };
         walkTree(rootDir, "");
-        return { files, fileCount: files.length, totalBytes };
+        return { files, fileCount: files.length, totalBytes, hadError };
     };
     const copyDir = (from, to, opts) => {
         const o = opts || {};
         fs.mkdirSync(to, { recursive: true });
-        for (const f of fs.readdirSync(from)) {
+        let entries;
+        try {
+            entries = fs.readdirSync(from);
+        } catch (err) {
+            if (o.bestEffort) {
+                if (Array.isArray(o.skipped)) o.skipped.push(o.relPrefix || ".");
+                return;
+            }
+            throw err;
+        }
+        for (const f of entries) {
             if (isTempSaveFile(f)) continue;
             if (o.skipMeta && f === "snapshot.json") continue;
             const s1 = path.join(from, f);
             const d1 = path.join(to, f);
-            const st = fs.statSync(s1);
+            const rel = o.relPrefix ? (o.relPrefix + "/" + f) : f;
+            let st;
+            try {
+                st = fs.statSync(s1);
+            } catch (err) {
+                if (!o.bestEffort) throw err;
+                if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                continue;
+            }
             if (st.isDirectory()) {
-                copyDir(s1, d1, { skipMeta: false, useAtomic: o.useAtomic });
+                copyDir(s1, d1, { skipMeta: false, useAtomic: o.useAtomic, bestEffort: o.bestEffort, skipped: o.skipped, relPrefix: rel });
             } else if (st.isFile()) {
-                if (o.useAtomic) writeFileAtomic(d1, fs.readFileSync(s1), st.size === 0);
-                else fs.copyFileSync(s1, d1);
+                if (o.useAtomic) {
+                    let data;
+                    try {
+                        data = fs.readFileSync(s1);
+                    } catch (err) {
+                        if (!o.bestEffort) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                        continue;
+                    }
+                    try {
+                        writeFileAtomic(d1, data, st.size === 0);
+                    } catch (err) {
+                        if (!o.bestEffort || (err && (err.code === "ENOSPC" || err.code === "EROFS" || err.code === "EACCES"))) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                    }
+                } else {
+                    try {
+                        fs.copyFileSync(s1, d1);
+                    } catch (err) {
+                        if (!o.bestEffort || (err && (err.code === "ENOSPC" || err.code === "EROFS" || err.code === "EACCES"))) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                    }
+                }
             }
         }
     };
@@ -604,21 +677,31 @@
         parts.push(formatSizeKB(totalBytes));
         return parts.join(" · ");
     };
-    const createBackupSnapshot = (type, locked, bkRootOverride) => {
+    const createBackupSnapshot = (type, locked, bkRootOverride, extraOpts) => {
+        const bestEffort = !!(extraOpts && extraOpts.bestEffort);
         const bkRoot = bkRootOverride || activeBkDir();
         if (!fs || !bkRoot) throw new Error("no backup folder");
+        assertWritableRoot(bkRoot, bkRootOverride ? null : resolveActiveSlot());
         const dir = saveDir();
         if (!dir || !fs.existsSync(dir)) throw new Error(L.snapEmptySave);
-        const scan = scanSaveTree(dir, true);
-        if (!scan.files.some(f => f.size > 0)) throw new Error(L.snapEmptySave);
+        const scan = scanSaveTree(dir, true, bestEffort);
+        if (!scan.files.some(f => f.size > 0)) {
+            if (bestEffort && scan.hadError) return null;
+            throw new Error(L.snapEmptySave);
+        }
         const baseName = stamp() + (type && type !== "auto" ? "-" + type : "");
         let name = baseName;
         let seq = 1;
         while (fs.existsSync(path.join(bkRoot, name))) { name = baseName + "_" + (seq++); }
         const dst = path.join(bkRoot, name);
+        const skipped = [];
         try {
-            copyDir(dir, dst, { skipMeta: true, useAtomic: true });
+            copyDir(dir, dst, { skipMeta: true, useAtomic: true, bestEffort, skipped });
             const dstScan = scanSaveTree(dst, true);
+            if (bestEffort && dstScan.fileCount === 0 && skipped.length > 0) {
+                rmDirSafe(dst);
+                return null;
+            }
             const latestSlot = detectLatestSlotInfo(dstScan.files);
             const meta = {
                 version: 1,
@@ -631,6 +714,7 @@
                 latestSlot,
                 summary: buildSnapSummary(dstScan.fileCount, dstScan.totalBytes, latestSlot),
             };
+            if (skipped.length > 0) meta.skippedCorruptFiles = skipped;
             writeSnapshotMeta(dst, meta);
             return { name, bkDir: bkRoot, label: name.slice(4, 6) + "-" + name.slice(6, 8) + " " + name.slice(9, 11) + ":" + name.slice(11, 13), files: dstScan.fileCount, totalBytes: dstScan.totalBytes, type: meta.type, locked: meta.locked, latestSlot, summary: meta.summary, meta };
         } catch (err) {
@@ -641,6 +725,7 @@
     const setBackupLocked = (b, locked) => {
         const bkRoot = (b && b.bkDir) || activeBkDir();
         if (!fs || !bkRoot || !b || !b.name) return;
+        assertWritableRoot(bkRoot, (b && b.bkDir) ? null : resolveActiveSlot());
         const dirPath = path.join(bkRoot, b.name);
         const meta = readSnapshotMeta(b.name, bkRoot);
         meta.locked = !!locked;
@@ -658,6 +743,7 @@
     const deleteBackup = b => {
         const bkRoot = (b && b.bkDir) || activeBkDir();
         if (!fs || !bkRoot || !b || !b.name) return;
+        assertWritableRoot(bkRoot, (b && b.bkDir) ? null : resolveActiveSlot());
         const meta = readSnapshotMeta(b.name, bkRoot);
         if (meta.locked) throw new Error(L.snapLockedNoDel);
         try { rmDirSafe(path.join(bkRoot, b.name)); } catch (err) { throw wrapVolWriteError(err); }
@@ -689,6 +775,7 @@
     };
     const copyBackupToSlot = (b, targetSlot) => {
         if (!fs || !b || !b.name || !targetSlot || !targetSlot.dir) throw new Error(L.snapVolUnavail);
+        assertWritableRoot(targetSlot.dir, targetSlot);
         const srcRoot = (b && b.bkDir) || activeBkDir();
         const srcDir = path.join(srcRoot, b.name);
         if (!fs.existsSync(srcDir)) throw new Error(L.snapEmptyOrCorrupt);
@@ -783,15 +870,26 @@
             }
             // Phase 2: commit all staged files via rename
             for (const s of staged) {
-                fs.renameSync(s.tmp, s.final);
+                try {
+                    fs.renameSync(s.tmp, s.final);
+                } catch (renErr) {
+                    if (fs.existsSync(s.final)) {
+                        try { fs.renameSync(s.final, s.final + ".corrupt." + Date.now()); } catch (_) {}
+                        fs.renameSync(s.tmp, s.final);
+                    } else {
+                        throw renErr;
+                    }
+                }
             }
             for (const d of touchedDirs) fsyncDirSafe(d);
             // Phase 3: remove stale files absent from snapshot
             const keepSet = new Set(srcTree.files.map(f => f.rel));
-            const curAfter = scanSaveTree(dstRootDir, false);
+            const curAfter = scanSaveTree(dstRootDir, false, true);
             for (const f of curAfter.files) {
-                if (!keepSet.has(f.rel)) {
-                    try { fs.unlinkSync(f.full); } catch (_) {}
+                if (!keepSet.has(f.rel) && !/\.corrupt\.\d+$/i.test(f.rel)) {
+                    try { fs.unlinkSync(f.full); } catch (_) {
+                        try { fs.renameSync(f.full, f.full + ".corrupt." + Date.now()); } catch (_2) {}
+                    }
                 }
             }
             fsyncDirSafe(dstRootDir);
@@ -810,19 +908,24 @@
         if (!srcScan.files.some(f => f.size > 0)) throw new Error(L.snapEmptyOrCorrupt);
         let beforeRestoreSnap = null;
         if (fs.existsSync(dir)) {
-            const curScan = scanSaveTree(dir, true);
+            const curScan = scanSaveTree(dir, true, true);
             if (curScan.files.some(f => f.size > 0)) {
                 const tryRoots = [];
-                const curBk = activeBkDir();
-                if (curBk) tryRoots.push(curBk);
-                for (const sl of BACKUP_SLOTS) {
-                    if (sl.dir && !tryRoots.includes(sl.dir)) tryRoots.push(sl.dir);
-                }
-                if (DEFAULT_BKDIR && !tryRoots.includes(DEFAULT_BKDIR)) tryRoots.push(DEFAULT_BKDIR);
+                const addRoot = (r, sl) => {
+                    if (!r || tryRoots.includes(r)) return;
+                    if (sl && sl.readOnly) return;
+                    const matched = sl || BACKUP_SLOTS.find(s => s.dir === r);
+                    if (matched && matched.readOnly) return;
+                    tryRoots.push(r);
+                };
+                const curSlot = resolveActiveSlot();
+                addRoot(activeBkDir(), curSlot);
+                for (const sl of BACKUP_SLOTS) addRoot(sl.dir, sl);
+                addRoot(DEFAULT_BKDIR, null);
                 let snapped = false, lastErr = null;
                 for (const r of tryRoots) {
                     try {
-                        beforeRestoreSnap = createBackupSnapshot("before-restore", false, r);
+                        beforeRestoreSnap = createBackupSnapshot("before-restore", false, r, { bestEffort: true });
                         snapped = true;
                         break;
                     } catch (e) { lastErr = e; }

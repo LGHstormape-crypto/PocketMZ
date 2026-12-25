@@ -107,31 +107,72 @@ MANIFEST_PY="$(to_py_path "$MANIFEST")"
 SSH_KEY_PY="$(to_py_path "$SSH_KEY")"
 SQFS_PATH_PY="$(to_py_path "$SQFS_PATH")"
 
-echo "[sync-bananaos] Streaming manifest-driven runtime files to $REMOTE:$REMOTE_DATA..."
-LOCAL_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" "$SQFS_PATH_PY" <<'PY'
-import base64, hashlib, io, json, os, subprocess, sys, tarfile
+SYNC_OUTER=0
+case "${REMOTE_DATA%/}" in
+  */PocketMZ/data)
+    if rsh <<EOF | grep -qx 'OUTER_OK'
+[ -d "${REMOTE_DATA%/}/.." ] && echo OUTER_OK
+EOF
+    then
+      SYNC_OUTER=1
+    fi
+    ;;
+esac
 
-repo, mf_path, remote_data, ssh_key, remote, with_sqfs, sqfs_path = sys.argv[1:8]
+echo "[sync-bananaos] Streaming manifest-driven runtime files to $REMOTE:$REMOTE_DATA (sync_outer=$SYNC_OUTER)..."
+LOCAL_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" "$SQFS_PATH_PY" "$SYNC_OUTER" <<'PY'
+import base64, hashlib, io, json, os, posixpath, subprocess, sys, tarfile
+
+repo, mf_path, remote_data, ssh_key, remote, with_sqfs, sqfs_path, sync_outer = sys.argv[1:9]
 sys.path.insert(0, os.path.join(repo, "tools"))
 from release_manifest import load_manifest, resolve_data_entries
 
 manifest = load_manifest(mf_path)
 pairs = resolve_data_entries(repo, manifest, include_native=True, include_optional=False)
 pairs.append(("tools/release-manifest.json", "release-manifest.json"))
+if sync_outer == "1":
+    pairs.append(("scripts/VERSION", "VERSION"))
+
+exec_dsts = sorted(
+    ex[len("PocketMZ/data/"):]
+    for ex in manifest.get("executables", [])
+    if ex.startswith("PocketMZ/data/")
+)
+pe = manifest.get("port_entry", {})
+pe_src = pe.get("src", "scripts/ports/PocketMZ.sh")
+pe_dst = pe.get("dst", "PocketMZ.sh")
+
+outer_pairs = []
+if sync_outer == "1":
+    outer_pairs.append((pe_src, f"__PMZ_OUTER__/ports/{pe_dst}"))
+    outer_pairs.append(("scripts/VERSION", "__PMZ_OUTER__/pkg/VERSION"))
 
 # Stream clean tar directly to remote_data (base64-encoded python avoids Windows/BusyBox quote issues)
 remote_extract = (
-    "import os, sys, tarfile\n"
-    f"root = {remote_data!r}\n"
+    "import json, os, posixpath, sys, tarfile\n"
+    f"root = posixpath.normpath({remote_data!r})\n"
+    "pkg_dir = posixpath.dirname(root)\n"
+    "ports_dir = posixpath.dirname(pkg_dir)\n"
+    f"exec_dsts = set({json.dumps(exec_dsts)})\n"
     "os.makedirs(root, exist_ok=True)\n"
     "with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as tf:\n"
     "    for m in tf:\n"
-    "        rel = os.path.normpath(m.name).replace('\\\\', '/')\n"
-    "        if rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
+    "        rel = posixpath.normpath(m.name.replace('\\\\', '/'))\n"
+    "        if rel.startswith('/') or rel == '..' or rel.startswith('../') or '/../' in rel:\n"
     "            raise RuntimeError('Unsafe tar path: ' + m.name)\n"
     "        if not m.isfile():\n"
     "            continue\n"
-    "        dest = os.path.join(root, rel)\n"
+    "        is_exec = False\n"
+    "        if rel.startswith('__PMZ_OUTER__/ports/'):\n"
+    "            sub = rel[len('__PMZ_OUTER__/ports/'):]\n"
+    "            dest = posixpath.join(ports_dir, sub)\n"
+    "            is_exec = True\n"
+    "        elif rel.startswith('__PMZ_OUTER__/pkg/'):\n"
+    "            sub = rel[len('__PMZ_OUTER__/pkg/'):]\n"
+    "            dest = posixpath.join(pkg_dir, sub)\n"
+    "        else:\n"
+    "            dest = posixpath.join(root, rel)\n"
+    "            is_exec = (rel in exec_dsts) or rel.endswith('.sh')\n"
     "        os.makedirs(os.path.dirname(dest), exist_ok=True)\n"
     "        tmp = dest + '.pmzsync.tmp'\n"
     "        with open(tmp, 'wb') as out:\n"
@@ -140,6 +181,11 @@ remote_extract = (
     "                chunk = src.read(65536)\n"
     "                if not chunk: break\n"
     "                out.write(chunk)\n"
+    "        if is_exec:\n"
+    "            try:\n"
+    "                os.chmod(tmp, 0o755)\n"
+    "            except OSError:\n"
+    "                pass\n"
     "        os.replace(tmp, dest)\n"
 )
 b64 = base64.b64encode(remote_extract.encode("utf-8")).decode("ascii")
@@ -152,7 +198,7 @@ ssh_cmd = [
 proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 try:
     with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tf:
-        for src_rel, dst_rel in pairs:
+        for src_rel, dst_rel in pairs + outer_pairs:
             fp = os.path.join(repo, src_rel.replace("/", os.sep))
             ti = tf.gettarinfo(fp, arcname=dst_rel)
             with open(fp, "rb") as f:
@@ -181,38 +227,48 @@ def md5_of(path):
 lines = []
 if with_sqfs == "1":
     lines.append(f"{md5_of(sqfs_path)}  beta-runtime.sqfs")
-for src_rel, dst_rel in pairs:
+for src_rel, dst_rel in pairs + outer_pairs:
     lines.append(f"{md5_of(os.path.join(repo, src_rel.replace('/', os.sep)))}  {dst_rel}")
 print("\n".join(sorted(lines)))
 PY
 )"
 
 echo "[sync-bananaos] Verifying MD5 parity..."
-REMOTE_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" <<'PY'
+REMOTE_MANIFEST="$(MSYS_NO_PATHCONV=1 "$PY" - "$REPO_PY" "$MANIFEST_PY" "$REMOTE_DATA" "$SSH_KEY_PY" "$REMOTE" "$WITH_SQFS" "$SYNC_OUTER" <<'PY'
 import base64, json, os, subprocess, sys
-repo, mf_path, remote_data, ssh_key, remote, with_sqfs = sys.argv[1:7]
+repo, mf_path, remote_data, ssh_key, remote, with_sqfs, sync_outer = sys.argv[1:8]
 sys.path.insert(0, os.path.join(repo, "tools"))
 from release_manifest import load_manifest, resolve_data_entries
 
 manifest = load_manifest(mf_path)
 pairs = resolve_data_entries(repo, manifest, include_native=True, include_optional=False)
 dsts = [d for _, d in pairs] + ["release-manifest.json"]
+if sync_outer == "1":
+    dsts.append("VERSION")
 if with_sqfs == "1":
     dsts.append("beta-runtime.sqfs")
+pe_dst = manifest.get("port_entry", {}).get("dst", "PocketMZ.sh")
 remote_py = (
-    "import hashlib, json, os\n"
-    f"root = {remote_data!r}\n"
+    "import hashlib, json, os, posixpath\n"
+    f"root = posixpath.normpath({remote_data!r})\n"
+    "pkg_dir = posixpath.dirname(root)\n"
+    "ports_dir = posixpath.dirname(pkg_dir)\n"
     f"dsts = {json.dumps(dsts)}\n"
+    f"sync_outer = {sync_outer!r}\n"
+    f"pe_dst = {pe_dst!r}\n"
+    "targets = [(rel, os.path.join(root, rel)) for rel in dsts]\n"
+    "if sync_outer == '1':\n"
+    "    targets.append(('__PMZ_OUTER__/ports/' + pe_dst, posixpath.join(ports_dir, pe_dst)))\n"
+    "    targets.append(('__PMZ_OUTER__/pkg/VERSION', posixpath.join(pkg_dir, 'VERSION')))\n"
     "out = []\n"
-    "for rel in dsts:\n"
-    "    p = os.path.join(root, rel)\n"
+    "for label, p in targets:\n"
     "    h = hashlib.md5()\n"
     "    with open(p, 'rb') as f:\n"
     "        while True:\n"
     "            c = f.read(1048576)\n"
     "            if not c: break\n"
     "            h.update(c)\n"
-    "    out.append(h.hexdigest() + '  ' + rel)\n"
+    "    out.append(h.hexdigest() + '  ' + label)\n"
     "print('\\n'.join(sorted(out)))\n"
 )
 b64 = base64.b64encode(remote_py.encode("utf-8")).decode("ascii")

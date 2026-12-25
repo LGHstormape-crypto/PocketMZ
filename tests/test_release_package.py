@@ -51,6 +51,7 @@ class TestReleasePackage(unittest.TestCase):
             "pocketmz-launcher.py",
             "THIRD_PARTY_LICENSES.md",
             "beta/beta-mount.sh",
+            "beta/effect-lifetimes.json",
             "beta/run-pmzrun.sh",
             "beta/pmzrt/webgl.js",
         ):
@@ -84,6 +85,70 @@ class TestReleasePackage(unittest.TestCase):
         with open(os.path.join(REPO, "scripts", "pocketmz-bundle.sh"), "r", encoding="utf-8") as f:
             bundle_code = "\n".join(line for line in f if not line.lstrip().startswith("#"))
         self.assertNotIn("THIRD-PARTY.txt", bundle_code, "pocketmz-bundle.sh must not hardcode missing THIRD-PARTY.txt")
+        self.assertIn('(cd "$STAGE_TAR" && tar -cf "$OUT" -- *)', bundle_code, "pocketmz-bundle.sh must archive without ./ prefix")
+
+        with open(os.path.join(REPO, "scripts", "pocketmz-maint.sh"), "r", encoding="utf-8") as f:
+            maint_txt = f.read()
+        self.assertIn("./VERSION", maint_txt, "pocketmz-maint.sh pkg_version must support both VERSION and ./VERSION")
+
+        with open(os.path.join(REPO, "tools", "build-bananaos-release.sh"), "r", encoding="utf-8") as f:
+            rel_sh = f.read()
+        self.assertIn("inspect_sqfs_gate", rel_sh, "build-bananaos-release.sh must enforce sqfs gate on --skip-rebake")
+        self.assertIn("effect-lifetimes.json", rel_sh, "build-bananaos-release.sh rebake must copy effect-lifetimes.json")
+
+        with open(os.path.join(REPO, "tools", "sync-bananaos.sh"), "r", encoding="utf-8") as f:
+            sync_sh = f.read()
+        self.assertIn("os.chmod(tmp, 0o755)", sync_sh, "sync-bananaos.sh must preserve +x on ext4")
+        self.assertIn("__PMZ_OUTER__/ports/", sync_sh, "sync-bananaos.sh must sync outer PocketMZ.sh")
+        self.assertIn("__PMZ_OUTER__/pkg/VERSION", sync_sh, "sync-bananaos.sh must sync outer VERSION")
+
+    def test_require_native_checks_aarch64_elf(self):
+        tmp = tempfile.mkdtemp(prefix="pmz-elf-gate-")
+        try:
+            shutil.copytree(os.path.join(REPO, "tools"), os.path.join(tmp, "tools"))
+            os.makedirs(os.path.join(tmp, "beta", "pmzrt"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "scripts", "ports"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "scripts", "vendor", "sdl2"), exist_ok=True)
+            # Minimal dummy manifest targeting pmzrt.node only
+            mini_mf = {
+                "port_entry": {"src": "scripts/ports/PocketMZ.sh", "dst": "PocketMZ.sh"},
+                "root_files": [],
+                "optional_root_files": [],
+                "scripts_runtime": [],
+                "beta_files": [],
+                "beta_pmzrt_runtime_js": [],
+                "beta_pmzrt_native": ["pmzrt.node"],
+                "patches_exclude": [],
+                "dirs": [],
+                "required_vendor_files": [],
+                "forbidden_patterns": [],
+                "executables": ["PocketMZ.sh"],
+            }
+            with open(os.path.join(tmp, "scripts", "ports", "PocketMZ.sh"), "wb") as f:
+                f.write(b"#!/bin/sh\n")
+            node_path = os.path.join(tmp, "beta", "pmzrt", "pmzrt.node")
+
+            # Non-ELF file rejected
+            with open(node_path, "wb") as f:
+                f.write(b"NOT_AN_ELF_BINARY_1234567890")
+            errs = validate_manifest(tmp, mini_mf, require_native=True)
+            self.assertTrue(any("EM_AARCH64 ELF" in e for e in errs), errs)
+
+            # x86_64 ELF (e_machine=0x3E) rejected
+            x86_hdr = b"\x7fELF\x02\x01\x01" + b"\x00" * 11 + (0x3E).to_bytes(2, "little") + b"\x00" * 44
+            with open(node_path, "wb") as f:
+                f.write(x86_hdr)
+            errs2 = validate_manifest(tmp, mini_mf, require_native=True)
+            self.assertTrue(any("EM_AARCH64 ELF" in e for e in errs2), errs2)
+
+            # Valid aarch64 LE ELF (e_machine=0xB7) accepted
+            arm64_hdr = b"\x7fELF\x02\x01\x01" + b"\x00" * 11 + (0xB7).to_bytes(2, "little") + b"\x00" * 44
+            with open(node_path, "wb") as f:
+                f.write(arm64_hdr)
+            errs3 = validate_manifest(tmp, mini_mf, require_native=True)
+            self.assertEqual(errs3, [], errs3)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_build_zip_sets_posix_modes_and_blocks_bad_files(self):
         tmp = tempfile.mkdtemp(prefix="pmz-relzip-")
@@ -125,11 +190,24 @@ class TestReleasePackage(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_no_emoji_in_release_tools(self):
-        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
-        for rel in ("tools/release_manifest.py", "tests/test_release_package.py"):
-            with open(os.path.join(REPO, rel), "r", encoding="utf-8") as f:
-                txt = f.read()
-            self.assertIsNone(emoji_re.search(txt), f"Emoji found in {rel}")
+        # Allow BMP CJK/geometric star glyphs (\u2605, \u2606) rendered by Noto Sans CJK; block all Emoji/Dingbats/VS16
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u2604\u2607-\u27BF\uFE0F]")
+        scanned = 0
+        for sub in ("scripts", "patches", "beta", "tools"):
+            root = os.path.join(REPO, sub)
+            for dp, dns, fns in os.walk(root):
+                dns[:] = [d for d in dns if d not in ("vendor", "__pycache__", "dist")]
+                for fn in fns:
+                    if not fn.endswith((".py", ".pyw", ".sh", ".js")):
+                        continue
+                    fp = os.path.join(dp, fn)
+                    rel = os.path.relpath(fp, REPO).replace("\\", "/")
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                        txt = f.read()
+                    m = emoji_re.search(txt)
+                    self.assertIsNone(m, f"Emoji {m.group(0)!r} found in {rel}" if m else "")
+                    scanned += 1
+        self.assertGreater(scanned, 50, "emoji scan must cover all runtime scripts and sources")
 
 
 if __name__ == "__main__":

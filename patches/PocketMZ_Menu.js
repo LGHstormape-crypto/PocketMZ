@@ -395,8 +395,8 @@
         if (!raw || typeof raw !== "string") return [];
         try {
             const arr = JSON.parse(raw);
-            if (!Array.isArray(arr) || arr.length <= 1) return [];
-            return arr.filter(s => s && s.id && (s.mountPath || s.hostPath)).map(s => {
+            if (!Array.isArray(arr) || arr.length === 0) return [];
+            const mapped = arr.filter(s => s && s.id && (s.mountPath || s.hostPath)).map(s => {
                 const useMount = !!(s.mountPath && fs && fs.existsSync(s.mountPath));
                 return {
                     id: String(s.id),
@@ -406,20 +406,36 @@
                     dir: useMount ? String(s.mountPath) : String(s.hostPath || s.mountPath),
                     freeMB: Number(s.freeMB) || 0,
                     isSameAsSave: !!s.isSameAsSave,
+                    readOnly: !!s.readOnly,
                 };
             });
+            if (mapped.length === 0 || (mapped.length === 1 && mapped[0].isSameAsSave)) return [];
+            return mapped;
         } catch (_) {
             return [];
         }
     };
     const BACKUP_SLOTS = parseBackupSlots();
     const resolveActiveSlot = () => {
-        if (BACKUP_SLOTS.length <= 1) return null;
+        if (BACKUP_SLOTS.length === 0) return null;
         const pref = String(set.backupTarget || "other");
         let picked = null;
-        if (pref === "other") picked = BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
-        else if (pref === "same") picked = BACKUP_SLOTS.find(s => s.isSameAsSave) || BACKUP_SLOTS[0];
-        else picked = BACKUP_SLOTS.find(s => s.id === pref) || BACKUP_SLOTS.find(s => !s.isSameAsSave) || BACKUP_SLOTS[0];
+        if (pref === "other") {
+            picked = BACKUP_SLOTS.find(s => !s.isSameAsSave && !s.readOnly)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        } else if (pref === "same") {
+            picked = BACKUP_SLOTS.find(s => s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        } else {
+            picked = BACKUP_SLOTS.find(s => s.id === pref)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave && !s.readOnly)
+                || BACKUP_SLOTS.find(s => !s.isSameAsSave)
+                || BACKUP_SLOTS.find(s => !s.readOnly)
+                || BACKUP_SLOTS[0];
+        }
         return picked || null;
     };
     const activeBkDir = () => {
@@ -447,6 +463,12 @@
             return new Error(L.snapVolUnavail + " (" + code + ")");
         }
         return err;
+    };
+    const assertWritableRoot = (bkRoot, slotObj) => {
+        const sl = slotObj || BACKUP_SLOTS.find(s => s.dir === bkRoot);
+        if (sl && sl.readOnly) {
+            throw wrapVolWriteError(Object.assign(new Error("read-only volume"), { code: "EROFS" }));
+        }
     };
     const saveDir = () => {
         try { return IS_MZ ? StorageManager.fileDirectoryPath() : StorageManager.localFileDirectoryPath(); } catch (e) { return null; }
@@ -510,17 +532,29 @@
         }
         fs.rmdirSync(target);
     };
-    const scanSaveTree = (rootDir, skipMeta) => {
+    const scanSaveTree = (rootDir, skipMeta, bestEffort) => {
         const files = [];
         let totalBytes = 0;
+        let hadError = false;
         const walkTree = (curDir, relPrefix) => {
             if (!fs.existsSync(curDir)) return;
-            for (const name of fs.readdirSync(curDir)) {
+            let entries;
+            try { entries = fs.readdirSync(curDir); } catch (err) {
+                if (!bestEffort) throw err;
+                hadError = true;
+                return;
+            }
+            for (const name of entries) {
                 if (isTempSaveFile(name)) continue;
                 if (skipMeta && !relPrefix && name === "snapshot.json") continue;
                 const full = path.join(curDir, name);
                 const rel = relPrefix ? (relPrefix + "/" + name) : name;
-                const st = fs.statSync(full);
+                let st;
+                try { st = fs.statSync(full); } catch (err) {
+                    if (!bestEffort) throw err;
+                    hadError = true;
+                    continue;
+                }
                 if (st.isDirectory()) walkTree(full, rel);
                 else if (st.isFile()) {
                     files.push({ rel, full, size: st.size || 0 });
@@ -529,22 +563,61 @@
             }
         };
         walkTree(rootDir, "");
-        return { files, fileCount: files.length, totalBytes };
+        return { files, fileCount: files.length, totalBytes, hadError };
     };
     const copyDir = (from, to, opts) => {
         const o = opts || {};
         fs.mkdirSync(to, { recursive: true });
-        for (const f of fs.readdirSync(from)) {
+        let entries;
+        try {
+            entries = fs.readdirSync(from);
+        } catch (err) {
+            if (o.bestEffort) {
+                if (Array.isArray(o.skipped)) o.skipped.push(o.relPrefix || ".");
+                return;
+            }
+            throw err;
+        }
+        for (const f of entries) {
             if (isTempSaveFile(f)) continue;
             if (o.skipMeta && f === "snapshot.json") continue;
             const s1 = path.join(from, f);
             const d1 = path.join(to, f);
-            const st = fs.statSync(s1);
+            const rel = o.relPrefix ? (o.relPrefix + "/" + f) : f;
+            let st;
+            try {
+                st = fs.statSync(s1);
+            } catch (err) {
+                if (!o.bestEffort) throw err;
+                if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                continue;
+            }
             if (st.isDirectory()) {
-                copyDir(s1, d1, { skipMeta: false, useAtomic: o.useAtomic });
+                copyDir(s1, d1, { skipMeta: false, useAtomic: o.useAtomic, bestEffort: o.bestEffort, skipped: o.skipped, relPrefix: rel });
             } else if (st.isFile()) {
-                if (o.useAtomic) writeFileAtomic(d1, fs.readFileSync(s1), st.size === 0);
-                else fs.copyFileSync(s1, d1);
+                if (o.useAtomic) {
+                    let data;
+                    try {
+                        data = fs.readFileSync(s1);
+                    } catch (err) {
+                        if (!o.bestEffort) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                        continue;
+                    }
+                    try {
+                        writeFileAtomic(d1, data, st.size === 0);
+                    } catch (err) {
+                        if (!o.bestEffort || (err && (err.code === "ENOSPC" || err.code === "EROFS" || err.code === "EACCES"))) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                    }
+                } else {
+                    try {
+                        fs.copyFileSync(s1, d1);
+                    } catch (err) {
+                        if (!o.bestEffort || (err && (err.code === "ENOSPC" || err.code === "EROFS" || err.code === "EACCES"))) throw err;
+                        if (Array.isArray(o.skipped)) o.skipped.push(rel);
+                    }
+                }
             }
         }
     };
@@ -604,21 +677,31 @@
         parts.push(formatSizeKB(totalBytes));
         return parts.join(" · ");
     };
-    const createBackupSnapshot = (type, locked, bkRootOverride) => {
+    const createBackupSnapshot = (type, locked, bkRootOverride, extraOpts) => {
+        const bestEffort = !!(extraOpts && extraOpts.bestEffort);
         const bkRoot = bkRootOverride || activeBkDir();
         if (!fs || !bkRoot) throw new Error("no backup folder");
+        assertWritableRoot(bkRoot, bkRootOverride ? null : resolveActiveSlot());
         const dir = saveDir();
         if (!dir || !fs.existsSync(dir)) throw new Error(L.snapEmptySave);
-        const scan = scanSaveTree(dir, true);
-        if (!scan.files.some(f => f.size > 0)) throw new Error(L.snapEmptySave);
+        const scan = scanSaveTree(dir, true, bestEffort);
+        if (!scan.files.some(f => f.size > 0)) {
+            if (bestEffort && scan.hadError) return null;
+            throw new Error(L.snapEmptySave);
+        }
         const baseName = stamp() + (type && type !== "auto" ? "-" + type : "");
         let name = baseName;
         let seq = 1;
         while (fs.existsSync(path.join(bkRoot, name))) { name = baseName + "_" + (seq++); }
         const dst = path.join(bkRoot, name);
+        const skipped = [];
         try {
-            copyDir(dir, dst, { skipMeta: true, useAtomic: true });
+            copyDir(dir, dst, { skipMeta: true, useAtomic: true, bestEffort, skipped });
             const dstScan = scanSaveTree(dst, true);
+            if (bestEffort && dstScan.fileCount === 0 && skipped.length > 0) {
+                rmDirSafe(dst);
+                return null;
+            }
             const latestSlot = detectLatestSlotInfo(dstScan.files);
             const meta = {
                 version: 1,
@@ -631,6 +714,7 @@
                 latestSlot,
                 summary: buildSnapSummary(dstScan.fileCount, dstScan.totalBytes, latestSlot),
             };
+            if (skipped.length > 0) meta.skippedCorruptFiles = skipped;
             writeSnapshotMeta(dst, meta);
             return { name, bkDir: bkRoot, label: name.slice(4, 6) + "-" + name.slice(6, 8) + " " + name.slice(9, 11) + ":" + name.slice(11, 13), files: dstScan.fileCount, totalBytes: dstScan.totalBytes, type: meta.type, locked: meta.locked, latestSlot, summary: meta.summary, meta };
         } catch (err) {
@@ -641,6 +725,7 @@
     const setBackupLocked = (b, locked) => {
         const bkRoot = (b && b.bkDir) || activeBkDir();
         if (!fs || !bkRoot || !b || !b.name) return;
+        assertWritableRoot(bkRoot, (b && b.bkDir) ? null : resolveActiveSlot());
         const dirPath = path.join(bkRoot, b.name);
         const meta = readSnapshotMeta(b.name, bkRoot);
         meta.locked = !!locked;
@@ -658,6 +743,7 @@
     const deleteBackup = b => {
         const bkRoot = (b && b.bkDir) || activeBkDir();
         if (!fs || !bkRoot || !b || !b.name) return;
+        assertWritableRoot(bkRoot, (b && b.bkDir) ? null : resolveActiveSlot());
         const meta = readSnapshotMeta(b.name, bkRoot);
         if (meta.locked) throw new Error(L.snapLockedNoDel);
         try { rmDirSafe(path.join(bkRoot, b.name)); } catch (err) { throw wrapVolWriteError(err); }
@@ -689,6 +775,7 @@
     };
     const copyBackupToSlot = (b, targetSlot) => {
         if (!fs || !b || !b.name || !targetSlot || !targetSlot.dir) throw new Error(L.snapVolUnavail);
+        assertWritableRoot(targetSlot.dir, targetSlot);
         const srcRoot = (b && b.bkDir) || activeBkDir();
         const srcDir = path.join(srcRoot, b.name);
         if (!fs.existsSync(srcDir)) throw new Error(L.snapEmptyOrCorrupt);
@@ -783,15 +870,26 @@
             }
             // Phase 2: commit all staged files via rename
             for (const s of staged) {
-                fs.renameSync(s.tmp, s.final);
+                try {
+                    fs.renameSync(s.tmp, s.final);
+                } catch (renErr) {
+                    if (fs.existsSync(s.final)) {
+                        try { fs.renameSync(s.final, s.final + ".corrupt." + Date.now()); } catch (_) {}
+                        fs.renameSync(s.tmp, s.final);
+                    } else {
+                        throw renErr;
+                    }
+                }
             }
             for (const d of touchedDirs) fsyncDirSafe(d);
             // Phase 3: remove stale files absent from snapshot
             const keepSet = new Set(srcTree.files.map(f => f.rel));
-            const curAfter = scanSaveTree(dstRootDir, false);
+            const curAfter = scanSaveTree(dstRootDir, false, true);
             for (const f of curAfter.files) {
-                if (!keepSet.has(f.rel)) {
-                    try { fs.unlinkSync(f.full); } catch (_) {}
+                if (!keepSet.has(f.rel) && !/\.corrupt\.\d+$/i.test(f.rel)) {
+                    try { fs.unlinkSync(f.full); } catch (_) {
+                        try { fs.renameSync(f.full, f.full + ".corrupt." + Date.now()); } catch (_2) {}
+                    }
                 }
             }
             fsyncDirSafe(dstRootDir);
@@ -810,19 +908,24 @@
         if (!srcScan.files.some(f => f.size > 0)) throw new Error(L.snapEmptyOrCorrupt);
         let beforeRestoreSnap = null;
         if (fs.existsSync(dir)) {
-            const curScan = scanSaveTree(dir, true);
+            const curScan = scanSaveTree(dir, true, true);
             if (curScan.files.some(f => f.size > 0)) {
                 const tryRoots = [];
-                const curBk = activeBkDir();
-                if (curBk) tryRoots.push(curBk);
-                for (const sl of BACKUP_SLOTS) {
-                    if (sl.dir && !tryRoots.includes(sl.dir)) tryRoots.push(sl.dir);
-                }
-                if (DEFAULT_BKDIR && !tryRoots.includes(DEFAULT_BKDIR)) tryRoots.push(DEFAULT_BKDIR);
+                const addRoot = (r, sl) => {
+                    if (!r || tryRoots.includes(r)) return;
+                    if (sl && sl.readOnly) return;
+                    const matched = sl || BACKUP_SLOTS.find(s => s.dir === r);
+                    if (matched && matched.readOnly) return;
+                    tryRoots.push(r);
+                };
+                const curSlot = resolveActiveSlot();
+                addRoot(activeBkDir(), curSlot);
+                for (const sl of BACKUP_SLOTS) addRoot(sl.dir, sl);
+                addRoot(DEFAULT_BKDIR, null);
                 let snapped = false, lastErr = null;
                 for (const r of tryRoots) {
                     try {
-                        beforeRestoreSnap = createBackupSnapshot("before-restore", false, r);
+                        beforeRestoreSnap = createBackupSnapshot("before-restore", false, r, { bestEffort: true });
                         snapped = true;
                         break;
                     } catch (e) { lastErr = e; }
@@ -1034,6 +1137,9 @@
                 const _origIR = (m > 1 && _in && typeof _in.isRepeated === "function") ? _in.isRepeated : null;
                 const _origTIT = (m > 1 && _tin && typeof _tin.isTriggered === "function") ? _tin.isTriggered : null;
                 const _origTIR = (m > 1 && _tin && typeof _tin.isRepeated === "function") ? _tin.isRepeated : null;
+                const _origTIC = (m > 1 && _tin && typeof _tin.isCancelled === "function") ? _tin.isCancelled : null;
+                const _origTIL = (m > 1 && _tin && typeof _tin.isReleased === "function") ? _tin.isReleased : null;
+                const _origTIK = (m > 1 && _tin && typeof _tin.isClicked === "function") ? _tin.isClicked : null;
                 try {
                     for (let i = 0; i < m; i++) {
                         if (isMenuBlocking() || paused || !this._scene) break;
@@ -1043,6 +1149,9 @@
                             if (_origIR) _in.isRepeated = () => false;
                             if (_origTIT) _tin.isTriggered = () => false;
                             if (_origTIR) _tin.isRepeated = () => false;
+                            if (_origTIC) _tin.isCancelled = () => false;
+                            if (_origTIL) _tin.isReleased = () => false;
+                            if (_origTIK) _tin.isClicked = () => false;
                         }
                         _updateScene.apply(this, arguments);
                     }
@@ -1051,6 +1160,9 @@
                     if (_origIR) _in.isRepeated = _origIR;
                     if (_origTIT) _tin.isTriggered = _origTIT;
                     if (_origTIR) _tin.isRepeated = _origTIR;
+                    if (_origTIC) _tin.isCancelled = _origTIC;
+                    if (_origTIL) _tin.isReleased = _origTIL;
+                    if (_origTIK) _tin.isClicked = _origTIK;
                 }
             };
             if (typeof SceneManager.updateInputData === "function") {
@@ -1635,21 +1747,67 @@
         }
     };
 
+    const healOrphanedMzBackups = () => {
+        if (!fs || !path) return 0;
+        const dir = saveDir();
+        if (!dir || !fs.existsSync(dir)) return 0;
+        let entries;
+        try { entries = fs.readdirSync(dir); } catch (_) { return 0; }
+        let healed = 0;
+        for (const fn of entries) {
+            const m = /^(.+\.rmmzsave)_$/i.exec(fn);
+            if (!m) continue;
+            const bakPath = path.join(dir, fn);
+            const livePath = path.join(dir, m[1]);
+            try {
+                const bakSt = fs.statSync(bakPath);
+                if (!bakSt || !bakSt.isFile() || !(bakSt.size > 0)) continue;
+                let liveOk = false;
+                if (fs.existsSync(livePath)) {
+                    const liveSt = fs.statSync(livePath);
+                    if (liveSt && liveSt.isFile() && liveSt.size > 0) liveOk = true;
+                }
+                if (!liveOk) {
+                    fs.renameSync(bakPath, livePath);
+                    fsyncDirSafe(dir);
+                    healed++;
+                }
+            } catch (_) {}
+        }
+        return healed;
+    };
+    if (IS_MZ) healOrphanedMzBackups();
+
     if (fs && path && window.StorageManager) {
         const S = StorageManager;
-        if (!IS_MZ && typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.localFilePath === "function") {
-            const _origSaveLocal = S.saveToLocalFile;
-            S.saveToLocalFile = function(savefileId, json) {
-                if (typeof S.isLocalMode === "function" && !S.isLocalMode()) {
-                    return _origSaveLocal.apply(this, arguments);
-                }
-                if (!window.LZString || typeof LZString.compressToBase64 !== "function") {
-                    return _origSaveLocal.apply(this, arguments);
-                }
-                const compressed = LZString.compressToBase64(json);
-                return atomicWriteSave(this.localFilePath(savefileId), compressed, "utf8");
+        if (!IS_MZ) {
+            if (typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.localFilePath === "function") {
+                const _origSaveLocal = S.saveToLocalFile;
+                S.saveToLocalFile = function(savefileId, json) {
+                    if (typeof S.isLocalMode === "function" && !S.isLocalMode()) {
+                        return _origSaveLocal.apply(this, arguments);
+                    }
+                    if (!window.LZString || typeof LZString.compressToBase64 !== "function") {
+                        return _origSaveLocal.apply(this, arguments);
+                    }
+                    const compressed = LZString.compressToBase64(json);
+                    return atomicWriteSave(this.localFilePath(savefileId), compressed, "utf8");
+                };
+                S.saveToLocalFile._pmzAtomic = true;
+            }
+            const wrapMvBackupNoop = (name, retVal) => {
+                const orig = S[name];
+                if (typeof orig === "function" && orig._pmzSafe) return;
+                S[name] = function() {
+                    if (typeof S.isLocalMode === "function" && S.isLocalMode()) return retVal;
+                    return typeof orig === "function" ? orig.apply(this, arguments) : retVal;
+                };
+                S[name]._pmzSafe = true;
             };
-            S.saveToLocalFile._pmzAtomic = true;
+            wrapMvBackupNoop("backup", undefined);
+            wrapMvBackupNoop("cleanBackup", undefined);
+            wrapMvBackupNoop("restoreBackup", undefined);
+            wrapMvBackupNoop("backupExists", false);
         }
         if (IS_MZ && typeof S.fsWriteFile === "function" && !S.fsWriteFile._pmzAtomic) {
             S.fsWriteFile = function(filePath, data) {
@@ -1657,7 +1815,93 @@
             };
             S.fsWriteFile._pmzAtomic = true;
         }
+        if (IS_MZ && typeof S.saveToLocalFile === "function" && !S.saveToLocalFile._pmzAtomic && typeof S.filePath === "function") {
+            S.saveToLocalFile = function(saveName, zip) {
+                const filePath = this.filePath(saveName);
+                return new Promise((resolve, reject) => {
+                    try {
+                        atomicWriteSave(filePath, zip, "utf8");
+                        resolve();
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+            };
+            S.saveToLocalFile._pmzAtomic = true;
+        }
     }
+
+    if (!IS_MZ && window.DataManager && typeof DataManager.saveGame === "function" &&
+        typeof DataManager.saveGameWithoutRescue === "function" && !DataManager.saveGame._pmzSafe) {
+        const _origSaveGame = DataManager.saveGame;
+        DataManager.saveGame = function(savefileId) {
+            if (window.StorageManager && typeof StorageManager.isLocalMode === "function" && StorageManager.isLocalMode()) {
+                try {
+                    return this.saveGameWithoutRescue(savefileId);
+                } catch (e) {
+                    console.error(e);
+                    return false;
+                }
+            }
+            return _origSaveGame.apply(this, arguments);
+        };
+        DataManager.saveGame._pmzSafe = true;
+    }
+
+    const formatPlaytime = frames => {
+        const n = Number(frames);
+        if (!Number.isFinite(n) || n < 0) return "00:00:00";
+        const totalSec = Math.floor(n / 60);
+        const hh = Math.floor(totalSec / 3600);
+        const mm = Math.floor((totalSec % 3600) / 60);
+        const ss = totalSec % 60;
+        const p = v => String(v).padStart(2, "0");
+        return p(hh) + ":" + p(mm) + ":" + p(ss);
+    };
+    const validateSaveFile = filePath => {
+        if (!fs) return { ok: false, reason: "no-fs" };
+        let raw;
+        try {
+            raw = fs.readFileSync(filePath, "utf8");
+        } catch (e) {
+            return { ok: false, reason: "read-error" };
+        }
+        if (!raw || raw.length === 0) return { ok: false, reason: "empty" };
+        let text = null;
+        try {
+            if (!IS_MZ) {
+                if (window.LZString && typeof window.LZString.decompressFromBase64 === "function") {
+                    text = window.LZString.decompressFromBase64(raw);
+                } else {
+                    text = raw;
+                }
+            } else {
+                if (window.pako && typeof window.pako.inflate === "function") {
+                    text = window.pako.inflate(raw, { to: "string" });
+                } else {
+                    const zlib = window.require ? require("zlib") : (typeof require === "function" ? require("zlib") : null);
+                    if (zlib && typeof zlib.inflateSync === "function") {
+                        text = zlib.inflateSync(Buffer.from(raw, "latin1")).toString("utf8");
+                    }
+                }
+            }
+        } catch (e) {
+            return { ok: false, reason: "corrupt" };
+        }
+        if (!text || typeof text !== "string" || text.length === 0) {
+            return { ok: false, reason: "corrupt" };
+        }
+        let obj;
+        try {
+            obj = JSON.parse(text);
+        } catch (e) {
+            return { ok: false, reason: "corrupt" };
+        }
+        if (!obj || typeof obj !== "object" || Array.isArray(obj) || !obj.system || !obj.party || !obj.player) {
+            return { ok: false, reason: "invalid-structure" };
+        }
+        return { ok: true, data: obj, playtime: formatPlaytime(obj.system._framesOnSave) };
+    };
 
     const isEmptyGlobalInfo = info => !Array.isArray(info) || info.every(x => !x);
     const rebuildGlobalInfoFromDisk = globalId => {
@@ -1677,22 +1921,37 @@
             if (!m) continue;
             const id = parseInt(m[1], 10);
             if (!isFinite(id) || id < minId) continue;
+            const full = path.join(dir, fn);
             let st;
-            try { st = fs.statSync(path.join(dir, fn)); } catch (e) { continue; }
+            try { st = fs.statSync(full); } catch (e) { continue; }
             if (!st || !st.isFile() || !(st.size > 0)) continue;
+            const check = validateSaveFile(full);
+            if (!check.ok) continue;
             const ts = st.mtimeMs ? Math.floor(st.mtimeMs) : (st.mtime && st.mtime.getTime ? st.mtime.getTime() : 0);
             out[id] = {
                 globalId: gid,
                 title,
                 characters: [],
                 faces: [],
-                playtime: "00:00:00",
+                playtime: check.playtime || "00:00:00",
                 timestamp: ts,
             };
             count++;
         }
         return count > 0 ? out : null;
     };
+
+    if (window.DataManager && typeof DataManager.extractSaveContents === "function" && !DataManager.extractSaveContents._pmzGuard) {
+        const _extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            if (!contents || typeof contents !== "object" || !contents.system || !contents.party ||
+                !contents.player || !contents.switches || !contents.variables) {
+                throw new Error("PMZ_SAVE_GUARD: save file is corrupt or cross-linked");
+            }
+            return _extractSaveContents.apply(this, arguments);
+        };
+        DataManager.extractSaveContents._pmzGuard = true;
+    }
 
     if (window.DataManager && typeof DataManager.loadGlobalInfo === "function") {
         const _loadGlobalInfo = DataManager.loadGlobalInfo;
@@ -1739,7 +1998,7 @@
         }
     }
 
-    window.PMZ_SAVE_GUARD = { atomicWriteSave, rebuildGlobalInfoFromDisk };
+    window.PMZ_SAVE_GUARD = { atomicWriteSave, rebuildGlobalInfoFromDisk, validateSaveFile, healOrphanedMzBackups };
     const GP_ORDER = ["back", "start", "a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "up", "down", "left", "right",
         "left_analog_up", "left_analog_down", "left_analog_left", "left_analog_right",
         "right_analog_up", "right_analog_down", "right_analog_left", "right_analog_right"];
@@ -2564,13 +2823,15 @@
         };
         const backupRows = () => {
             const curSlot = resolveActiveSlot();
+            const hasSlots = !!(BACKUP_SLOTS.length >= 1 && curSlot);
             const isMulti = !!(BACKUP_SLOTS.length > 1 && curSlot);
+            const roTag = curSlot && curSlot.readOnly ? (ui.startsWith("ja") || ui.startsWith("en") ? " [RO]" : " [只读]") : "";
             const rows = [];
             if (isMulti) {
                 rows.push({
                     k: "_switchVol",
                     label: L.snapSwitchVol,
-                    v: curSlot.label + " (" + (curSlot.isSameAsSave ? L.snapModeSame : L.snapModeOther) + ")",
+                    v: curSlot.label + roTag + " (" + (curSlot.isSameAsSave ? L.snapModeSame : L.snapModeOther) + ")",
                 });
             }
             rows.push({ k: "_create", label: L.snapCreate, act: true });
@@ -2588,7 +2849,7 @@
                     backup: b,
                 });
             });
-            return { rows, totalPages, curPage: bpage, curSlot, isMulti };
+            return { rows, totalPages, curPage: bpage, curSlot, hasSlots, isMulti };
         };
         if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
             const prompt = page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk)
@@ -2610,9 +2871,10 @@
             say(box, prebuild.text);
             if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
-            const { rows, totalPages, curPage, curSlot, isMulti } = backupRows();
-            if (isMulti && curSlot) {
-                say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label, !curSlot.isSameAsSave, curSlot.freeMB), "note");
+            const { rows, totalPages, curPage, curSlot, hasSlots } = backupRows();
+            if (hasSlots && curSlot) {
+                const roTag = curSlot.readOnly ? (ui.startsWith("ja") || ui.startsWith("en") ? " [RO]" : " [只读]") : "";
+                say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label + roTag, !curSlot.isSameAsSave, curSlot.freeMB), "note");
                 if (curSlot.hostPath) say(box, curSlot.hostPath, "note");
             } else if (HOST_SAVE_DIR) {
                 say(box, L.snapHostSave + HOST_SAVE_DIR, "note");
@@ -2777,7 +3039,23 @@
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
-    const hide = () => { stopPageRepeat(); open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); syncMsgBadge(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    let pendingTitleAfterRestore = false;
+    const hide = () => {
+        stopPageRepeat();
+        open = false;
+        liveSplitActive = false;
+        liveSplitFocus = "cheat";
+        syncLiveSplit();
+        syncMsgBadge();
+        if (layer) layer.hidden = true;
+        if (window.Input) Input.clear();
+        if (pendingTitleAfterRestore) {
+            pendingTitleAfterRestore = false;
+            if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
+                SceneManager.goto(Scene_Title);
+            }
+        }
+    };
     const cycleOpt = (arr, cur, d) => {
         const i = arr.indexOf(cur);
         return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
@@ -2908,7 +3186,7 @@
                     pick = null;
                     page = "msg";
                 } else {
-                    try { restoreBackup(pick); backups = listBackups(); message = L.restored; pick = "restored"; }
+                    try { restoreBackup(pick); backups = listBackups(); message = L.restored; pick = "restored"; pendingTitleAfterRestore = true; }
                     catch (err) { message = L.failed + ((err && err.message) || err); pick = null; }
                     page = "msg";
                 }
@@ -2917,7 +3195,7 @@
         }
         if (page === "msg") {
             if (isOk(k) || k === "Escape") {
-                if (pick === "restored") { pick = null; hide(); SceneManager.goto(Scene_Title); return; }
+                if (pick === "restored") { pick = null; hide(); return; }
                 page = "backups";
             }
             draw(); return;

@@ -119,6 +119,15 @@ def validate_manifest(repo_dir, manifest, require_native=False):
             if is_native and not require_native:
                 continue
             errors.append(f"missing source file: {src_rel}")
+        elif is_native and require_native:
+            try:
+                with open(src_abs, "rb") as nf:
+                    raw = nf.read(64)
+            except OSError as exc:
+                errors.append(f"cannot read native binary {src_rel}: {exc}")
+            else:
+                if len(raw) < 20 or raw[:6] != b"\x7fELF\x02\x01" or int.from_bytes(raw[18:20], "little") != 0xB7:
+                    errors.append(f"native binary is not 64-bit little-endian EM_AARCH64 ELF: {src_rel}")
 
     # Ensure every non-test runtime .js in beta/pmzrt is tracked in beta_pmzrt_runtime_js
     pmzrt_dir = os.path.join(repo_dir, "beta", "pmzrt")

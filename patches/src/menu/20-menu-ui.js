@@ -822,13 +822,15 @@
         };
         const backupRows = () => {
             const curSlot = resolveActiveSlot();
+            const hasSlots = !!(BACKUP_SLOTS.length >= 1 && curSlot);
             const isMulti = !!(BACKUP_SLOTS.length > 1 && curSlot);
+            const roTag = curSlot && curSlot.readOnly ? (ui.startsWith("ja") || ui.startsWith("en") ? " [RO]" : " [只读]") : "";
             const rows = [];
             if (isMulti) {
                 rows.push({
                     k: "_switchVol",
                     label: L.snapSwitchVol,
-                    v: curSlot.label + " (" + (curSlot.isSameAsSave ? L.snapModeSame : L.snapModeOther) + ")",
+                    v: curSlot.label + roTag + " (" + (curSlot.isSameAsSave ? L.snapModeSame : L.snapModeOther) + ")",
                 });
             }
             rows.push({ k: "_create", label: L.snapCreate, act: true });
@@ -846,7 +848,7 @@
                     backup: b,
                 });
             });
-            return { rows, totalPages, curPage: bpage, curSlot, isMulti };
+            return { rows, totalPages, curPage: bpage, curSlot, hasSlots, isMulti };
         };
         if (page === "askQuit" || page === "askRestore" || page === "askDelete" || page === "askReset") {
             const prompt = page === "askQuit" ? (canAutoSaveNow() ? L.quitAskAuto : L.quitAsk)
@@ -868,9 +870,10 @@
             say(box, prebuild.text);
             if (prebuild.done) row(box, L.ok, true, undefined, undefined, 0);
         } else if (page === "backups") {
-            const { rows, totalPages, curPage, curSlot, isMulti } = backupRows();
-            if (isMulti && curSlot) {
-                say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label, !curSlot.isSameAsSave, curSlot.freeMB), "note");
+            const { rows, totalPages, curPage, curSlot, hasSlots } = backupRows();
+            if (hasSlots && curSlot) {
+                const roTag = curSlot.readOnly ? (ui.startsWith("ja") || ui.startsWith("en") ? " [RO]" : " [只读]") : "";
+                say(box, L.snapVolLine(SAVE_VOL_LABEL || "save", curSlot.label + roTag, !curSlot.isSameAsSave, curSlot.freeMB), "note");
                 if (curSlot.hostPath) say(box, curSlot.hostPath, "note");
             } else if (HOST_SAVE_DIR) {
                 say(box, L.snapHostSave + HOST_SAVE_DIR, "note");
@@ -1035,7 +1038,23 @@
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
-    const hide = () => { stopPageRepeat(); open = false; liveSplitActive = false; liveSplitFocus = "cheat"; syncLiveSplit(); syncMsgBadge(); if (layer) layer.hidden = true; if (window.Input) Input.clear(); };
+    let pendingTitleAfterRestore = false;
+    const hide = () => {
+        stopPageRepeat();
+        open = false;
+        liveSplitActive = false;
+        liveSplitFocus = "cheat";
+        syncLiveSplit();
+        syncMsgBadge();
+        if (layer) layer.hidden = true;
+        if (window.Input) Input.clear();
+        if (pendingTitleAfterRestore) {
+            pendingTitleAfterRestore = false;
+            if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
+                SceneManager.goto(Scene_Title);
+            }
+        }
+    };
     const cycleOpt = (arr, cur, d) => {
         const i = arr.indexOf(cur);
         return arr[(i < 0 ? 0 : i + (d || 1) + arr.length) % arr.length];
@@ -1166,7 +1185,7 @@
                     pick = null;
                     page = "msg";
                 } else {
-                    try { restoreBackup(pick); backups = listBackups(); message = L.restored; pick = "restored"; }
+                    try { restoreBackup(pick); backups = listBackups(); message = L.restored; pick = "restored"; pendingTitleAfterRestore = true; }
                     catch (err) { message = L.failed + ((err && err.message) || err); pick = null; }
                     page = "msg";
                 }
@@ -1175,7 +1194,7 @@
         }
         if (page === "msg") {
             if (isOk(k) || k === "Escape") {
-                if (pick === "restored") { pick = null; hide(); SceneManager.goto(Scene_Title); return; }
+                if (pick === "restored") { pick = null; hide(); return; }
                 page = "backups";
             }
             draw(); return;

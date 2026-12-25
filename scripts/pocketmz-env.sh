@@ -343,16 +343,15 @@ for c in candidates:
     src, mnt, fstype, opts = mi
     if mnt == "/boot" or mnt == "/" or fstype in SKIP_FS:
         continue
-    if "ro" in opts:
-        continue
     if not src.startswith("/dev/"):
         continue
     if src in seen_sources:
         continue
-    if not is_writable(mnt):
-        continue
+    p_dev = parent_dev(src)
+    same = bool(save_parent and p_dev == save_parent)
     free_mb = get_free_mb(mnt)
-    if free_mb < 50:
+    read_only = ("ro" in opts) or (not is_writable(mnt)) or (free_mb < 50)
+    if read_only and not same:
         continue
     seen_sources.add(src)
     vid = id_for(mnt, used_ids)
@@ -363,8 +362,6 @@ for c in candidates:
     else:
         host_base = posixpath.join(mnt, "roms", "savestates", "rpgmz")
     host_path = posixpath.join(host_base, game_id, "save-backups") if game_id else host_base
-    p_dev = parent_dev(src)
-    same = bool(save_parent and p_dev == save_parent)
     vols.append({
         "id": vid,
         "label": label_for(mnt),
@@ -372,10 +369,11 @@ for c in candidates:
         "mountPath": f"/tmp/pmz-backup-vols/{vid}",
         "freeMB": free_mb,
         "isSameAsSave": same,
+        "readOnly": read_only,
     })
 
 print("SAVE_LABEL=" + save_label)
-if len(vols) >= 2:
+if any(not v.get("readOnly") for v in vols) and (len(vols) >= 2 or (len(vols) == 1 and not vols[0]["isSameAsSave"])):
     print("SLOTS=" + json.dumps(vols, ensure_ascii=False, separators=(",", ":")))
     binds = "|".join(f"{v['id']}={v['hostPath']}" for v in vols)
     print("BINDS=" + binds)

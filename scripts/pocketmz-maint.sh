@@ -127,7 +127,7 @@ PY
 # where a downloaded / copied package may be
 ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
 PKG_PLACES="$ROMS_BASE/ports/PocketMZ/pocketmz.tar $RZ/pocketmz.tar /storage/roms/ports/PocketMZ/pocketmz.tar /storage/downloads/pocketmz.tar /userdata/roms/ports/PocketMZ/pocketmz.tar /roms/ports/PortMaster/PocketMZ/pocketmz.tar /roms/ports/PocketMZ/pocketmz.tar /roms2/ports/PocketMZ/pocketmz.tar /mnt/mmc/MUOS/PortMaster/PocketMZ/pocketmz.tar /mnt/sdcard/Ports/PocketMZ/pocketmz.tar"
-pkg_version() { tar -xOf "$1" VERSION 2>/dev/null | head -1 | tr -d '\r'; }
+pkg_version() { { tar -xOf "$1" VERSION 2>/dev/null || tar -xOf "$1" ./VERSION 2>/dev/null; } | head -1 | tr -d '\r'; }
 
 safe_title() {
   python3 - "$1" <<'PY' 2>/dev/null || printf '%s\n' "game"
@@ -182,27 +182,63 @@ case "$1" in
   export-saves)
     DEST="${2:-$ROMS_BASE/pocketmz-saves/$(date +%Y%m%d-%H%M%S)}"
     n=0
+    fail_cnt=0
+    _pmz_vol_tag() {
+      case "$1" in
+        /run/sd2/*|/run/sd2) echo sd2 ;;
+        /data/*|/data) echo data ;;
+        /storage/*|/storage) echo storage ;;
+        /userdata/*|/userdata) echo userdata ;;
+        /roms/*|/roms) echo roms ;;
+        /roms2/*|/roms2) echo roms2 ;;
+        *)
+          _vt=$(basename -- "$1" | tr -cd 'A-Za-z0-9_-')
+          printf '%s\n' "${_vt:-vol}" ;;
+      esac
+    }
     while IFS= read -r sb; do
       [ -n "$sb" ] && [ -d "$sb" ] || continue
+      vtag=$(_pmz_vol_tag "$sb")
       for s in "$sb"/*/save; do
         [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
         id=$(basename -- "$(dirname -- "$s")")
         t=$(safe_title "$(title_of "$id")")
-        if [ ! -d "$DEST/$id $t" ]; then
-          mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
+        dst_s="$DEST/$id $t"
+        [ -d "$dst_s" ] && dst_s="$DEST/$id $t [$vtag]"
+        if [ ! -d "$dst_s" ]; then
+          if mkdir -p "$dst_s" && cp -r "$s/." "$dst_s/"; then
+            n=$((n + 1))
+          else
+            fail_cnt=$((fail_cnt + 1))
+            rmdir "$dst_s" 2>/dev/null || true
+          fi
         fi
         bk="$(dirname -- "$s")/save-backups"
         if [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ]; then
-          mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
+          dst_bk="$DEST/save-backups/$id $t"
+          [ -d "$dst_bk" ] && dst_bk="$DEST/save-backups/$id $t [$vtag]"
+          if [ ! -d "$dst_bk" ]; then
+            if ! (mkdir -p "$dst_bk" && cp -r "$bk/." "$dst_bk/"); then
+              fail_cnt=$((fail_cnt + 1))
+              rmdir "$dst_bk" 2>/dev/null || true
+            fi
+          fi
         fi
       done
       # Also capture cross-card backup-only folders (no live save/ on that card)
       for bk in "$sb"/*/save-backups; do
         [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ] || continue
+        _sib_s="$(dirname -- "$bk")/save"
+        [ -d "$_sib_s" ] && [ -n "$(ls -A "$_sib_s" 2>/dev/null)" ] && continue
         id=$(basename -- "$(dirname -- "$bk")")
         t=$(safe_title "$(title_of "$id")")
-        if [ ! -d "$DEST/save-backups/$id $t" ]; then
-          mkdir -p "$DEST/save-backups/$id $t" && cp -r "$bk/." "$DEST/save-backups/$id $t/"
+        dst_bk="$DEST/save-backups/$id $t"
+        [ -d "$dst_bk" ] && dst_bk="$DEST/save-backups/$id $t [$vtag]"
+        if [ ! -d "$dst_bk" ]; then
+          if ! (mkdir -p "$dst_bk" && cp -r "$bk/." "$dst_bk/"); then
+            fail_cnt=$((fail_cnt + 1))
+            rmdir "$dst_bk" 2>/dev/null || true
+          fi
         fi
       done
     done <<EOF_SB
@@ -213,11 +249,21 @@ EOF_SB
       for s in "$g/save" "$g/www/save"; do
         [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
         t=$(safe_title "$(title_of "$id")")
-        if [ ! -d "$DEST/$id $t" ]; then
-          mkdir -p "$DEST/$id $t" && cp -r "$s/." "$DEST/$id $t/" && n=$((n + 1))
+        dst_s="$DEST/$id $t"
+        [ -d "$dst_s" ] && dst_s="$DEST/$id $t [local]"
+        if [ ! -d "$dst_s" ]; then
+          if mkdir -p "$dst_s" && cp -r "$s/." "$dst_s/"; then
+            n=$((n + 1))
+          else
+            fail_cnt=$((fail_cnt + 1))
+            rmdir "$dst_s" 2>/dev/null || true
+          fi
         fi
       done
     done
+    if [ "$fail_cnt" -gt 0 ]; then
+      fail "$(T "导出完成但有 $fail_cnt 项读取失败（可能存在坏簇，已导出 $n 个游戏到 $DEST）" "$DEST への書き出しで $fail_cnt 件の読み取り失敗（$n 本書き出し済み）" "exported $n games to $DEST with $fail_cnt I/O failures")"
+    fi
     [ "$n" -gt 0 ] || ok "$(T "没有可导出的存档" "書き出すセーブがありません" "no saves to export")"
     ok "$(T "已导出 $n 个游戏的存档到 $DEST" "$n 本のセーブを $DEST に書き出しました" "$n games -> $DEST")" ;;
 

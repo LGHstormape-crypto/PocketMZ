@@ -109,6 +109,9 @@
                 const _origIR = (m > 1 && _in && typeof _in.isRepeated === "function") ? _in.isRepeated : null;
                 const _origTIT = (m > 1 && _tin && typeof _tin.isTriggered === "function") ? _tin.isTriggered : null;
                 const _origTIR = (m > 1 && _tin && typeof _tin.isRepeated === "function") ? _tin.isRepeated : null;
+                const _origTIC = (m > 1 && _tin && typeof _tin.isCancelled === "function") ? _tin.isCancelled : null;
+                const _origTIL = (m > 1 && _tin && typeof _tin.isReleased === "function") ? _tin.isReleased : null;
+                const _origTIK = (m > 1 && _tin && typeof _tin.isClicked === "function") ? _tin.isClicked : null;
                 try {
                     for (let i = 0; i < m; i++) {
                         if (isMenuBlocking() || paused || !this._scene) break;
@@ -118,6 +121,9 @@
                             if (_origIR) _in.isRepeated = () => false;
                             if (_origTIT) _tin.isTriggered = () => false;
                             if (_origTIR) _tin.isRepeated = () => false;
+                            if (_origTIC) _tin.isCancelled = () => false;
+                            if (_origTIL) _tin.isReleased = () => false;
+                            if (_origTIK) _tin.isClicked = () => false;
                         }
                         _updateScene.apply(this, arguments);
                     }
@@ -126,6 +132,9 @@
                     if (_origIR) _in.isRepeated = _origIR;
                     if (_origTIT) _tin.isTriggered = _origTIT;
                     if (_origTIR) _tin.isRepeated = _origTIR;
+                    if (_origTIC) _tin.isCancelled = _origTIC;
+                    if (_origTIL) _tin.isReleased = _origTIL;
+                    if (_origTIK) _tin.isClicked = _origTIK;
                 }
             };
             if (typeof SceneManager.updateInputData === "function") {

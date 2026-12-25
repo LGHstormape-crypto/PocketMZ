@@ -100,6 +100,7 @@ _pmz_portmaster_finish() {
     wait "$_pmz_audio_pid" 2>/dev/null || true
     _pmz_audio_pid=""
   fi
+  [ -n "${RZ:-}" ] && [ -f "$RZ/beta/beta-mount.sh" ] && sh "$RZ/beta/beta-mount.sh" umount >/dev/null 2>&1 || true
   if [ "$_pmz_used_control_txt" = 1 ] && [ -n "${BASH_VERSION:-}" ] && declare -F pm_finish >/dev/null 2>&1; then
     pm_finish >/dev/null 2>&1 || true
   fi

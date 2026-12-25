@@ -43,6 +43,7 @@
   "beta_files": [
     "beta-mount.sh",
     "beta-version.sh",
+    "effect-lifetimes.json",
     "pmz-quirks.sh",
     "run-pmzrun.sh",
     "overlay.js",

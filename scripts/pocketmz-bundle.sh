@@ -141,7 +141,7 @@ for d in mf.get("dirs", []):
             copy_file(fp, f"{d['dst']}/{rel_sub}")
 PY
 
-tar -cf "$OUT" -C "$STAGE_TAR" .
+(cd "$STAGE_TAR" && tar -cf "$OUT" -- *)
 cp "$RZ/VERSION" "$PORTS/PocketMZ/VERSION"
 cp "$RZ/ports/PocketMZ.sh" "$PORTS/PocketMZ.sh"
 chmod +x "$PORTS/PocketMZ.sh"

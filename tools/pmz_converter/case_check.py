@@ -119,11 +119,13 @@ def _safe_rename_entry(parent_dir, cur_name, want_name):
     if cur_name.lower() != want_name.lower() and os.path.exists(dst):
         raise FileExistsError("target already exists: %s" % dst)
     if os.path.exists(dst):
+        same = False
         try:
-            if not os.path.samefile(src, dst):
-                raise FileExistsError("distinct case-colliding target exists: %s" % dst)
+            same = os.path.samefile(src, dst)
         except OSError:
-            pass
+            same = False
+        if not same:
+            raise FileExistsError("distinct case-colliding target exists: %s" % dst)
     tmp = src + ".__pmz_case_tmp__"
     seq = 1
     while os.path.exists(tmp):
@@ -149,7 +151,15 @@ def _two_step_rename(web_root, real_rel, target_rel):
         src = os.path.join(web_root, *real_parts)
         dst = os.path.join(web_root, *target_parts)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        _safe_rename_entry(os.path.dirname(src), os.path.basename(src), os.path.basename(dst))
+        if os.path.exists(dst):
+            same = False
+            try:
+                same = os.path.samefile(src, dst)
+            except OSError:
+                same = False
+            if not same:
+                raise FileExistsError("distinct target exists: %s" % dst)
+        os.replace(src, dst)
         return
     cur_dir = web_root
     for i in range(len(real_parts)):

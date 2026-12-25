@@ -276,6 +276,25 @@ def test_se_routing_parent_dir_case_and_rollback():
         shutil.rmtree(d3, ignore_errors=True)
 
 
+    # 4. JS-3: _safe_rename_entry must NOT swallow FileExistsError when distinct case-colliding target exists
+    from pmz_converter.case_check import _safe_rename_entry
+    d4 = tempfile.mkdtemp(prefix="pmz-case-collide-")
+    try:
+        p_src = os.path.join(d4, "hero.png")
+        with open(p_src, "wb") as f:
+            f.write(PNG_PLAIN)
+        with mock.patch("pmz_converter.case_check.os.path.exists", return_value=True), \
+             mock.patch("pmz_converter.case_check.os.path.samefile", return_value=False):
+            raised = False
+            try:
+                _safe_rename_entry(d4, "hero.png", "Hero.png")
+            except FileExistsError:
+                raised = True
+            assert raised, "JS-3: FileExistsError must propagate instead of being swallowed by except OSError"
+    finally:
+        shutil.rmtree(d4, ignore_errors=True)
+
+
 def test_result_out_dir_wired_for_push_to():
     r = pmz_conv.Result(name="demo", out_dir=Path("/tmp/demo-out"))
     assert r.out_dir == Path("/tmp/demo-out")

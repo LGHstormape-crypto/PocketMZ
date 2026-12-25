@@ -13,12 +13,14 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import tarfile
 import threading
 import time
 import uuid
+import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 MIN_FREE_MARGIN_BYTES = 64 * 1024 * 1024  # 64 MB safety headroom
@@ -26,6 +28,9 @@ FREE_SPACE_FACTOR = 1.1
 GLOBAL_SAVE_NAMES = {"global.rpgsave", "global.rmmzsave"}
 ALLOWED_SAVE_EXTS = {".rpgsave", ".rmmzsave", ".json", ".dat", ".sav", ".bak"}
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_FILE_SAVE_RE = re.compile(r"^file\d+\.(rpgsave|rmmzsave)$", re.IGNORECASE)
+_LZ_KEY_STR_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+_LZ_BASE64_REV = {ch: idx for idx, ch in enumerate(_LZ_KEY_STR_BASE64)}
 
 
 class TransferError(RuntimeError):
@@ -159,6 +164,195 @@ def _is_any_game_running(procs: List[str]) -> bool:
         if any(k in lp for k in ("pmzrun.js", "pocketmz-run.sh", "nwjs", "nw ")):
             return True
     return False
+
+
+def lzstring_decompress_from_base64(input_str: str) -> Optional[str]:
+    """Decompress an LZString Base64 string matching RPG Maker MV LZString.decompressFromBase64."""
+    if not input_str or not isinstance(input_str, str):
+        return None
+    length = len(input_str)
+    reset_value = 32
+    dictionary: Dict[int, str] = {0: "", 1: "", 2: ""}
+    enlarge_in = 4
+    dict_size = 4
+    num_bits = 3
+    result: List[str] = []
+
+    val = _LZ_BASE64_REV.get(input_str[0])
+    if val is None:
+        return None
+    position = reset_value
+    index = 1
+
+    def read_bits(n_bits: int) -> Optional[int]:
+        nonlocal val, position, index
+        bits = 0
+        maxpower = 1 << n_bits
+        power = 1
+        while power != maxpower:
+            resb = val & position
+            position >>= 1
+            if position == 0:
+                position = reset_value
+                if index < length:
+                    v = _LZ_BASE64_REV.get(input_str[index])
+                    if v is None:
+                        return None
+                    val = v
+                    index += 1
+                elif index == length:
+                    val = 0
+                    index += 1
+                else:
+                    return None
+            bits |= (1 if resb > 0 else 0) * power
+            power <<= 1
+        return bits
+
+    nxt = read_bits(2)
+    if nxt is None:
+        return None
+    if nxt == 0:
+        c = read_bits(8)
+        if c is None:
+            return None
+        first = chr(c)
+    elif nxt == 1:
+        c = read_bits(16)
+        if c is None:
+            return None
+        first = chr(c)
+    elif nxt == 2:
+        return ""
+    else:
+        return None
+
+    dictionary[3] = first
+    w = first
+    result.append(first)
+
+    while True:
+        if index > length:
+            return None
+        c = read_bits(num_bits)
+        if c is None:
+            return None
+        if c == 0:
+            b = read_bits(8)
+            if b is None:
+                return None
+            dictionary[dict_size] = chr(b)
+            c = dict_size
+            dict_size += 1
+            enlarge_in -= 1
+        elif c == 1:
+            b = read_bits(16)
+            if b is None:
+                return None
+            dictionary[dict_size] = chr(b)
+            c = dict_size
+            dict_size += 1
+            enlarge_in -= 1
+        elif c == 2:
+            return "".join(result)
+
+        if enlarge_in == 0:
+            enlarge_in = 1 << num_bits
+            num_bits += 1
+
+        if c in dictionary:
+            entry = dictionary[c]
+        elif c == dict_size:
+            entry = w + w[0]
+        else:
+            return None
+
+        result.append(entry)
+        dictionary[dict_size] = w + entry[0]
+        dict_size += 1
+        enlarge_in -= 1
+        w = entry
+
+        if enlarge_in == 0:
+            enlarge_in = 1 << num_bits
+            num_bits += 1
+
+
+def validate_save_bytes(filename: str, data: bytes) -> Tuple[bool, str]:
+    """Validate an RPG Maker MV/MZ save payload and return (ok, reason)."""
+    base = os.path.basename(filename or "")
+    base_low = base.lower()
+    ext = os.path.splitext(base_low)[1]
+
+    if ext in (".rpgsave", ".rmmzsave"):
+        if not data:
+            return False, "0-byte save file"
+        try:
+            raw_text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return False, f"invalid UTF-8: {exc}"
+
+        if ext == ".rpgsave":
+            decompressed = lzstring_decompress_from_base64(raw_text.strip())
+            if not decompressed:
+                return False, "LZString decompression failed"
+        else:
+            try:
+                raw_zip = raw_text.encode("latin1")
+            except UnicodeEncodeError as exc:
+                return False, f"invalid rmmzsave encoding: {exc}"
+            try:
+                decompressed = zlib.decompress(raw_zip).decode("utf-8")
+            except (zlib.error, UnicodeDecodeError) as exc:
+                return False, f"zlib decompression failed: {exc}"
+
+        try:
+            obj = json.loads(decompressed)
+        except ValueError as exc:
+            return False, f"invalid save JSON: {exc}"
+
+        if _FILE_SAVE_RE.match(base_low):
+            if not isinstance(obj, dict):
+                return False, "save slot payload is not a JSON object"
+            missing = {"system", "party", "player"} - set(obj.keys())
+            if missing:
+                return False, f"missing required keys: {', '.join(sorted(missing))}"
+            return True, "ok"
+        if base_low in GLOBAL_SAVE_NAMES:
+            if not isinstance(obj, list):
+                return False, "global save payload is not a JSON list"
+            return True, "ok"
+        if base_low in ("config.rpgsave", "config.rmmzsave"):
+            if not isinstance(obj, dict):
+                return False, "config save payload is not a JSON object"
+            return True, "ok"
+        if not isinstance(obj, (dict, list)):
+            return False, "custom save payload must be a JSON object or list"
+        return True, "ok"
+
+    if ext == ".json":
+        if not data:
+            return True, "ok"
+        try:
+            json.loads(data.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            return False, f"invalid JSON: {exc}"
+        return True, "ok"
+
+    if ext in ALLOWED_SAVE_EXTS:
+        return True, "ok"
+
+    return False, f"unsupported save extension: {ext}"
+
+
+def validate_save_file(file_path: str) -> Tuple[bool, str]:
+    """Read a save file from disk and validate its format and structure."""
+    try:
+        with open(file_path, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        return False, f"read failed: {exc}"
+    return validate_save_bytes(os.path.basename(file_path), data)
 
 
 def validate_game_dir(src_dir: str) -> Tuple[str, int, int]:
@@ -362,16 +556,16 @@ def _select_volume(probe: Dict[str, Any], volume: Optional[str] = None) -> Dict[
 
 def _resolve_target_name(base_name: str, existing: List[str], conflict: str) -> str:
     clean = _sanitize_remote_name(base_name)
-    ex_lower = {str(e).lower() for e in existing}
-    if clean.lower() not in ex_lower:
+    ex_map = {str(e).lower(): str(e) for e in existing}
+    if clean.lower() not in ex_map:
         return clean
     if conflict == "abort":
         raise TransferError(f"目标已存在同名目录: {clean}（如需覆盖请选择 overwrite 或改用 rename）")
     if conflict == "overwrite":
-        return clean
+        return ex_map[clean.lower()]
     if conflict == "rename":
         idx = 2
-        while f"{clean}-{idx}".lower() in ex_lower:
+        while f"{clean}-{idx}".lower() in ex_map:
             idx += 1
         return f"{clean}-{idx}"
     raise TransferError(f"未知的同名策略: {conflict}")
@@ -384,6 +578,15 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         f"final_name = {final_name!r}\n"
         f"token = {token!r}\n"
         f"overwrite = {bool(overwrite)!r}\n"
+        "def _fsync_dir(d):\n"
+        "    try:\n"
+        "        dfd = os.open(d, os.O_RDONLY)\n"
+        "        try:\n"
+        "            os.fsync(dfd)\n"
+        "        finally:\n"
+        "            os.close(dfd)\n"
+        "    except OSError:\n"
+        "        pass\n"
         "os.makedirs(parent, exist_ok=True)\n"
         "tmp_dir = os.path.join(parent, '.pmz-incoming-' + token)\n"
         "old_dir = os.path.join(parent, '.pmz-old-' + token)\n"
@@ -413,6 +616,10 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         "                        if not chunk:\n"
         "                            break\n"
         "                        out.write(chunk)\n"
+        "                    out.flush()\n"
+        "                    os.fsync(out.fileno())\n"
+        "    _fsync_dir(tmp_dir)\n"
+        "    _fsync_dir(parent)\n"
         "    if overwrite and os.path.exists(final_dir):\n"
         "        shutil.rmtree(old_dir, ignore_errors=True)\n"
         "        os.replace(final_dir, old_dir)\n"
@@ -422,9 +629,11 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         "            if os.path.exists(old_dir) and not os.path.exists(final_dir):\n"
         "                os.replace(old_dir, final_dir)\n"
         "            raise\n"
+        "        _fsync_dir(parent)\n"
         "        shutil.rmtree(old_dir, ignore_errors=True)\n"
         "    else:\n"
         "        os.replace(tmp_dir, final_dir)\n"
+        "        _fsync_dir(parent)\n"
         "except Exception:\n"
         "    shutil.rmtree(tmp_dir, ignore_errors=True)\n"
         "    raise\n"
@@ -602,10 +811,14 @@ def list_remote_saves(cfg: DeviceConfig) -> List[Dict[str, Any]]:
 
 def _locate_remote_save(probe: Dict[str, Any], game_id: str, volume: Optional[str] = None) -> Dict[str, Any]:
     saves = probe.get("saves") or []
-    matches = [s for s in saves if s.get("game_id") == game_id]
+    candidates = saves
     if volume:
         want = str(volume).strip().lower()
-        matches = [s for s in matches if s.get("volume_id", "").lower() == want]
+        candidates = [s for s in candidates if s.get("volume_id", "").lower() == want]
+    matches = [s for s in candidates if s.get("game_id") == game_id]
+    if not matches:
+        low_id = (game_id or "").lower()
+        matches = [s for s in candidates if (s.get("game_id") or "").lower() == low_id]
     if not matches:
         raise TransferError(f"远端未找到游戏存档: {game_id}" + (f" (卷 {volume})" if volume else ""))
     # Prefer newest save when multiple volumes hold copies
@@ -721,6 +934,15 @@ def pull_save(
             pass
         raise
 
+    corrupt_files: List[Dict[str, str]] = []
+    for item in pulled_files:
+        rel = item["path"]
+        if os.path.splitext(rel)[1].lower() in (".rpgsave", ".rmmzsave"):
+            target = os.path.join(dest_save, rel.replace("/", os.sep))
+            ok_save, reason = validate_save_file(target)
+            if not ok_save:
+                corrupt_files.append({"path": rel, "reason": reason})
+
     manifest = {
         "version": 1,
         "game_id": game_id,
@@ -730,6 +952,8 @@ def pull_save(
         "remote_save_dir": remote_save_dir,
         "pulled_at": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "files": pulled_files,
+        "corrupt_files": corrupt_files,
+        "has_corrupt": bool(corrupt_files),
     }
     os.makedirs(dest_root, exist_ok=True)
     tmp_mf = result["manifest_path"] + ".tmp"
@@ -739,6 +963,8 @@ def pull_save(
 
     result["file_count"] = len(pulled_files)
     result["total_bytes"] = sum(f["size"] for f in pulled_files)
+    result["corrupt_files"] = corrupt_files
+    result["has_corrupt"] = bool(corrupt_files)
     return result
 
 
@@ -757,7 +983,13 @@ def _validate_local_save_dir(local_save_dir: str) -> List[Tuple[str, str, int]]:
             if ext not in ALLOWED_SAVE_EXTS:
                 raise TransferError(f"检测到非存档文件，拒绝回推: {fn}")
             sz = os.path.getsize(fp)
-            if fn.lower() in GLOBAL_SAVE_NAMES and sz == 0:
+            if ext in (".rpgsave", ".rmmzsave"):
+                if sz == 0:
+                    raise TransferError(f"拒绝回推 0 字节存档文件: {fn}")
+                ok_save, reason = validate_save_file(fp)
+                if not ok_save:
+                    raise TransferError(f"检测到损坏的存档文件，拒绝回推: {fn} ({reason})")
+            elif fn.lower() in GLOBAL_SAVE_NAMES and sz == 0:
                 raise TransferError(f"拒绝回推 0 字节全局索引文件: {fn}")
             rel = os.path.relpath(fp, local_save_dir).replace("\\", "/")
             entries.append((fp, rel, sz))
@@ -781,17 +1013,22 @@ def push_save(
     if _is_game_running(probe.get("running_procs") or [], game_id) or probe.get("game_running"):
         raise TransferError(f"远端游戏正在运行，请先退出游戏再回推存档: {game_id}")
 
+    saves = probe.get("saves") or []
+    matched_saves = [s for s in saves if s.get("game_id") == game_id]
+    if not matched_saves:
+        low_id = (game_id or "").lower()
+        matched_saves = [s for s in saves if (s.get("game_id") or "").lower() == low_id]
+
     if volume is not None and str(volume).strip():
         vol = _select_volume(probe, volume)
     else:
         existing_vols = []
         seen_vids = set()
-        for s in probe.get("saves") or []:
-            if s.get("game_id") == game_id:
-                vid = s.get("volume_id")
-                if vid and vid not in seen_vids:
-                    seen_vids.add(vid)
-                    existing_vols.append(vid)
+        for s in matched_saves:
+            vid = s.get("volume_id")
+            if vid and vid not in seen_vids:
+                seen_vids.add(vid)
+                existing_vols.append(vid)
         if len(existing_vols) == 1:
             vol = _select_volume(probe, existing_vols[0])
         elif len(existing_vols) > 1:
@@ -801,7 +1038,9 @@ def push_save(
             )
         else:
             vol = _select_volume(probe, None)
-    safe_id = _sanitize_remote_name(game_id)
+    matched_on_vol = [s for s in matched_saves if s.get("volume_id") == vol["id"]]
+    resolved_id = matched_on_vol[0]["game_id"] if matched_on_vol and matched_on_vol[0].get("game_id") else game_id
+    safe_id = _sanitize_remote_name(resolved_id)
     remote_parent = f"{vol['saves_dir']}/{safe_id}"
     remote_save_dir = f"{remote_parent}/save"
     ts = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -818,6 +1057,7 @@ def push_save(
         "files_pushed": len(entries),
         "bytes_pushed": total_bytes,
         "dry_run": bool(dry_run),
+        "pre_push_skipped_corrupt": [],
     }
     if dry_run:
         return result
@@ -825,23 +1065,48 @@ def push_save(
     # Mandatory Step 1: create pre-push backup snapshot on remote before touching save/
     bk_res = _run_ssh_python(
         cfg,
-        "import json, os, shutil\n"
+        "import json, os, shutil, stat\n"
         "req = json.loads(os.environ['PMZ_REQ'])\n"
         "src = req['save_dir']; dst = req['backup_dir']\n"
         "os.makedirs(os.path.dirname(dst), exist_ok=True)\n"
         "copied = 0\n"
+        "skipped_corrupt = []\n"
         "if os.path.isdir(src) and os.listdir(src):\n"
         "    if os.path.exists(dst): shutil.rmtree(dst)\n"
-        "    shutil.copytree(src, dst)\n"
-        "    copied = sum(len(fs) for _, _, fs in os.walk(dst))\n"
-        "    if copied == 0:\n"
+        "    os.makedirs(dst, exist_ok=True)\n"
+        "    for dp, dns, fns in os.walk(src):\n"
+        "        dns.sort(); fns.sort()\n"
+        "        for fn in fns:\n"
+        "            sp = os.path.join(dp, fn)\n"
+        "            rel = os.path.relpath(sp, src).replace('\\\\', '/')\n"
+        "            tp = os.path.join(dst, rel.replace('/', os.sep))\n"
+        "            try:\n"
+        "                st = os.lstat(sp)\n"
+        "                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):\n"
+        "                    continue\n"
+        "                os.makedirs(os.path.dirname(tp), exist_ok=True)\n"
+        "                shutil.copy2(sp, tp)\n"
+        "                copied += 1\n"
+        "            except OSError:\n"
+        "                if os.path.exists(tp):\n"
+        "                    try:\n"
+        "                        os.remove(tp)\n"
+        "                    except OSError:\n"
+        "                        pass\n"
+        "                skipped_corrupt.append(rel)\n"
+        "    if skipped_corrupt:\n"
+        "        snap = {'version': 1, 'type': 'pre-push', 'skippedCorruptFiles': skipped_corrupt}\n"
+        "        with open(os.path.join(dst, 'snapshot.json'), 'w', encoding='utf-8') as sf:\n"
+        "            json.dump(snap, sf, ensure_ascii=False, indent=2)\n"
+        "    if copied == 0 and not skipped_corrupt:\n"
         "        raise RuntimeError('pre-push backup copied 0 files')\n"
-        "print(json.dumps({'ok': True, 'copied': copied, 'backup_dir': dst}))\n",
+        "print(json.dumps({'ok': True, 'copied': copied, 'skipped_corrupt': skipped_corrupt, 'backup_dir': dst}))\n",
         payload={"save_dir": remote_save_dir, "backup_dir": pre_push_dir},
         timeout=30,
     )
     if not bk_res.get("ok"):
         raise TransferError(f"创建远端 pre-push 备份失败，已中止回推: {pre_push_dir}")
+    result["pre_push_skipped_corrupt"] = bk_res.get("skipped_corrupt", [])
 
     # Step 2: stream tar into temp dir and atomically swap save/
     token = uuid.uuid4().hex[:10]
