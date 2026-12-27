@@ -162,7 +162,7 @@ static void vid_push_audio(PmzVid *v, const int16_t *pcm, int frames, double pts
 static void vid_publish_frame(PmzVid *v, AVFrame *vf, double pts, int isFirst) {
   if (!vf || vf->width <= 0 || vf->height <= 0) return;
   enum AVPixelFormat pixFmt = (enum AVPixelFormat)vf->format;
-  if (pixFmt == AV_PIX_FMT_NONE) return;
+  if (pixFmt <= AV_PIX_FMT_NONE) return;
   struct SwsContext *sws = sws_getCachedContext(
     v->sws, vf->width, vf->height, pixFmt,
     v->outW, v->outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
@@ -434,15 +434,18 @@ DEFR(vidOpen, 3,
   v->outH = (int)lround(v->srcH * sc); if (v->outH < 2) v->outH = 2;
   v->duration = v->fmt->duration != AV_NOPTS_VALUE ? (double)v->fmt->duration / AV_TIME_BASE : 0.0;
 
-  v->sws = sws_getContext(v->srcW, v->srcH, v->vcc->pix_fmt, v->outW, v->outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
-  if (!v->sws) { vid_free_slot(env, v); set_str(env, o, "error", "sws_getContext failed"); return o; }
+  if (v->vcc->pix_fmt > AV_PIX_FMT_NONE) {
+    v->sws = sws_getContext(v->srcW, v->srcH, v->vcc->pix_fmt, v->outW, v->outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!v->sws) { vid_free_slot(env, v); set_str(env, o, "error", "sws_getContext failed"); return o; }
+  }
 
   v->aidx = av_find_best_stream(v->fmt, AVMEDIA_TYPE_AUDIO, -1, v->vidx, &ac, 0);
   if (v->aidx >= 0 && ac) {
     v->acc = avcodec_alloc_context3(ac);
     if (v->acc && avcodec_parameters_to_context(v->acc, v->fmt->streams[v->aidx]->codecpar) >= 0 && avcodec_open2(v->acc, ac, NULL) == 0) {
       AVChannelLayout outL; av_channel_layout_default(&outL, 2);
-      if (swr_alloc_set_opts2(&v->swr, &outL, AV_SAMPLE_FMT_S16, v->arate, &v->acc->ch_layout, v->acc->sample_fmt, v->acc->sample_rate, 0, NULL) == 0 && swr_init(v->swr) == 0) {
+      if (v->acc->sample_fmt > AV_SAMPLE_FMT_NONE && v->acc->sample_rate > 0 && v->acc->ch_layout.nb_channels > 0 &&
+          swr_alloc_set_opts2(&v->swr, &outL, AV_SAMPLE_FMT_S16, v->arate, &v->acc->ch_layout, v->acc->sample_fmt, v->acc->sample_rate, 0, NULL) == 0 && swr_init(v->swr) == 0) {
         v->aring = calloc(VID_ARING * 2, sizeof(int16_t));
         v->atb = av_q2d(v->fmt->streams[v->aidx]->time_base);
         v->hasAudio = v->aring != NULL;

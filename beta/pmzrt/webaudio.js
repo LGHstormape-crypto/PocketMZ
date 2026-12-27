@@ -151,12 +151,18 @@ module.exports.create = function ({ pmz, log, warn, volume, dump, env }) {
       const hold = this._evalAt(ct);
       let k = 0;
       while (k < this._ev.length && this._ev[k].t < ct) k++;
+      let holdType = 0, holdT0 = ct, holdV0 = hold;
+      if (k < this._ev.length && (this._ev[k].type === 1 || this._ev[k].type === 2)) {
+        holdType = this._ev[k].type;
+        holdT0 = this._ev[k].t0;
+        holdV0 = this._ev[k].v0;
+      }
       this._ev.length = k;
-      if (!this._ev.length || this._ev[this._ev.length - 1].t <= cur) {
+      if (holdType === 0 && (!this._ev.length || this._ev[this._ev.length - 1].t <= cur)) {
         this._ev.length = 0;
         this._v = hold;
       }
-      this._insertEv({ type: 0, t: ct, v: hold, t0: ct, v0: hold, tc: 0 });
+      this._insertEv({ type: holdType, t: ct, v: hold, t0: holdT0, v0: holdV0, tc: 0 });
       pmz.auParam(this._n._id, this._w, 6, 0, ct, 0);
       return this;
     }

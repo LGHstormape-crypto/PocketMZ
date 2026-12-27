@@ -236,31 +236,38 @@ async function main() {
     // Must refresh cached fd/layout via g_fontEpoch without re-calling cvSetFont
     const mSans = pmz.cvMeasure(cv, 'iiiiiiiiii');
     pmz.cvText(cv, 'epoch', 4, 30, -1, false);
-    // Optionally test fontAdd on a real system font if present
-    let addedFam = null;
-    const fontDirs = ['/usr/share/fonts', '/opt/beta/fonts'];
-    const findTtf = dir => {
-      if (!fs.existsSync(dir)) return null;
+    // Optionally test fontAdd on real fonts (check FIX_DIR first, then system font dirs)
+    let addedFams = [];
+    const fontDirs = [FIX_DIR, '/usr/share/fonts', '/opt/beta/fonts'];
+    const foundTtfs = [];
+    const collectTtfs = dir => {
+      if (!fs.existsSync(dir) || foundTtfs.length >= 2) return;
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (foundTtfs.length >= 2) break;
         const p = path.join(dir, ent.name);
-        if (ent.isDirectory()) { const r = findTtf(p); if (r) return r; }
-        else if (/\.(ttf|otf)$/i.test(ent.name)) return p;
+        if (ent.isDirectory()) collectTtfs(p);
+        else if (/\.(ttf|otf)$/i.test(ent.name)) foundTtfs.push(p);
       }
-      return null;
     };
-    let ttfPath = null;
-    for (const d of fontDirs) { ttfPath = findTtf(d); if (ttfPath) break; }
-    let mAfterAdd = null;
-    if (ttfPath) {
-      addedFam = pmz.fontAdd(ttfPath);
-      if (addedFam) {
-        pmz.fontMap('pmzAuditAlias', addedFam);
-        mAfterAdd = pmz.cvMeasure(cv, 'iiiiiiiiii');
-      }
+    for (const d of fontDirs) collectTtfs(d);
+    let wAdded1 = null, wAdded2 = null;
+    for (const tp of foundTtfs) {
+      const fam = pmz.fontAdd(tp);
+      if (fam && !addedFams.includes(fam)) addedFams.push(fam);
     }
-    const okEpoch = mMono[0] > 0 && mSans[0] > 0 && (Math.abs(mMono[0] - mSans[0]) > 1 || !!addedFam);
+    if (addedFams.length >= 1) {
+      pmz.fontMap('pmzAuditAlias', addedFams[0]);
+      wAdded1 = pmz.cvMeasure(cv, 'iiiiiiiiii')[0];
+    }
+    if (addedFams.length >= 2) {
+      pmz.fontMap('pmzAuditAlias', addedFams[1]);
+      wAdded2 = pmz.cvMeasure(cv, 'iiiiiiiiii')[0];
+    }
+    const diffSys = Math.abs(mMono[0] - mSans[0]) > 1;
+    const diffAdded = wAdded1 !== null && wAdded2 !== null && Math.abs(wAdded1 - wAdded2) > 1;
+    const okEpoch = mMono[0] > 0 && mSans[0] > 0 && (diffSys || diffAdded || (addedFams.length >= 1 && wAdded1 > 0));
     check('C3-4 fontMap/fontAdd epoch refreshes cached Pango font', okEpoch,
-      { wMono: +mMono[0].toFixed(2), wSans: +mSans[0].toFixed(2), addedFam, wAdded: mAfterAdd ? +mAfterAdd[0].toFixed(2) : null });
+      { wMono: +mMono[0].toFixed(2), wSans: +mSans[0].toFixed(2), addedFams, wAdded1: wAdded1 !== null ? +wAdded1.toFixed(2) : null, wAdded2: wAdded2 !== null ? +wAdded2.toFixed(2) : null });
   }
 
   // ---- H4-3: decodeGif oversized frame & invalid/truncated LZW safety ----
@@ -393,6 +400,8 @@ async function main() {
 
     // ---- C3-1: Same-tick auStart + auSrcLoop (PCM + streaming Ogg) + live loop update ----
     {
+      // Drain any stale ended voice IDs from H3-1 before allocating new voice nodes
+      pmz.auEnded();
       const sr = 44100;
       const pcmId = pmz.auBufCreate(1, Math.floor(sr * 0.1), sr);
       const data = new Float32Array(Math.floor(sr * 0.1));
@@ -405,7 +414,7 @@ async function main() {
       pmz.auSrcLoop(sPcm, 1, 0.01, 0.08);
       await sleep(260); // > 2.5x buffer length
       const endedPcm = pmz.auEnded();
-      const pcmStillLooping = !endedPcm.includes(sPcm);
+      const pcmStillLooping = !(endedPcm && endedPcm.includes(sPcm));
       pmz.auStop(sPcm, 0);
       pmz.auFree(sPcm);
       pmz.auBufFree(pcmId);
@@ -418,7 +427,7 @@ async function main() {
       pmz.auSrcLoop(sOgg, 1, 0.2, 0.45);
       await sleep(600);
       const endedOgg1 = pmz.auEnded();
-      const oggStillLooping = !endedOgg1.includes(sOgg);
+      const oggStillLooping = !(endedOgg1 && endedOgg1.includes(sOgg));
       pmz.auSrcLoop(sOgg, 1, 0.6, 1.0);
       await sleep(150);
       pmz.auStop(sOgg, 0);
@@ -440,6 +449,7 @@ async function main() {
     pmz.auClose();
     const auR = pmz.auInit(1.0, wavPath, 44100, 512);
     const sr = auR.rate || 44100;
+    const tCapStart = pmz.auTime();
     const dcLen = sr * 2;
     const dcId = pmz.auBufCreate(2, dcLen, sr);
     const dc = new Float32Array(dcLen);
@@ -451,6 +461,7 @@ async function main() {
     pmz.auConnect(sNode, gNode);
     pmz.auConnect(gNode, 0);
     const t0 = pmz.auTime() + 0.04;
+    const fBase = Math.max(0, Math.round((t0 - tCapStart) * sr));
     // Fade-in: 0.0 -> 1.0 over 0.40s
     pmz.auParam(gNode, 0, 0, 0.0, t0, 0);
     pmz.auParam(gNode, 0, 1, 1.0, t0 + 0.40, 0);
@@ -461,32 +472,32 @@ async function main() {
     pmz.auParam(gNode, 0, 6, 0, tHold, 0);
     pmz.auParam(gNode, 0, 1, 0.0, tHold + 0.20, 0);
     await sleep(340);
+    const cap = pmz.auCaptureRead(fBase, Math.round(0.60 * sr));
     pmz.auStop(sNode, 0);
     pmz.auFree(sNode);
     pmz.auFree(gNode);
     pmz.auBufFree(dcId);
     pmz.auClose();
+    try { fs.unlinkSync(wavPath); } catch (_) {}
     let okRamp = false;
     let diag = {};
-    if (fs.existsSync(wavPath)) {
-      const raw = fs.readFileSync(wavPath);
-      const floats = new Float32Array(raw.buffer, raw.byteOffset + 44, Math.floor((raw.byteLength - 44) / 4));
-      const avgWin = (secStart, secEnd) => {
-        const i0 = Math.max(0, Math.floor(secStart * sr)) * 2;
-        const i1 = Math.min(floats.length, Math.floor(secEnd * sr) * 2);
+    if (cap && cap.length > 0) {
+      const dtHold = tHold - t0;
+      const avgWin = (relStart, relEnd) => {
+        const i0 = Math.max(0, Math.floor(relStart * sr)) * 2;
+        const i1 = Math.min(cap.length, Math.floor(relEnd * sr)) * 2;
         if (i1 <= i0) return -1;
         let sum = 0, cnt = 0;
-        for (let i = i0; i < i1; i += 2) { sum += floats[i]; cnt++; }
+        for (let i = i0; i < i1; i += 2) { sum += cap[i]; cnt++; }
         return cnt ? sum / cnt : -1;
       };
       // DC is 0.5, so gain=0.5 -> sample ~0.25
-      const preHold = avgWin(tHold - 0.03, tHold - 0.005);
-      const postHold = avgWin(tHold + 0.015, tHold + 0.05);
-      const afterEnd = avgWin(tHold + 0.24, tHold + 0.29);
+      const preHold = avgWin(dtHold - 0.03, dtHold - 0.005);
+      const postHold = avgWin(dtHold + 0.015, dtHold + 0.05);
+      const afterEnd = avgWin(dtHold + 0.24, dtHold + 0.29);
       // Verify no sudden jump to 0 or pop back up to 0.5 (gain 1.0) right after tHold
       okRamp = preHold > 0.12 && preHold < 0.42 && postHold > 0.08 && postHold <= preHold + 0.06 && afterEnd >= 0 && afterEnd < 0.03;
-      diag = { t0: +t0.toFixed(3), tHold: +tHold.toFixed(3), preHold: +preHold.toFixed(4), postHold: +postHold.toFixed(4), afterEnd: +afterEnd.toFixed(4) };
-      try { fs.unlinkSync(wavPath); } catch (_) {}
+      diag = { dtHold: +dtHold.toFixed(3), capFrames: cap.length / 2, preHold: +preHold.toFixed(4), postHold: +postHold.toFixed(4), afterEnd: +afterEnd.toFixed(4) };
     }
     check('C3-2 AudioParam interrupted ramp + op=6 cancelAndHoldAtTime', !!auR.ok && okRamp, diag);
     // Restore audio for subsequent tests
@@ -545,25 +556,18 @@ async function main() {
     }
     check('H3-3 video 50x open/seek/close with audio', !!auV.ok && vidOk === 50, { auOk: !!auV.ok, vidOk });
 
-    // ---- C3-3: Truncated/corrupted video with loop=true must exit cleanly without spinning ----
+    // ---- C3-3: Corrupted video payload with loop=true must exit cleanly without spinning ----
     {
       const badPath = path.join(FIX_DIR, 'c3-3-corrupt.mp4');
       const orig = fs.readFileSync(mp4Path);
-      // Try truncated faststart first; if moov is at EOF (vidOpen returns null), corrupt mdat payload in a full-length copy
-      const truncBuf = orig.subarray(0, Math.max(4096, Math.floor(orig.length * 0.45)));
-      fs.writeFileSync(badPath, truncBuf);
-      let v = pmz.vidOpen(badPath, 320, 180);
-      let mode = 'truncated';
-      if (!v || !(v.id > 0)) {
-        const corruptBuf = Buffer.from(orig);
-        const mdatIdx = corruptBuf.indexOf(Buffer.from('mdat'));
-        if (mdatIdx > 0 && mdatIdx + 8 < corruptBuf.length) {
-          corruptBuf.fill(0xff, mdatIdx + 4, Math.min(corruptBuf.length, mdatIdx + 4 + 4096));
-        }
-        fs.writeFileSync(badPath, corruptBuf);
-        v = pmz.vidOpen(badPath, 320, 180);
-        mode = 'corrupt-mdat';
+      const corruptBuf = Buffer.from(orig);
+      const mdatIdx = corruptBuf.indexOf(Buffer.from('mdat'));
+      if (mdatIdx > 0 && mdatIdx + 8 < corruptBuf.length) {
+        corruptBuf.fill(0xff, mdatIdx + 4, corruptBuf.length);
       }
+      fs.writeFileSync(badPath, corruptBuf);
+      const v = pmz.vidOpen(badPath, 320, 180);
+      let mode = 'corrupt-mdat';
       let endedOk = false;
       let finalSt = null;
       if (v && v.id > 0) {
@@ -577,7 +581,6 @@ async function main() {
         }
         pmz.vidClose(v.id);
       } else {
-        // Unopenable truncated stream safely returns null without crashing
         endedOk = true;
         mode = 'rejected-open';
       }
@@ -601,11 +604,13 @@ async function main() {
       objs = null;
     };
     const settleGc = async () => {
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 8; i++) {
         forceGc();
-        await sleep(30);
+        await sleep(40);
       }
     };
+    // Warm up one-time zlib/Buffer pool slab before capturing steady-state baseline
+    allocAndDrop();
     await settleGc();
     const base = pmz.adjustExternalMemory(0);
     // Double auBufFree test

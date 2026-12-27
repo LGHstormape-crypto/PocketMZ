@@ -224,9 +224,16 @@ static void ap_op(AParam *p, int op, double v, double t, double tc, double now) 
   if (op == 6) {
     double hold = ap_eval(p, t);
     int k = 0; while (k < p->n && p->ev[k].t < t) k++;
+    int hold_type = 0;
+    double hold_t0 = t, hold_v0 = hold;
+    if (k < p->n && (p->ev[k].type == 1 || p->ev[k].type == 2)) {
+      hold_type = p->ev[k].type;
+      hold_t0 = p->ev[k].t0;
+      hold_v0 = p->ev[k].v0;
+    }
     p->n = k;
-    if (k == 0) p->v = hold;
-    AEv e; memset(&e, 0, sizeof e); e.t = t; e.v = hold; e.t0 = t; e.v0 = hold; e.type = 0;
+    if (k == 0 && hold_type == 0) p->v = hold;
+    AEv e; memset(&e, 0, sizeof e); e.t = t; e.v = hold; e.t0 = hold_t0; e.v0 = hold_v0; e.type = hold_type;
     if (p->n >= AU_NEV) { memmove(&p->ev[0], &p->ev[1], (AU_NEV - 1) * sizeof(AEv)); p->n--; }
     p->ev[p->n++] = e;
     return;
