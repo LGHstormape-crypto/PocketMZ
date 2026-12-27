@@ -30,7 +30,8 @@ function toPosix(p) {
 function testStaticContracts() {
   const envSh = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-env.sh'), 'utf8');
   assert.ok(envSh.includes('pmz_is_game_running()'), 'pocketmz-env.sh must define pmz_is_game_running');
-  assert.ok(envSh.includes('MainThread'), 'pmz_is_game_running must detect Node 24 MainThread');
+  assert.ok(envSh.includes('*pmzrun.js*|*/opt/nwjs/nw*'), 'pmz_is_game_running must match pmzrun.js and /opt/nwjs/nw via cmdline');
+  assert.ok(!envSh.includes('pidof node') && !envSh.includes('pidof MainThread'), 'SH-5: pmz_is_game_running must not use bare pidof node/MainThread');
 
   for (const rel of [
     'scripts/pocketmz-maint.sh',
@@ -40,7 +41,8 @@ function testStaticContracts() {
   ]) {
     const src = fs.readFileSync(path.join(REPO, rel), 'utf8');
     assert.ok(src.includes('pmz_is_game_running'), `${rel} must use pmz_is_game_running`);
-    assert.ok(src.includes('MainThread'), `${rel} fallback must include MainThread`);
+    assert.ok(src.includes('*pmzrun.js*|*/opt/nwjs/nw*'), `${rel} fallback must match pmzrun.js and /opt/nwjs/nw`);
+    assert.ok(!src.includes('pidof node') && !src.includes('pidof MainThread'), `SH-5: ${rel} must not use bare pidof node/MainThread`);
   }
 
   const maintSh = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-maint.sh'), 'utf8');
@@ -62,23 +64,47 @@ function testBashBehavior() {
     return;
   }
 
-  // 1. pmz_is_game_running matches MainThread via mocked pidof
-  const envPosix = toPosix(path.join(REPO, 'scripts', 'pocketmz-env.sh'));
-  const runningOut = execFileSync(bash, ['-c', `
-    pidof() { [ "$1" = "MainThread" ]; }
-    pgrep() { return 1; }
-    . "${envPosix}" >/dev/null 2>&1 || true
-    pmz_is_game_running && echo YES || echo NO
-  `], { encoding: 'utf8' }).trim();
-  assert.strictEqual(runningOut, 'YES', 'pmz_is_game_running must return 0 when MainThread is running');
+  // 1. pmz_is_game_running detects pmzrun.js & /opt/nwjs/nw via /proc cmdline, ignoring unrelated node services (SH-5)
+  const envSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-env.sh'), 'utf8');
+  const mIsRun = envSrc.match(/pmz_is_game_running\(\) \{[\s\S]*?\n\}/);
+  assert.ok(mIsRun, 'pmz_is_game_running block missing in pocketmz-env.sh');
+  const fakeProc = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-proc-'));
+  try {
+    fs.mkdirSync(path.join(fakeProc, '1'), { recursive: true });
+    fs.mkdirSync(path.join(fakeProc, '100'), { recursive: true });
+    fs.writeFileSync(path.join(fakeProc, '100', 'cmdline'), 'node\0/srv/web-panel/server.js\0');
+    const unrelatedOut = execFileSync(bash, ['-c', `
+      PMZ_PROC_ROOT="${toPosix(fakeProc)}"
+      pidof() { return 0; }
+      pgrep() { return 1; }
+      ${mIsRun[0]}
+      pmz_is_game_running && echo YES || echo NO
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(unrelatedOut, 'NO', 'SH-5: unrelated node process must NOT trigger pmz_is_game_running');
 
-  const idleOut = execFileSync(bash, ['-c', `
-    pidof() { return 1; }
-    pgrep() { return 1; }
-    . "${envPosix}" >/dev/null 2>&1 || true
-    pmz_is_game_running && echo YES || echo NO
-  `], { encoding: 'utf8' }).trim();
-  assert.strictEqual(idleOut, 'NO', 'pmz_is_game_running must return 1 when no game is running');
+    fs.mkdirSync(path.join(fakeProc, '200'), { recursive: true });
+    fs.writeFileSync(path.join(fakeProc, '200', 'cmdline'), '/usr/bin/node\0--maglev\0/opt/beta/pmzrun.js\0');
+    const pmzOut = execFileSync(bash, ['-c', `
+      PMZ_PROC_ROOT="${toPosix(fakeProc)}"
+      pidof() { return 1; }
+      pgrep() { return 1; }
+      ${mIsRun[0]}
+      pmz_is_game_running && echo YES || echo NO
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(pmzOut, 'YES', 'pmz_is_game_running must detect /opt/beta/pmzrun.js');
+
+    fs.writeFileSync(path.join(fakeProc, '200', 'cmdline'), '/opt/nwjs/nw\0/game\0');
+    const nwOut = execFileSync(bash, ['-c', `
+      PMZ_PROC_ROOT="${toPosix(fakeProc)}"
+      pidof() { return 1; }
+      pgrep() { return 1; }
+      ${mIsRun[0]}
+      pmz_is_game_running && echo YES || echo NO
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(nwOut, 'YES', 'pmz_is_game_running must detect /opt/nwjs/nw');
+  } finally {
+    fs.rmSync(fakeProc, { recursive: true, force: true });
+  }
 
   // 2. ver_gt natural numeric comparison
   const maintSrc = fs.readFileSync(path.join(REPO, 'scripts', 'pocketmz-maint.sh'), 'utf8');
@@ -107,7 +133,7 @@ function testBashBehavior() {
     const pyCmd = process.platform === 'win32' ? (process.env.PYTHON || 'python') : 'python3';
     const pyAlias = path.basename(pyCmd);
     execFileSync(bash, ['-c', `
-      python3() { "${toPosix(pyCmd)}" "$@"; }
+      python3() { command "${toPosix(pyCmd)}" "$@"; }
       ${mRm[0]}
       rm_covers_literal "${toPosix(tmp)}" "[RJ123456]"
     `], { encoding: 'utf8' });

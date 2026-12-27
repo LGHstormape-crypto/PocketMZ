@@ -138,6 +138,9 @@ I18N = {
         "export_fail": "存档导出失败",
         "trim_ok": "缓存清理完成",
         "trim_fail": "缓存清理失败",
+        "working_export": "正在导出全部存档...",
+        "working_trim": "正在清理运行缓存...",
+        "maint_running": "维护任务正在进行中",
         "reset_ok": "已重置设置（存档已保留）",
         "reset_all_ask": "确定重置所有全局默认设置与单游戏覆写吗？\n所有游戏存档与本体文件都会完整保留。",
         "reset_game_ask": "确定重置当前游戏的单独设置吗？\n游戏存档与本体文件都会保留。",
@@ -199,6 +202,9 @@ I18N = {
         "export_fail": "Save export failed",
         "trim_ok": "Cache trimmed",
         "trim_fail": "Cache trim failed",
+        "working_export": "Exporting saves...",
+        "working_trim": "Trimming cache...",
+        "maint_running": "Maintenance task running",
         "reset_ok": "Settings reset (saves kept)",
         "reset_all_ask": "Reset all global & per-game settings?\nAll saves and game files are kept.",
         "reset_game_ask": "Reset settings for this game?\nSaves and game files are kept.",
@@ -259,9 +265,19 @@ def pick_lang(cfg=None):
     return "en" if v.startswith("en") else "zh"
 
 
+def has_nw():
+    if os.environ.get("PMZ_BANANAOS", "").strip() == "1" or os.path.isfile("/etc/banana/board") or os.path.isdir("/run/banana"):
+        return False
+    return (
+        os.path.isfile(os.path.join(HERE, "rootfs.sqfs"))
+        or os.path.isfile(os.path.join(RZ, "rootfs.sqfs"))
+        or os.path.isdir(os.path.join(RZ, "rootfs"))
+    )
+
+
 def read_json(path, default=None):
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except Exception:
         return default
@@ -315,22 +331,37 @@ def count_saves_and_backups(gid):
     ]
     saves = 0
     backups = 0
+    seen_bases = set()
     for sb in save_bases:
         if not sb or not os.path.isdir(sb):
             continue
+        rp = os.path.realpath(sb)
+        if rp in seen_bases:
+            continue
+        seen_bases.add(rp)
         sd = os.path.join(sb, gid, "save")
         if os.path.isdir(sd):
-            saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+            try:
+                saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+            except OSError:
+                pass
         bd = os.path.join(sb, gid, "save-backups")
         if os.path.isdir(bd):
-            backups += len(os.listdir(bd))
-        if saves or backups:
-            break
+            try:
+                backups += sum(
+                    1 for x in os.listdir(bd)
+                    if not x.startswith(".") and os.path.isdir(os.path.join(bd, x))
+                )
+            except OSError:
+                pass
     if saves == 0:
         for rel in ("game/save", "game/www/save"):
             sd = os.path.join(RZ, "games", gid, rel)
             if os.path.isdir(sd):
-                saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+                try:
+                    saves += sum(1 for x in os.listdir(sd) if x.endswith(".rmmzsave") or x.endswith(".rpgsave"))
+                except OSError:
+                    pass
     return saves, backups
 
 
@@ -792,6 +823,9 @@ class DualLauncher:
         self.scrape_thread = None
         self.scrape_cancel = threading.Event()
         self.scrape_status = ""
+        self.maint_q = queue.Queue()
+        self.maint_thread = None
+        self.maint_status = ""
         self.sort_key = (self.meta.get("prefs") or {}).get("sort") or "recent"
         self.games = []
         self.lib_mtime = 0
@@ -802,13 +836,21 @@ class DualLauncher:
         self.screen = "settings" if START_SETTINGS else "list"  # list | settings | gset | confirm
         self.set_idx = 0
         self.gset_idx = 0
+        self.gset_gid = None
         self.confirm_msg = ""
         self.confirm_cb = None
         self.confirm_yes = False
+        self.confirm_prev_screen = "settings"
         self.toast_msg = ""
         self.toast_until = 0.0
         self.running = True
         self.dirty = True
+        self.win = None
+        self.ren = None
+        self._sdl_inited = False
+        self._ttf_inited = False
+        self._img_inited = False
+        self._cleaned = False
         self.title_tex_cache = {}
         self.preview_gid = ""
         self.preview_list = []
@@ -832,8 +874,110 @@ class DualLauncher:
         self.last_tap_idx = -1
         self.last_tap_at = 0.0
 
-        self._init_sdl()
-        self.reload_library(force=True)
+        try:
+            self._init_sdl()
+            self.reload_library(force=True)
+        except Exception:
+            self._cleanup()
+            raise
+
+    def _active_global_items(self):
+        if has_nw():
+            return GLOBAL_ITEMS
+        out = []
+        for it in GLOBAL_ITEMS:
+            if it[0] == "runtime":
+                out.append((it[0], it[1], it[2], ["beta"], it[4], it[5]))
+            else:
+                out.append(it)
+        return out
+
+    def _active_game_items(self):
+        if has_nw():
+            return GAME_ITEMS
+        out = []
+        for it in GAME_ITEMS:
+            if it[0] == "runtime":
+                out.append((it[0], it[1], it[2], ["default", "beta"], it[4], it[5]))
+            else:
+                out.append(it)
+        return out
+
+    def _open_controller(self, dev_idx):
+        try:
+            if not sdl2.SDL_IsGameController(dev_idx):
+                return
+            c = sdl2.SDL_GameControllerOpen(dev_idx)
+            if not c:
+                return
+            joy = sdl2.SDL_GameControllerGetJoystick(c)
+            iid = sdl2.SDL_JoystickInstanceID(joy) if joy else dev_idx
+            self.controllers[iid] = c
+        except Exception:
+            pass
+
+    def _close_controller(self, iid):
+        c = self.controllers.pop(iid, None)
+        if c:
+            try:
+                sdl2.SDL_GameControllerClose(c)
+            except Exception:
+                pass
+
+    def _stop_scrape(self, timeout=0.3):
+        self.scrape_cancel.set()
+        t = self.scrape_thread
+        if t and t.is_alive():
+            t.join(timeout)
+
+    def _cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
+        self._stop_scrape(0.3)
+        try:
+            if self.touch:
+                self.touch.close()
+        except Exception:
+            pass
+        for tx, _, _ in list(self.text_cache.values()):
+            if tx:
+                sdl2.SDL_DestroyTexture(tx)
+        self.text_cache.clear()
+        for v in list(self.title_tex_cache.values()):
+            if v and v[0]:
+                sdl2.SDL_DestroyTexture(v[0])
+        self.title_tex_cache.clear()
+        for f in list(self.fonts.values()):
+            if f:
+                ttf.TTF_CloseFont(f)
+        self.fonts.clear()
+        for iid in list(self.controllers.keys()):
+            self._close_controller(iid)
+        if self.ren:
+            sdl2.SDL_DestroyRenderer(self.ren)
+            self.ren = None
+        if self.win:
+            sdl2.SDL_DestroyWindow(self.win)
+            self.win = None
+        if self._img_inited and sdlimg:
+            try:
+                sdlimg.IMG_Quit()
+            except Exception:
+                pass
+            self._img_inited = False
+        if self._ttf_inited and ttf:
+            try:
+                ttf.TTF_Quit()
+            except Exception:
+                pass
+            self._ttf_inited = False
+        if self._sdl_inited and sdl2:
+            try:
+                sdl2.SDL_Quit()
+            except Exception:
+                pass
+            self._sdl_inited = False
 
     def _init_sdl(self):
         os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
@@ -843,10 +987,13 @@ class DualLauncher:
         sdl2.SDL_SetHint(b"SDL_TOUCH_MOUSE_EVENTS", b"0")
         sdl2.SDL_SetHint(b"SDL_MOUSE_TOUCH_EVENTS", b"0")
         sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_EVENTS)
+        self._sdl_inited = True
         ttf.TTF_Init()
+        self._ttf_inited = True
         if sdlimg:
             try:
                 sdlimg.IMG_Init(sdlimg.IMG_INIT_PNG | sdlimg.IMG_INIT_JPG)
+                self._img_inited = True
             except Exception:
                 pass
         if os.path.exists(GAMEPAD_DB):
@@ -861,10 +1008,7 @@ class DualLauncher:
             self.ren = sdl2.SDL_CreateRenderer(self.win, -1, sdl2.SDL_RENDERER_SOFTWARE)
         sdl2.SDL_SetRenderDrawBlendMode(self.ren, sdl2.SDL_BLENDMODE_BLEND)
         for i in range(sdl2.SDL_NumJoysticks()):
-            if sdl2.SDL_IsGameController(i):
-                c = sdl2.SDL_GameControllerOpen(i)
-                if c:
-                    self.controllers[i] = c
+            self._open_controller(i)
 
     def _font(self, size):
         if size not in self.fonts and self.font_path:
@@ -902,6 +1046,8 @@ class DualLauncher:
             tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
             tw, th = surf.contents.w, surf.contents.h
             sdl2.SDL_FreeSurface(surf)
+            if not tx:
+                return
             entry = (tx, tw, th)
             self.text_cache[key] = entry
         tx, tw, th = entry
@@ -936,22 +1082,49 @@ class DualLauncher:
             ("mz", "MZ"),
         ]
 
+    def _find_game_by_id(self, gid):
+        if not gid:
+            return None
+        for g in self.games:
+            if g.get("id") == gid:
+                return g
+        return None
+
+    def _clamp_selection(self, target_gid=None):
+        gs = self.current_games()
+        if not gs:
+            self.sel_idx = 0
+            self.scroll_y = 0.0
+            return
+        if target_gid:
+            at = next((i for i, x in enumerate(gs) if x.get("id") == target_gid), -1)
+            if at >= 0:
+                self.sel_idx = at
+                self._ensure_visible()
+                return
+        self.sel_idx = max(0, min(len(gs) - 1, self.sel_idx))
+        self._ensure_visible()
+
     def reload_library(self, force=False):
         lp = os.path.join(LIB, "library.json")
         if not os.path.exists(lp):
             return
-        mt = os.stat(lp).st_mtime
+        try:
+            mt = os.stat(lp).st_mtime
+        except OSError:
+            return
         if not force and mt == self.lib_mtime:
             return
-        self.lib_mtime = mt
-        self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
-        d = read_json(lp, {}) or {}
-        gs = d.get("games")
+        d = read_json(lp, None)
+        gs = d.get("games") if isinstance(d, dict) else None
         if isinstance(gs, list):
+            self.lib_mtime = mt
+            self.meta = pmz_meta.load_meta(self.meta_path, os.path.join(LIB, "state.json"))
             self.games = gs
             self.tabs = self._build_tabs()
             if self.tab_idx >= len(self.tabs):
                 self.tab_idx = 0
+            self._clamp_selection()
             self.dirty = True
 
     def current_games(self):
@@ -975,6 +1148,7 @@ class DualLauncher:
         gid = gs[self.sel_idx]["id"]
         cur = pmz_meta.get_entry(self.meta, gid).get("favorite", False)
         self.meta = pmz_meta.update_game_meta(self.meta_path, gid, favorite=not cur)
+        self._clamp_selection()
         self.dirty = True
 
     def set_toast(self, msg, sec=2.2):
@@ -1037,6 +1211,8 @@ class DualLauncher:
                 return None
             tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
             sdl2.SDL_FreeSurface(surf)
+            if not tx:
+                return None
             self.title_tex_cache[img_path] = (tx, w, h)
             return self.title_tex_cache[img_path]
         w, h = surf.contents.w, surf.contents.h
@@ -1091,6 +1267,8 @@ class DualLauncher:
                 return None
             tx = sdl2.SDL_CreateTextureFromSurface(self.ren, surf)
             sdl2.SDL_FreeSurface(surf)
+            if not tx:
+                return None
             self.title_tex_cache[cache_key] = (tx, w, h)
             return self.title_tex_cache[cache_key]
         w, h = surf.contents.w, surf.contents.h
@@ -1127,31 +1305,66 @@ class DualLauncher:
             return v
         return self.cfg.get(key)
 
+    def _start_maint(self, subcmd, status_msg, ok_msg, fail_msg):
+        if self.maint_thread and self.maint_thread.is_alive():
+            self.set_toast(self.T["maint_running"])
+            return
+        self.maint_status = status_msg
+        self.dirty = True
+
+        def worker():
+            try:
+                res = subprocess.run(
+                    ["bash", os.path.join(HERE, "pocketmz-maint.sh"), subcmd],
+                    check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                ok = (res.returncode == 0)
+            except Exception:
+                ok = False
+            self.maint_q.put(("done", ok, ok_msg, fail_msg))
+
+        self.maint_thread = threading.Thread(target=worker, daemon=True)
+        self.maint_thread.start()
+
+    def _poll_maint(self):
+        changed = False
+        while True:
+            try:
+                msg = self.maint_q.get_nowait()
+            except queue.Empty:
+                break
+            if msg[0] == "done":
+                _, ok, ok_msg, fail_msg = msg
+                self.maint_status = ""
+                self.set_toast(ok_msg if ok else fail_msg)
+                changed = True
+        if changed:
+            self.dirty = True
+
     def _cycle_setting(self, items, idx, delta, gid=None):
         key, _, _, opts, _, _ = items[idx]
         if opts is None:
             if key == "act_export":
-                res = subprocess.run(["bash", os.path.join(HERE, "pocketmz-maint.sh"), "export-saves"], check=False)
-                self.set_toast(self.T["export_ok"] if res.returncode == 0 else self.T["export_fail"])
+                self._start_maint("export-saves", self.T["working_export"], self.T["export_ok"], self.T["export_fail"])
             elif key == "act_trim":
-                res = subprocess.run(["bash", os.path.join(HERE, "pocketmz-maint.sh"), "clean-copies"], check=False)
-                self.set_toast(self.T["trim_ok"] if res.returncode == 0 else self.T["trim_fail"])
+                self._start_maint("clean-copies", self.T["working_trim"], self.T["trim_ok"], self.T["trim_fail"])
             elif key == "act_scrape_all":
                 self._start_scrape(self.games, force=False)
             elif key == "act_scrape_one" and gid:
-                gs = self.current_games()
-                g = next((x for x in gs if x.get("id") == gid), None)
+                g = self._find_game_by_id(gid)
                 if g:
                     if not pmz_scrape.extract_work_code(g):
                         self.set_toast(self.T["scrape_no_code"])
                     else:
                         self._start_scrape([g], force=True)
             elif key == "act_reset_all":
+                self.confirm_prev_screen = self.screen
                 self.confirm_msg = self.T["reset_all_ask"]
                 self.confirm_yes = False
                 self.confirm_cb = lambda: (reset_all_settings(), setattr(self, "cfg", load_settings()), self.set_toast(self.T["reset_ok"]))
                 self.screen = "confirm"
             elif key == "act_reset_game" and gid:
+                self.confirm_prev_screen = self.screen
                 self.confirm_msg = self.T["reset_game_ask"]
                 self.confirm_yes = False
                 self.confirm_cb = lambda: (reset_game_settings(gid), self.set_toast(self.T["reset_ok"]))
@@ -1178,6 +1391,9 @@ class DualLauncher:
         self.dirty = True
 
     def launch_selected(self):
+        if self.maint_status:
+            self.set_toast(self.T["maint_running"])
+            return
         gs = self.current_games()
         if not gs or self.sel_idx >= len(gs):
             return
@@ -1188,10 +1404,12 @@ class DualLauncher:
         if g.get("needsConversion"):
             self.set_toast(self.T["needs_conv"], 3.0)
             return
+        self._stop_scrape(0.3)
         write_json(os.path.join(LIB, "choice.json"), {"action": "play", "id": g["id"], "dir": g.get("dir")})
         self.running = False
 
     def exit_launcher(self):
+        self._stop_scrape(0.3)
         write_json(os.path.join(LIB, "choice.json"), {"action": "exit"})
         self.running = False
 
@@ -1200,7 +1418,11 @@ class DualLauncher:
         self._fill(0, 0, WIN_W, WIN_H, COL_BG)
         self._render_top()
         self._render_bottom()
-        if self.toast_msg and time.monotonic() < self.toast_until:
+        if self.maint_status:
+            self._fill(212, BOT_Y + 320, 600, 76, COL_CARD2, 245)
+            self._box(212, BOT_Y + 320, 600, 76, COL_GOLD, 255)
+            self._text(self.maint_status, WIN_W // 2, BOT_Y + 344, 24, COL_GOLD, "center", 560)
+        elif self.toast_msg and time.monotonic() < self.toast_until:
             self._fill(262, BOT_Y + 30, 500, 52, COL_CARD2, 240)
             self._box(262, BOT_Y + 30, 500, 52, COL_GOLD, 255)
             self._text(self.toast_msg, WIN_W // 2, BOT_Y + 44, 22, COL_GOLD, "center")
@@ -1277,33 +1499,34 @@ class DualLauncher:
             os.replace(tmp, out_path)
             sys.stderr.write("[ds-launcher] screenshot saved: %s (%d bytes, ren=%s)\n" % (out_path, len(png), rname))
             if show_toast:
-                self._toast("已截图" if self.lang == "zh" else "Screenshot saved", 1.8)
+                self.set_toast("已截图" if self.lang == "zh" else "Screenshot saved", 1.8)
         except Exception as e:
             sys.stderr.write("[ds-launcher] screenshot failed: %s\n" % e)
             if show_toast:
-                self._toast("截图失败" if self.lang == "zh" else "Shot failed", 1.8)
+                self.set_toast("截图失败" if self.lang == "zh" else "Shot failed", 1.8)
 
     def _render_top(self):
         # Breadcrumb bar on top panel
         self._fill(0, TOP_Y, WIN_W, 56, COL_CARD)
         self._fill(0, TOP_Y + 55, WIN_W, 1, COL_BORDER)
+        g_items = self._active_global_items()
+        gm_items = self._active_game_items()
         if self.screen == "list":
             crumb = "%s  >  %s" % (self.T["lib"], self.tabs[self.tab_idx][1])
         elif self.screen == "settings":
-            crumb = "%s  >  %s" % (self.T["global_settings"], GLOBAL_ITEMS[self.set_idx][1 if self.lang == "zh" else 2])
+            crumb = "%s  >  %s" % (self.T["global_settings"], g_items[self.set_idx][1 if self.lang == "zh" else 2])
         elif self.screen == "gset":
-            crumb = "%s  >  %s" % (self.T["game_settings"], GAME_ITEMS[self.gset_idx][1 if self.lang == "zh" else 2])
+            gg = self._find_game_by_id(self.gset_gid)
+            gtitle = (gg.get("title") if gg else None) or (self.gset_gid or "")
+            crumb = "%s  >  %s  >  %s" % (self.T["game_settings"], gtitle, gm_items[self.gset_idx][1 if self.lang == "zh" else 2])
         else:
             crumb = self.T["confirm"]
-        self._text(crumb, 28, TOP_Y + 15, 24, COL_GOLD)
+        self._text(crumb, 28, TOP_Y + 15, 24, COL_GOLD, "left", WIN_W - 56)
 
         if self.screen in ("settings", "gset"):
-            items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+            items = g_items if self.screen == "settings" else gm_items
             idx = self.set_idx if self.screen == "settings" else self.gset_idx
-            gid = None
-            if self.screen == "gset":
-                gs = self.current_games()
-                gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+            gid = self.gset_gid if self.screen == "gset" else None
             key, zh_n, en_n, _, zh_d, en_d = items[idx]
             name = zh_n if self.lang == "zh" else en_n
             desc = zh_d if self.lang == "zh" else en_d
@@ -1421,7 +1644,9 @@ class DualLauncher:
                     break
                 gid = str(g.get("id") or "")
                 self.scrape_q.put(("prog", idx, total, gid))
-                st, ent = pmz_scrape.scrape_game(LIB, g, force=force)
+                st, ent = pmz_scrape.scrape_game(LIB, g, force=force, cancel_event=self.scrape_cancel)
+                if st == "cancelled":
+                    break
                 done_cnt += 1
                 if st == "ok":
                     ok_cnt += 1
@@ -1571,12 +1796,9 @@ class DualLauncher:
                 title_max_w = max(240, rx_cur - 44)
                 self._text(g.get("title") or gid, 40, ry + 20, 24, COL_GOLD_TEXT if sel else COL_TEXT, "left", title_max_w)
         elif self.screen in ("settings", "gset"):
-            items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+            items = self._active_global_items() if self.screen == "settings" else self._active_game_items()
             cur_i = self.set_idx if self.screen == "settings" else self.gset_idx
-            gid = None
-            if self.screen == "gset":
-                gs = self.current_games()
-                gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+            gid = self.gset_gid if self.screen == "gset" else None
             first = max(0, cur_i - 7)
             for vi in range(min(8, len(items) - first)):
                 idx = first + vi
@@ -1611,7 +1833,7 @@ class DualLauncher:
         elif self.screen in ("settings", "gset"):
             btns = [self.T["btn_toggle"], self.T["btn_back"]]
         else:
-            btns = [self.T["yes"], self.T["no"]]
+            btns = [self.T["no"], self.T["yes"]]
         bw = (WIN_W - 32 - (len(btns) - 1) * 16) // len(btns)
         for i, btxt in enumerate(btns):
             bx = 16 + i * (bw + 16)
@@ -1628,16 +1850,17 @@ class DualLauncher:
 
     def _on_action(self, act):
         self.dirty = True
+        if self.maint_status:
+            return
         if self.screen == "confirm":
             if act in ("left", "right"):
                 self.confirm_yes = not self.confirm_yes
             elif act == "ok":
                 if self.confirm_yes and self.confirm_cb:
                     self.confirm_cb()
-                self.screen = "settings" if self.confirm_cb and self.screen == "confirm" else "list"
-                self.screen = "list" if self.gset_idx >= 0 and self.confirm_msg == self.T["reset_game_ask"] else "settings"
+                self.screen = self.confirm_prev_screen or "settings"
             elif act == "back":
-                self.screen = "settings"
+                self.screen = self.confirm_prev_screen or "settings"
             return
 
         if self.screen == "list":
@@ -1659,6 +1882,8 @@ class DualLauncher:
             elif act == "ok":
                 self.launch_selected()
             elif act == "fav" and gs:
+                self.sel_idx = max(0, min(len(gs) - 1, self.sel_idx))
+                self.gset_gid = gs[self.sel_idx]["id"]
                 self.gset_idx = 0
                 self.screen = "gset"
             elif act == "toggle_fav" and gs:
@@ -1676,12 +1901,9 @@ class DualLauncher:
                 self.exit_launcher()
             return
 
-        items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+        items = self._active_global_items() if self.screen == "settings" else self._active_game_items()
         cur = self.set_idx if self.screen == "settings" else self.gset_idx
-        gid = None
-        if self.screen == "gset":
-            gs = self.current_games()
-            gid = gs[self.sel_idx]["id"] if gs and self.sel_idx < len(gs) else None
+        gid = self.gset_gid if self.screen == "gset" else None
         if act == "up":
             cur = (cur - 1) % len(items)
         elif act == "down":
@@ -1689,7 +1911,10 @@ class DualLauncher:
         elif act in ("left", "right", "ok"):
             self._cycle_setting(items, cur, -1 if act == "left" else 1, gid)
         elif act == "back":
+            prev_gid = self.gset_gid if self.screen == "gset" else None
+            self.gset_gid = None
             self.screen = "list"
+            self._clamp_selection(prev_gid)
         if self.screen == "settings":
             self.set_idx = cur
         elif self.screen == "gset":
@@ -1719,6 +1944,8 @@ class DualLauncher:
 
     def _handle_tap(self, x, y, now):
         self.dirty = True
+        if self.maint_status:
+            return
         bar_y = PANEL_H - 76
         if y >= bar_y:
             if self.screen == "list":
@@ -1727,14 +1954,22 @@ class DualLauncher:
             elif self.screen in ("settings", "gset"):
                 self._on_action("ok" if x < WIN_W // 2 else "back")
             else:
-                self.confirm_yes = (x < WIN_W // 2)
+                self.confirm_yes = (x >= WIN_W // 2)
                 self._on_action("ok")
             return
 
         if self.screen == "confirm":
             if 360 <= y <= 424:
-                self.confirm_yes = (x >= 500)
-                self._on_action("ok")
+                if 220 <= x <= 460:
+                    self.confirm_yes = False
+                    self._on_action("ok")
+                elif 540 <= x <= 780:
+                    self.confirm_yes = True
+                    self._on_action("ok")
+                else:
+                    self._on_action("back")
+            elif not (80 <= x <= WIN_W - 80 and 140 <= y <= 460):
+                self._on_action("back")
             return
 
         if self.screen == "list" and y < 64:
@@ -1764,7 +1999,7 @@ class DualLauncher:
                         self.last_tap_idx = idx
                         self.last_tap_at = now
             else:
-                items = GLOBAL_ITEMS if self.screen == "settings" else GAME_ITEMS
+                items = self._active_global_items() if self.screen == "settings" else self._active_game_items()
                 cur = self.set_idx if self.screen == "settings" else self.gset_idx
                 first = max(0, cur - 7)
                 idx = first + row
@@ -1775,7 +2010,7 @@ class DualLauncher:
                         self.gset_idx = idx
                     if x >= WIN_W - 280 or idx == cur:
                         delta = -1 if (WIN_W - 280 <= x < WIN_W - 160) else 1
-                        gid = self.current_games()[self.sel_idx]["id"] if self.screen == "gset" else None
+                        gid = self.gset_gid if self.screen == "gset" else None
                         self._cycle_setting(items, idx, delta, gid)
 
     def run(self):
@@ -1797,9 +2032,14 @@ class DualLauncher:
             while self.running:
                 self.reload_library()
                 self._poll_scrape()
+                self._poll_maint()
                 while sdl2.SDL_PollEvent(ctypes.byref(ev)):
                     if ev.type == sdl2.SDL_QUIT:
                         self.exit_launcher()
+                    elif ev.type == sdl2.SDL_CONTROLLERDEVICEADDED:
+                        self._open_controller(ev.cdevice.which)
+                    elif ev.type == sdl2.SDL_CONTROLLERDEVICEREMOVED:
+                        self._close_controller(ev.cdevice.which)
                     elif ev.type == sdl2.SDL_CONTROLLERBUTTONDOWN:
                         b = ev.cbutton.button
                         self.pad_down.add(b)
@@ -1868,23 +2108,7 @@ class DualLauncher:
                     self.render()
                 sdl2.SDL_Delay(16)
         finally:
-            self.touch.close()
-            for tx, _, _ in self.text_cache.values():
-                sdl2.SDL_DestroyTexture(tx)
-            for v in self.title_tex_cache.values():
-                if v:
-                    sdl2.SDL_DestroyTexture(v[0])
-            for f in self.fonts.values():
-                ttf.TTF_CloseFont(f)
-            sdl2.SDL_DestroyRenderer(self.ren)
-            sdl2.SDL_DestroyWindow(self.win)
-            if sdlimg:
-                try:
-                    sdlimg.IMG_Quit()
-                except Exception:
-                    pass
-            ttf.TTF_Quit()
-            sdl2.SDL_Quit()
+            self._cleanup()
 
 
 def selftest():

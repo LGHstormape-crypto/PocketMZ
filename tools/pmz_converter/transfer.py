@@ -511,11 +511,24 @@ try:
 except Exception:
     pass
 
+data_dir = ""
+for _dd in (
+    "/data/store/apps/pocketmz/PocketMZ/data",
+    "/data/roms/ports/PocketMZ/data",
+    "/run/sd2/roms/ports/PocketMZ/data",
+    "/storage/pocketmz",
+    "/userdata/pocketmz",
+):
+    if os.path.isfile(os.path.join(_dd, "pocketmz-library.py")):
+        data_dir = _dd
+        break
+
 games = sorted({g for v in volumes for g in v["games"]})
 saves = [s for v in volumes for s in v["saves"]]
 print(json.dumps({
     "ok": True,
     "firmware": fw,
+    "data_dir": data_dir,
     "volumes": volumes,
     "games": games,
     "saves": saves,
@@ -782,19 +795,29 @@ def push_game(
 
     if refresh_library and not probe.get("launcher_running"):
         try:
-            _run_ssh_python(
+            resp = _run_ssh_python(
                 cfg,
                 "import json, os, subprocess\n"
-                "lib_py = '/data/roms/ports/PocketMZ/data/pocketmz-library.py'\n"
-                "lib_dir = '/data/roms/ports/PocketMZ/data/launcher/library'\n"
+                "req = json.loads(os.environ.get('PMZ_REQ', '{}'))\n"
+                "cands = []\n"
+                "if req.get('data_dir'):\n"
+                "    cands.append(req['data_dir'])\n"
+                "cands += ['/data/store/apps/pocketmz/PocketMZ/data', '/data/roms/ports/PocketMZ/data', '/run/sd2/roms/ports/PocketMZ/data', '/storage/pocketmz', '/userdata/pocketmz']\n"
                 "ok = False\n"
-                "if os.path.isfile(lib_py) and os.path.isdir(lib_dir):\n"
-                "    r = subprocess.run(['python3', lib_py, lib_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)\n"
-                "    ok = (r.returncode == 0)\n"
+                "for dd in cands:\n"
+                "    lib_py = os.path.join(dd, 'pocketmz-library.py')\n"
+                "    lib_dir = os.path.join(dd, 'launcher', 'library')\n"
+                "    if os.path.isfile(lib_py):\n"
+                "        os.makedirs(lib_dir, exist_ok=True)\n"
+                "        env = dict(os.environ, POCKETMZ_DATA=dd)\n"
+                "        r = subprocess.run(['python3', lib_py, '--force', lib_dir], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)\n"
+                "        ok = (r.returncode == 0)\n"
+                "        break\n"
                 "print(json.dumps({'ok': ok}))\n",
+                payload={"data_dir": probe.get("data_dir") or ""},
                 timeout=35,
             )
-            result["library_refreshed"] = True
+            result["library_refreshed"] = bool(resp.get("ok"))
         except Exception:
             result["library_refreshed"] = False
 

@@ -98,8 +98,8 @@ function toBashPath(p) {
   assert.ok(chrootSh.includes('/etc/asound.conf') && chrootSh.includes('.asoundrc'), 'pocketmz-chroot.sh must pass through ALSA configs');
 
   const betaRunSh = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
-  assert.ok(!betaRunSh.includes(' SDL_AUDIODRIVER=$SDL_AUDIODRIVER '), 'beta/run-pmzrun.sh must not pass empty SDL_AUDIODRIVER=');
-  assert.ok(betaRunSh.includes('${SDL_AUDIODRIVER:+SDL_AUDIODRIVER=$SDL_AUDIODRIVER}'), 'beta/run-pmzrun.sh must conditionally pass SDL_AUDIODRIVER');
+  assert.ok(!betaRunSh.includes(' SDL_AUDIODRIVER="$SDL_AUDIODRIVER" ') && !betaRunSh.includes(' SDL_AUDIODRIVER=$SDL_AUDIODRIVER '), 'beta/run-pmzrun.sh must not pass empty SDL_AUDIODRIVER=');
+  assert.ok(betaRunSh.includes('${SDL_AUDIODRIVER:+SDL_AUDIODRIVER="$SDL_AUDIODRIVER"}'), 'beta/run-pmzrun.sh must conditionally pass SDL_AUDIODRIVER');
   assert.ok(betaRunSh.includes('/mnt/vendor/lib64/libEGL.so.1'), 'beta/run-pmzrun.sh must check /mnt/vendor/lib64/libEGL.so.1');
 
   if (BASH) {
@@ -169,7 +169,7 @@ cases = [
     "/roms/rpgmaker/" + sys.argv[2],
     "/roms/rpgmaker/   ...  ",
 ]
-print(json.dumps([mod.game_id(c) for c in cases], ensure_ascii=False))
+print(json.dumps([mod.game_id(c) for c in cases], ensure_ascii=True))
 `, path.join(REPO, 'scripts', 'pocketmz-library.py'), longCjk], { encoding: 'utf8' });
 
   const res = JSON.parse(pyOut);

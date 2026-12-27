@@ -41,10 +41,15 @@ if [ -z "$SDL_VIDEODRIVER" ]; then
   fi
 fi
 
-# Detect SDL2 shared library directory (prefer PortMaster bundled libs if present, else ROCKNIX /usr/lib and Debian aarch64)
+# Detect SDL2 shared library directory (BananaOS dual-screen MUST prefer host /usr/lib patched SDL2 over PortMaster libs)
 if [ -z "$PYSDL2_DLL_PATH" ]; then
   _dll=""
-  for _d in ${PM_LIBDIR:-} /roms/ports/PortMaster/libs.aarch64 /roms/ports/PortMaster/libs /roms2/ports/PortMaster/libs.aarch64 /roms2/ports/PortMaster/libs /userdata/roms/ports/PortMaster/libs.aarch64 /userdata/roms/ports/PortMaster/libs /opt/system/Tools/PortMaster/libs.aarch64 /mnt/mmc/MUOS/PortMaster/libs.aarch64 /mnt/sdcard/MUOS/PortMaster/libs.aarch64 /mnt/mmc/Roms/PORTS/PortMaster/libs.aarch64 /mnt/sdcard/Ports/PortMaster/libs.aarch64 /usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib/aarch64-linux-gnu; do
+  if [ "${PMZ_DUAL_SCREEN:-0}" = 1 ] || [ -n "${SDL_BANANA_PANELS:-}" ] || [ -f /etc/banana/board ] || [ -d /run/banana ]; then
+    _sdl_dirs="/usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib/aarch64-linux-gnu ${PM_LIBDIR:-} /roms/ports/PortMaster/libs.aarch64 /roms/ports/PortMaster/libs /roms2/ports/PortMaster/libs.aarch64 /roms2/ports/PortMaster/libs /userdata/roms/ports/PortMaster/libs.aarch64 /userdata/roms/ports/PortMaster/libs /opt/system/Tools/PortMaster/libs.aarch64 /mnt/mmc/MUOS/PortMaster/libs.aarch64 /mnt/sdcard/MUOS/PortMaster/libs.aarch64 /mnt/mmc/Roms/PORTS/PortMaster/libs.aarch64 /mnt/sdcard/Ports/PortMaster/libs.aarch64"
+  else
+    _sdl_dirs="${PM_LIBDIR:-} /roms/ports/PortMaster/libs.aarch64 /roms/ports/PortMaster/libs /roms2/ports/PortMaster/libs.aarch64 /roms2/ports/PortMaster/libs /userdata/roms/ports/PortMaster/libs.aarch64 /userdata/roms/ports/PortMaster/libs /opt/system/Tools/PortMaster/libs.aarch64 /mnt/mmc/MUOS/PortMaster/libs.aarch64 /mnt/sdcard/MUOS/PortMaster/libs.aarch64 /mnt/mmc/Roms/PORTS/PortMaster/libs.aarch64 /mnt/sdcard/Ports/PortMaster/libs.aarch64 /usr/lib /usr/lib/aarch64-linux-gnu /usr/local/lib /lib/aarch64-linux-gnu"
+  fi
+  for _d in $_sdl_dirs; do
     [ -d "$_d" ] || continue
     if ls "$_d"/libSDL2*.so* >/dev/null 2>&1; then
       _dll="${_dll:+$_dll:}$_d"
@@ -67,7 +72,7 @@ for a in "$@"; do
 done
 NATIVE=0
 if [ "${POCKETMZ_HTML_MENU:-0}" != 1 ]; then
-  SDL_PROBE_ERR=$(PYSDL2_DLL_PATH="$PYSDL2_DLL_PATH" python3 -c "import sys; sys.path.insert(0, '$PMZ/vendor'); import sdl2, sdl2.sdlttf" 2>&1) && NATIVE=1
+  SDL_PROBE_ERR=$(PYSDL2_DLL_PATH="$PYSDL2_DLL_PATH" python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import sdl2, sdl2.sdlttf" "$PMZ/vendor" 2>&1) && NATIVE=1
   [ $NATIVE = 0 ] && echo "native SDL2 menu unavailable: $SDL_PROBE_ERR"
 fi
 run_menu() {

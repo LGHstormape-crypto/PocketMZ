@@ -88,6 +88,9 @@ ID=$(basename "$(dirname "$DST")")
 APPF="$(dirname "$DST")/appname"
 ORIG=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8-sig")).get("name",""))' "$SRC/package.json" 2>/dev/null)
 if [ ! -f "$APPF" ]; then
+  case "$ORIG" in
+    ""|.|..|*/*) ORIG="" ;;
+  esac
   if [ -n "$ORIG" ] && [ -d "$RZ/home/.config/$ORIG" ]; then echo "$ORIG" > "$APPF"
   else echo "pocketmz-$(printf %s "$ID" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9._-' '-')" > "$APPF"; fi
 fi
@@ -105,7 +108,7 @@ PY
 # (once per game: an existing subset folder is kept; POCKETMZ_SUBSET_FONTS=force redoes it)
 if [ -z "$WEB" ] && [ -d "$SRC/fonts" ] && [ "${POCKETMZ_SUBSET_FONTS:-1}" != 0 ] && \
    { [ "$POCKETMZ_SUBSET_FONTS" = force ] || [ -L "$DST/fonts" ] || [ ! -d "$DST/fonts" ]; }; then
-  "$PMZ/pocketmz-chroot.sh" mount >/dev/null 2>&1 || true
+  sh "$PMZ/pocketmz-chroot.sh" mount >/dev/null 2>&1 || true
   FT_DIR=""
   for d in "$RZ/root-test/usr/lib/python3/dist-packages" "$RZ/root-sqfs/usr/lib/python3/dist-packages" "$RZ/rootfs/usr/lib/python3/dist-packages"; do
     [ -d "$d/fontTools" ] && { FT_DIR="$d"; break; }
@@ -114,7 +117,7 @@ if [ -z "$WEB" ] && [ -d "$SRC/fonts" ] && [ "${POCKETMZ_SUBSET_FONTS:-1}" != 0 
     PYTHONPATH="$FT_DIR" POCKETMZ_FONT_SRC="$SRC" POCKETMZ_FONT_DST="$DST" python3 "$PMZ/pocketmz-fonts.py" \
       || { echo "font subset failed, using original fonts"; rm -rf "$DST/fonts"; ln -sfn /gamesrc/fonts "$DST/fonts"; }
   else
-    POCKETMZ_GAME="$DST" POCKETMZ_SRC="$SRC" "$PMZ/pocketmz-chroot.sh" run python3 - < "$PMZ/pocketmz-fonts.py" \
+    POCKETMZ_GAME="$DST" POCKETMZ_SRC="$SRC" sh "$PMZ/pocketmz-chroot.sh" run python3 - < "$PMZ/pocketmz-fonts.py" \
       || { echo "font subset failed, using original fonts"; rm -rf "$DST/fonts"; ln -sfn /gamesrc/fonts "$DST/fonts"; }
   fi
 fi

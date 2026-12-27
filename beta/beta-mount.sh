@@ -13,11 +13,11 @@ _pmz_norm() {
   printf '%s\n' "$_p"
 }
 RZ=$(_pmz_norm "${POCKETMZ_DATA:-/storage/pocketmz}"); B="$RZ/beta"; N=${1:-root}
-IMG=$RZ/beta-runtime.sqfs
+IMG="$RZ/beta-runtime.sqfs"
 case "$N" in
-  auto) if [ -f "$IMG" ]; then N=rt; elif [ -d $B/upper24 ]; then N=root24; else echo "no β runtime installed" >&2; exit 1; fi ;;
+  auto) if [ -f "$IMG" ]; then N=rt; elif [ -d "$B/upper24" ]; then N=root24; else echo "no β runtime installed" >&2; exit 1; fi ;;
 esac
-R=$B/$N
+R="$B/$N"
 is_mounted() {
   _m=$(_pmz_norm "$1")
   PMZ_MNT_TARGET="$_m" awk '
@@ -60,22 +60,22 @@ case "$N" in
       echo "$R"; exit 0
     fi
     # α image: the same mount pocketmz-chroot.sh uses (root-sqfs); without rootfs.sqfs fall back to the maintenance dir
-    LOW=$RZ/rootfs
-    if [ -f $RZ/rootfs.sqfs ]; then
-      LOW=$RZ/root-sqfs; mkdir -p $LOW
-      is_mounted $LOW || mount -t squashfs -o loop,ro $RZ/rootfs.sqfs $LOW || exit 1
+    LOW="$RZ/rootfs"
+    if [ -f "$RZ/rootfs.sqfs" ]; then
+      LOW="$RZ/root-sqfs"; mkdir -p "$LOW"
+      is_mounted "$LOW" || mount -t squashfs -o loop,ro "$RZ/rootfs.sqfs" "$LOW" || exit 1
     fi
     # a replaced image (install / rebuild): the loop device still holds the old file -> remount
     if is_mounted "$B/rt-img"; then
       LD=$(PMZ_MNT_TARGET="$B/rt-img" awk 'function u(s,r,i,c,b){b="\134";r="";for(i=1;i<=length(s);i++){c=substr(s,i,4);if(c==b"040"){r=r" ";i+=3}else if(c==b"011"){r=r"\t";i+=3}else if(c==b"012"){r=r"\n";i+=3}else if(c==b"134"){r=r b;i+=3}else r=r substr(s,i,1)}return r} u($2)==ENVIRON["PMZ_MNT_TARGET"]{print $1; exit}' /proc/mounts); LD=${LD##*/}
-      BF=$(cat /sys/block/$LD/loop/backing_file 2>/dev/null)
-      [ "$BF" = "$(readlink -f $IMG)" ] || rt_umount
+      BF=$(cat "/sys/block/$LD/loop/backing_file" 2>/dev/null)
+      [ "$BF" = "$(readlink -f "$IMG")" ] || rt_umount
     fi
-    mkdir -p $B/rt-img $R
-    if ! is_mounted $B/rt-img; then
-      mount -t squashfs -o loop,ro $IMG $B/rt-img || { echo "beta-mount: squashfs mount failed for $IMG (kernel $(uname -r))" >&2; exit 1; }
+    mkdir -p "$B/rt-img" "$R"
+    if ! is_mounted "$B/rt-img"; then
+      mount -t squashfs -o loop,ro "$IMG" "$B/rt-img" || { echo "beta-mount: squashfs mount failed for $IMG (kernel $(uname -r))" >&2; exit 1; }
     fi
-    is_mounted $R || mount -t overlay overlay -o lowerdir=$B/rt-img:$LOW $R || exit 1
+    is_mounted "$R" || mount -t overlay overlay -o "lowerdir=$B/rt-img:$LOW" "$R" || exit 1
     echo "$R"; exit 0 ;;
   root)   O="lowerdir=$RZ/rootfs,upperdir=$B/upper,workdir=$B/work" ;;
   root24) O="lowerdir=$B/upper:$RZ/rootfs,upperdir=$B/upper24,workdir=$B/work24" ;;

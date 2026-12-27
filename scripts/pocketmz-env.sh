@@ -20,11 +20,21 @@ pmz_detect_esudo() {
 }
 
 pmz_is_game_running() {
-  if pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1; then
-    return 0
-  fi
-  if command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; then
-    return 0
+  local _pr="${PMZ_PROC_ROOT:-/proc}" _f _cmd
+  for _f in "$_pr"/[0-9]*/cmdline; do
+    [ -r "$_f" ] || continue
+    _cmd=$(tr '\0' ' ' < "$_f" 2>/dev/null)
+    case "$_cmd" in
+      *pmzrun.js*|*/opt/nwjs/nw*) return 0 ;;
+    esac
+  done
+  if [ ! -d "$_pr/1" ]; then
+    if command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; then
+      return 0
+    fi
+    if command -v pidof >/dev/null 2>&1 && pidof nw >/dev/null 2>&1; then
+      return 0
+    fi
   fi
   return 1
 }

@@ -93,6 +93,7 @@ function main() {
   execFileSync(py, [path.join(REPO, 'tests/test_transfer.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_library_dedup.py')], { stdio: 'inherit' });
   execFileSync(py, [path.join(REPO, 'tests/test_release_package.py')], { stdio: 'inherit' });
+  execFileSync(py, [path.join(REPO, 'tests/test_r3_batch1_launcher.py')], { stdio: 'inherit' });
   console.log('[ci-fast] Python selftests OK');
 }
 

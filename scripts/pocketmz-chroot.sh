@@ -166,18 +166,28 @@ do_umount() {
     _old_ifs="$IFS"
     IFS='
 '
-    for _hm in $(PMZ_MNT_TARGET="$r/tmp/pmz-hostgl/" PMZ_VOL_TARGET="$r/tmp/pmz-backup-vols/" awk '
+    for _hm in $(PMZ_MNT_TARGET="$r/tmp/pmz-hostgl/" PMZ_VOL_TARGET="$r/tmp/pmz-backup-vols/" PMZ_BETA_TARGET="$r/opt/beta/" awk '
       function unesc(s,r,i,c,b) { b="\134"; r=""; for(i=1;i<=length(s);i++){c=substr(s,i,4); if(c==b"040"){r=r" ";i+=3} else if(c==b"011"){r=r"\t";i+=3} else if(c==b"012"){r=r"\n";i+=3} else if(c==b"134"){r=r b;i+=3} else r=r substr(s,i,1)} return r }
-      BEGIN { p = ENVIRON["PMZ_MNT_TARGET"]; v = ENVIRON["PMZ_VOL_TARGET"] }
-      { u = unesc($2); if (index(u, p) == 1 || index(u, v) == 1) print u }
+      BEGIN { p = ENVIRON["PMZ_MNT_TARGET"]; v = ENVIRON["PMZ_VOL_TARGET"]; ob = ENVIRON["PMZ_BETA_TARGET"] }
+      { u = unesc($2); if (index(u, p) == 1 || index(u, v) == 1 || index(u, ob) == 1) print u }
     ' /proc/mounts 2>/dev/null | sort -r); do
       umount -l "$_hm" 2>/dev/null || true
     done
     rmdir "$r/tmp/pmz-backup-vols"/* "$r/tmp/pmz-backup-vols" 2>/dev/null || true
     IFS="$_old_ifs"
-    for d in etc/asound.conf game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
+    for d in etc/asound.conf tmp/pmz-bluealsa.conf game/www/save game/save game/save-backups game/www/pmz-cache game/pmz-cache root gamesrc game tmp/pmz-patches tmp/pmz-hostgl tmp run sys proc dev/shm dev/pts dev; do
       is_mounted "$r/$d" && umount -l "$r/$d"
     done
+  done
+  # Clean stale session mount logs / inner launch scripts from dead host PIDs
+  for _st in /tmp/pmz-session-mounts-* /tmp/pmz-launch-*.sh; do
+    [ -f "$_st" ] || continue
+    _spid="${_st##*-}"
+    _spid="${_spid%.sh}"
+    case "$_spid" in
+      ''|*[!0-9]*) continue ;;
+    esac
+    kill -0 "$_spid" 2>/dev/null || rm -f "$_st" 2>/dev/null || true
   done
   # The image stays mounted (read-only, costs nothing): its cached pages make the next start
   # faster. "umount all" also detaches it (needed before pocketmz-pack.sh rewrites it).

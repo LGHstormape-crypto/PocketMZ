@@ -6,13 +6,41 @@
 set -e
 FROM=$(cd "$(dirname "$0")" && pwd)
 . /etc/profile >/dev/null 2>&1 || true
+if [ -f "$FROM/rootfs.sqfs" ]; then
+  export POCKETMZ_NEED_SYMLINKS=1
+  if [ -n "${POCKETMZ_DATA:-}" ]; then
+    mkdir -p "$POCKETMZ_DATA" 2>/dev/null || true
+    _ln_test="$POCKETMZ_DATA/.pmz_ln_$$"
+    if ln -s . "$_ln_test" 2>/dev/null; then
+      rm -f "$_ln_test" 2>/dev/null || true
+    else
+      rm -f "$_ln_test" 2>/dev/null || true
+      unset POCKETMZ_DATA
+    fi
+  fi
+fi
+unset _PMZ_ENV_DONE
 [ -f "$FROM/pocketmz-env.sh" ] && . "$FROM/pocketmz-env.sh" || true
 RZ="${POCKETMZ_DATA:-/storage/pocketmz}"
 if command -v pmz_is_game_running >/dev/null 2>&1; then
   pmz_is_game_running && { echo "a game is running - quit it first" >&2; exit 1; }
-elif pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
-  echo "a game is running - quit it first" >&2
-  exit 1
+else
+  _pmz_busy=0
+  for _pf in /proc/[0-9]*/cmdline; do
+    [ -r "$_pf" ] || continue
+    case "$(tr '\0' ' ' < "$_pf" 2>/dev/null)" in
+      *pmzrun.js*|*/opt/nwjs/nw*) _pmz_busy=1; break ;;
+    esac
+  done
+  if [ "$_pmz_busy" = 0 ] && [ ! -d /proc/1 ]; then
+    if pidof nw >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
+      _pmz_busy=1
+    fi
+  fi
+  if [ "$_pmz_busy" = 1 ]; then
+    echo "a game is running - quit it first" >&2
+    exit 1
+  fi
 fi
 mkdir -p "$RZ/games" "$RZ/home"
 if [ "$FROM" != "$RZ" ]; then

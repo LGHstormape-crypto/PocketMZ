@@ -375,9 +375,11 @@ def filter_and_sort_games(games, meta, filter_key="all", sort_key="recent", fav_
 def norm_render_scale(val, allow_default=False):
     if allow_default and (val is None or val == "default"):
         return "default"
-    if val in ("native", "0.75"):
-        return val
-    if val in ("screen", "auto", "off"):
+    if val in ("native", "off"):
+        return "native"
+    if val == "0.75":
+        return "0.75"
+    if val in ("screen", "auto"):
         return "screen"
     return "default" if allow_default else "screen"
 

@@ -276,14 +276,16 @@ def resolve_preview_images(lib_dir, game, scrape_entry=None, screenshot_dirs=Non
             _add(os.path.join(covers_dir, "%s.custom.%s" % (gid, ext)), "custom")
         # 2. Online scraped main cover
         cf = str((scrape_entry or {}).get("coverFile") or "").strip()
-        if cf:
+        if cf and os.path.basename(cf) == cf and cf not in (".", ".."):
             _add(os.path.join(covers_dir, cf), "cover")
         for ext in ("jpg", "png", "webp", "jpeg"):
             _add(os.path.join(covers_dir, "%s.scrape.%s" % (gid, ext)), "cover")
         # 3. Online scraped sample images
         sfs = (scrape_entry or {}).get("sampleFiles") or []
         for sf in sfs:
-            _add(os.path.join(covers_dir, str(sf)), "sample")
+            sfs_name = str(sf or "").strip()
+            if sfs_name and os.path.basename(sfs_name) == sfs_name and sfs_name not in (".", ".."):
+                _add(os.path.join(covers_dir, sfs_name), "sample")
         for i in range(1, MAX_SAMPLES + 1):
             for ext in ("jpg", "png", "webp", "jpeg"):
                 _add(os.path.join(covers_dir, "%s.sample%d.%s" % (gid, i, ext)), "sample")
@@ -297,7 +299,7 @@ def resolve_preview_images(lib_dir, game, scrape_entry=None, screenshot_dirs=Non
     title_added = False
     if covers_dir and gid:
         c1 = str(game.get("cover1") or "").strip()
-        if c1 and not re.search(r"-[2-9]\d*\.(?:png|jpg|jpeg|webp)$", c1, re.IGNORECASE):
+        if c1 and os.path.basename(c1) == c1 and c1 not in (".", "..") and not re.search(r"-[2-9]\d*\.(?:png|jpg|jpeg|webp)$", c1, re.IGNORECASE):
             cand = os.path.join(covers_dir, c1)
             if _nonempty_file(cand):
                 _add(cand, "title")
@@ -328,7 +330,7 @@ def resolve_cover_path(lib_dir, game, scrape_entry=None):
                 return cand
         # 2. Online scraped cover
         cf = str((scrape_entry or {}).get("coverFile") or "").strip()
-        if cf:
+        if cf and os.path.basename(cf) == cf and cf not in (".", ".."):
             cand = os.path.join(covers_dir, cf)
             if _nonempty_file(cand):
                 return cand
@@ -338,7 +340,7 @@ def resolve_cover_path(lib_dir, game, scrape_entry=None):
                 return cand
         # 3. Offline extracted title1 from pocketmz-library.py
         c1 = str(game.get("cover1") or "").strip()
-        if c1:
+        if c1 and os.path.basename(c1) == c1 and c1 not in (".", ".."):
             cand = os.path.join(covers_dir, c1)
             if _nonempty_file(cand):
                 return cand
@@ -392,20 +394,32 @@ def _domains_for_code(code):
     return ("maniax", "home")
 
 
-def _rate_limit():
+class ScrapeCancelled(Exception):
+    """Raised internally when cancel_event is triggered during HTTP/backoff."""
+
+
+def _rate_limit(cancel_event=None):
     global _last_req_at
     now = time.monotonic()
     wait = RATE_LIMIT_SEC - (now - _last_req_at)
     if wait > 0:
-        time.sleep(wait)
+        if cancel_event is not None:
+            if cancel_event.wait(wait):
+                raise ScrapeCancelled()
+        else:
+            time.sleep(wait)
+    if cancel_event is not None and cancel_event.is_set():
+        raise ScrapeCancelled()
     _last_req_at = time.monotonic()
 
 
-def _http_get(url, opener=None, max_bytes=MAX_COVER_BYTES):
+def _http_get(url, opener=None, max_bytes=MAX_COVER_BYTES, cancel_event=None):
     """HTTP GET with rate limit, 6s timeout, and up to 2 retries on transient errors."""
     last_err = None
     for attempt in range(3):
-        _rate_limit()
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScrapeCancelled()
+        _rate_limit(cancel_event=cancel_event)
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
             if opener is not None:
@@ -424,7 +438,12 @@ def _http_get(url, opener=None, max_bytes=MAX_COVER_BYTES):
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             last_err = e
         if attempt < 2:
-            time.sleep(1.0 * (2 ** attempt))
+            delay = 1.0 * (2 ** attempt)
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise ScrapeCancelled()
+            else:
+                time.sleep(delay)
     raise last_err
 
 
@@ -473,7 +492,7 @@ def _parse_dlsite_product(item, code):
     }
 
 
-def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=None):
+def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=None, cancel_event=None):
     """Scrape single game metadata & cover from DLsite. Returns (status, entry)."""
     gid = str(game.get("id") or "")
     code = extract_work_code(game)
@@ -484,8 +503,12 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
     cur_data = load_scrape(lib_dir)
     existing = cur_data["games"].get(gid) or _empty_scrape_entry()
 
+    if cancel_event is not None and cancel_event.is_set():
+        return "cancelled", existing
+
     covers_dir = os.path.join(lib_dir, "covers")
-    has_cover = bool(existing.get("coverFile")) and _nonempty_file(os.path.join(covers_dir, existing["coverFile"]))
+    existing_cf = str(existing.get("coverFile") or "").strip()
+    has_cover = bool(existing_cf and os.path.basename(existing_cf) == existing_cf) and _nonempty_file(os.path.join(covers_dir, existing_cf))
     if not force:
         if existing.get("cooldownUntil", 0) > now:
             return "cooldown", existing
@@ -496,15 +519,19 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
     saw_not_found = False
     last_err = ""
     for dom in _domains_for_code(code):
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancelled", existing
         api_url = "https://www.dlsite.com/%s/api/=/product.json?workno=%s" % (dom, code)
         try:
-            raw = _http_get(api_url, opener=opener, max_bytes=512 * 1024)
+            raw = _http_get(api_url, opener=opener, max_bytes=512 * 1024, cancel_event=cancel_event)
             arr = json.loads(raw.decode("utf-8"))
             if isinstance(arr, list) and arr and isinstance(arr[0], dict):
                 product = _parse_dlsite_product(arr[0], code)
                 break
             saw_not_found = True
             last_err = "empty_product"
+        except ScrapeCancelled:
+            return "cancelled", existing
         except urllib.error.HTTPError as e:
             if e.code in (403, 404):
                 saw_not_found = True
@@ -523,11 +550,13 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
         update_scrape_entry(lib_dir, gid, ent)
         return ("not_found" if saw_not_found else "error"), ent
 
-    cover_file = existing.get("coverFile") or ""
+    cover_file = existing_cf if (existing_cf and os.path.basename(existing_cf) == existing_cf) else ""
     img_url = product.get("imgUrl") or ""
     if img_url:
+        if cancel_event is not None and cancel_event.is_set():
+            return "cancelled", existing
         try:
-            img_bytes = _http_get(img_url, opener=opener, max_bytes=MAX_COVER_BYTES)
+            img_bytes = _http_get(img_url, opener=opener, max_bytes=MAX_COVER_BYTES, cancel_event=cancel_event)
             ext = detect_image_ext(img_bytes)
             if ext is None:
                 raise ValueError("invalid_image_magic")
@@ -539,6 +568,8 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
             os.makedirs(covers_dir, exist_ok=True)
             _atomic_write_bytes(os.path.join(covers_dir, cover_file), img_bytes)
             _remove_old_scrape_covers(covers_dir, gid, keep_name=cover_file)
+        except ScrapeCancelled:
+            return "cancelled", existing
         except urllib.error.HTTPError as e:
             last_err = "cover_http_%d" % e.code
         except Exception as e:
@@ -546,8 +577,10 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
 
     sample_files = []
     for idx, su in enumerate(product.get("sampleUrls") or [], 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         try:
-            s_bytes = _http_get(su, opener=opener, max_bytes=MAX_COVER_BYTES)
+            s_bytes = _http_get(su, opener=opener, max_bytes=MAX_COVER_BYTES, cancel_event=cancel_event)
             s_ext = detect_image_ext(s_bytes)
             if s_ext is None:
                 continue
@@ -560,6 +593,8 @@ def scrape_game(lib_dir, game, force=False, opener=None, now_ts=None, resize_fn=
             _atomic_write_bytes(os.path.join(covers_dir, sf_name), s_bytes)
             _remove_old_scrape_covers(covers_dir, gid, keep_name=sf_name, prefix_mid=".sample%d." % idx)
             sample_files.append(sf_name)
+        except ScrapeCancelled:
+            break
         except Exception:
             continue
 

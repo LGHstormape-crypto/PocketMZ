@@ -267,8 +267,9 @@
     try { if (SETTINGS && fs.existsSync(SETTINGS)) Object.assign(diskSet, JSON.parse(fs.readFileSync(SETTINGS, "utf8"))); } catch (e) {}
     const IS_DS = !!(penv.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_DUAL_SCREEN === "1" || globalThis.PMZ_IS_DS || (globalThis.dualState && globalThis.dualState.active));
     const RS_OPTS = ["screen", "native", "0.75"];
-    const normRenderScale = v => (v === "native" || v === "0.75") ? v : "screen";
-    const set = Object.assign({ showFps: false, volume: 100, renderScale: "screen", displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, skipToggleKey: "r2", autoToggleKey: "l2", keyMap: {}, touchSensitivity: 1.0, stickDeadzone: 0.25, cursorSpeed: 1.0, favorites: {} }, diskSet);
+    const normRenderScale = v => (v === "native" || v === "off") ? "native" : (v === "0.75" ? "0.75" : "screen");
+    const envRenderScale = (penv.POCKETMZ_RENDER_SCALE === "screen" || penv.POCKETMZ_RENDER_SCALE === "native" || penv.POCKETMZ_RENDER_SCALE === "0.75" || penv.POCKETMZ_RENDER_SCALE === "off" || penv.POCKETMZ_RENDER_SCALE === "auto") ? normRenderScale(penv.POCKETMZ_RENDER_SCALE) : "screen";
+    const set = Object.assign({ showFps: false, volume: 100, renderScale: envRenderScale, displayMode: (penv.POCKETMZ_DISPLAY_MODE === "cover" || penv.POCKETMZ_DISPLAY_MODE === "integer") ? penv.POCKETMZ_DISPLAY_MODE : "fit", autosave: false, compatMode: penv.POCKETMZ_COMPAT_MODE === "1", shader: penv.PMZ_SHADER || "off", showCheats: false, dsQuickBar: false, dsLiveSplit: false, backupTarget: "other", autoMsgDelayMs: 1500, autoMsgDynamic: true, skipStopOnChoice: true, skipToggleKey: "r2", autoToggleKey: "l2", keyMap: {}, touchSensitivity: 1.0, stickDeadzone: 0.25, cursorSpeed: 1.0, favorites: {} }, diskSet);
     if (!set.keyMap || typeof set.keyMap !== "object" || Array.isArray(set.keyMap)) set.keyMap = {};
     set.renderScale = normRenderScale(set.renderScale);
     const DISP_OPTS = ["fit", "cover", "integer"];

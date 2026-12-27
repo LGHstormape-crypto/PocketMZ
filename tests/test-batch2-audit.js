@@ -141,7 +141,7 @@ function testPocketmzRunSanitizeId() {
   const pyCmd = process.platform === 'win32' ? (process.env.PYTHON || 'python') : 'python3';
   const pyPosix = pyCmd.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
   const out = execFileSync(bash, ['-c', `
-    python3() { "${pyPosix}" "$@"; }
+    python3() { command "${pyPosix}" "$@"; }
     ${m[0]}
     sanitize_id "../../evil*name:bad"
     sanitize_id "[RJ123456] テスト"

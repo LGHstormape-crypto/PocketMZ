@@ -153,7 +153,10 @@ def _detect_roots():
 
 
 ROOTS = _detect_roots()
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RZ, "launcher", "library")
+FORCE_SCAN = "--force" in sys.argv[1:]
+_POS_ARGS = [a for a in sys.argv[1:] if not a.startswith("-")]
+OUT = _POS_ARGS[0] if _POS_ARGS else os.path.join(RZ, "launcher", "library")
+WORK_CODE_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?!\d)", re.IGNORECASE)
 SKIP = {"img", "audio", "movies", "effects", "fonts", "save", "locales", "swiftshader", "data", "js", "css", "icon",
         # asset folders of RPG Maker 2000/2003 games (EasyRPG) living in the same roms folders
         "Backdrop", "Battle", "Battle2", "BattleCharSet", "BattleWeapon", "CharSet", "ChipSet", "FaceSet",
@@ -212,10 +215,81 @@ def walk_games(top, max_depth):
     return found
 
 
-def find_games(root, cache, new_cache):
+def _clamp_gid_bytes(prefix, suffix):
+    raw = (prefix + suffix).encode("utf-8")
+    if len(raw) <= 180:
+        return prefix + suffix
+    budget = max(1, 180 - len(suffix.encode("utf-8")))
+    out = []
+    b = 0
+    for ch in prefix:
+        cb = len(ch.encode("utf-8"))
+        if b + cb > budget:
+            break
+        out.append(ch)
+        b += cb
+    trimmed = "".join(out).rstrip(" .") or "game"
+    return trimmed + suffix
+
+
+def disambiguate_game_id(base_gid, canon_gdir, root, used_gids):
+    """Keep base_gid for the first directory (100% legacy save compatibility); disambiguate collisions."""
+    if base_gid not in used_gids:
+        used_gids.add(base_gid)
+        return base_gid
+    m = WORK_CODE_RE.search(str(canon_gdir or ""))
+    if m:
+        code = m.group(1).upper()
+        cand = _clamp_gid_bytes(base_gid, "_" + code)
+        if cand not in used_gids:
+            used_gids.add(cand)
+            return cand
+    try:
+        rel = os.path.relpath(canon_gdir, root).replace("\\", "/")
+    except ValueError:
+        rel = str(canon_gdir or "").replace("\\", "/")
+    h = hashlib.sha1(rel.encode("utf-8", "surrogateescape")).hexdigest()[:6]
+    cand = _clamp_gid_bytes(base_gid, "_" + h)
+    n = 2
+    while cand in used_gids:
+        cand = _clamp_gid_bytes(base_gid, f"_{h}_{n}")
+        n += 1
+    used_gids.add(cand)
+    return cand
+
+
+def _tree_mtime_sig(top, max_depth=3):
+    """Deterministic fingerprint of non-SKIP directory mtimes up to max_depth."""
+    h = hashlib.sha1()
+    base = top.rstrip(os.sep).count(os.sep)
+    for d, dirs, _ in os.walk(top):
+        depth = d.rstrip(os.sep).count(os.sep) - base
+        dirs[:] = sorted(x for x in dirs if x not in SKIP and not x.startswith(".")) if depth < max_depth else []
+        try:
+            st = os.stat(d)
+            mt = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+        except OSError:
+            mt = 0
+        rel = os.path.relpath(d, top).replace("\\", "/")
+        h.update(f"{rel}:{mt}\n".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()[:16]
+
+
+def _cached_game_entry_valid(g):
+    if not isinstance(g, (list, tuple)) or not g or not os.path.isdir(g[0]):
+        return False
+    kind = g[2] if len(g) > 2 else ""
+    if kind == "packed":
+        gdir = g[0]
+        if os.path.isfile(os.path.join(gdir, "js", "rmmz_core.js")) or os.path.isfile(os.path.join(gdir, "www", "js", "rpg_core.js")):
+            return False
+    return True
+
+
+def find_games(root, cache, new_cache, force=False):
     """Games below root (at most 4 levels). Walking big game folders on the exFAT card is slow
     (~13 s after a game pushed the directory cache out), so the result per first-level folder is
-    cached by that folder's mtime, which changes when a game is added or removed in it."""
+    cached by its non-SKIP directory tree mtime fingerprint."""
     found = []
     try:
         entries = sorted(os.scandir(root), key=lambda e: e.name)
@@ -228,12 +302,13 @@ def find_games(root, cache, new_cache):
             mtime = e.stat().st_mtime
         except OSError:
             continue
-        c = cache.get(e.path)
-        if c and c.get("mtime") == mtime and all(os.path.isdir(g[0]) for g in c["found"]):
+        sig = _tree_mtime_sig(e.path, 3)
+        c = None if force else cache.get(e.path)
+        if c and c.get("mtime") == mtime and c.get("sig") == sig and all(_cached_game_entry_valid(g) for g in c.get("found") or []):
             sub = [tuple(g) for g in c["found"]]
         else:
             sub = walk_games(e.path, 3)
-        new_cache[e.path] = {"mtime": mtime, "found": [list(g) for g in sub]}
+        new_cache[e.path] = {"mtime": mtime, "sig": sig, "found": [list(g) for g in sub]}
         found.extend(sub)
     return found
 
@@ -455,13 +530,13 @@ def main():
     os.makedirs(os.path.join(OUT, "covers"), exist_ok=True)
     cache_file = os.path.join(OUT, "scan-cache.json")
     raw_cache = read_json(cache_file) or {}
-    cache = raw_cache.get("entries") if raw_cache.get("id_schema") == 2 and isinstance(raw_cache.get("entries"), dict) else {}
+    cache = {} if FORCE_SCAN else (raw_cache.get("entries") if raw_cache.get("id_schema") == 2 and isinstance(raw_cache.get("entries"), dict) else {})
     new_cache = {}
-    games, seen_paths, seen_keys = [], set(), set()
+    games, seen_paths, seen_keys, used_gids = [], set(), set(), set()
     for root_name, root in dedup_roots(ROOTS):
         if not os.path.isdir(root):
             continue
-        found = find_games(root, cache, new_cache)
+        found = find_games(root, cache, new_cache, force=FORCE_SCAN)
         # categories: first-level folders holding 2+ games
         first = {}
         for gdir, _, _ in found:
@@ -478,7 +553,7 @@ def main():
             seen_paths.add(gdir)
             seen_paths.add(canon_gdir)
             seen_keys.add(gkey)
-            gid = game_id(canon_gdir)
+            gid = disambiguate_game_id(game_id(canon_gdir), canon_gdir, root, used_gids)
             rel = os.path.relpath(gdir, root).split(os.sep)
             category = rel[0] if len(rel) > 1 and rel[0] not in (".", "..") and first.get(rel[0], 0) >= 2 else ""
             system = read_json(os.path.join(web, "data", "System.json")) if kind != "packed" else None

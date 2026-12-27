@@ -21,8 +21,8 @@ if [ -z "$MENU" ]; then
     *.rpgmz)
       [ -f "$SRC" ] || { echo "no launcher $SRC" >&2; exit 1; }
       L="$SRC"
-      SRC=$(sed -n 's/^dir=//p' "$L" | head -1); SRC="${SRC%/}"
-      [ -z "$ID" ] && ID=$(sed -n 's/^id=//p' "$L" | head -1)
+      SRC=$(sed -n 's/^dir=//p' "$L" | head -1 | tr -d '\r'); SRC="${SRC%/}"
+      [ -z "$ID" ] && ID=$(sed -n 's/^id=//p' "$L" | head -1 | tr -d '\r')
       [ -d "$SRC" ] || { echo "game folder not found: $SRC (launcher $L)" >&2; exit 1; } ;;
   esac
 fi
@@ -54,11 +54,14 @@ print(s)' "$raw" 2>/dev/null || {
   }
 }
 game_id() {
-  local p="${1%/}" base parent
-  base=$(basename -- "$p")
+  local p="${1%/}" base parent_p parent
+  [ -z "$p" ] && p="/"
+  base="${p##*/}"
   case "$base" in
     [Ww][Ww][Ww]|[Gg][Aa][Mm][Ee])
-      parent=$(basename -- "$(dirname -- "$p")")
+      parent_p="${p%/*}"
+      [ "$parent_p" = "$p" ] && parent_p=""
+      parent="${parent_p##*/}"
       [ -n "$parent" ] && [ "$parent" != "/" ] && [ "$parent" != "." ] && base="$parent" ;;
   esac
   sanitize_id "$base"
@@ -83,18 +86,28 @@ done
 # global defaults from the PocketMZ settings ($RZ/settings.json, written by pocketmz-launcher.py);
 # per-game pocketmz.json wins over settings.json.
 GSET="$RZ/settings.json"
-gset() { [ -f "$GSET" ] && grep -o "\"$1\": *[^,}]*" "$GSET" | head -1 | sed 's/.*: *//; s/"//g; s/ //g'; }
+gset() { [ -f "$GSET" ] && grep -o "\"$1\": *[^,}]*" "$GSET" | head -1 | sed 's/.*: *//; s/"//g; s/ //g' | tr -d '\r'; }
 if [ -z "$POCKETMZ_STOP_ES" ] && [ -f "$RZ/games/$ID/game/pocketmz.json" ]; then
-  case "$(grep -o '"stopES": *[a-z]*' "$RZ/games/$ID/game/pocketmz.json" | head -1 | sed 's/.*: *//')" in
+  case "$(grep -o '"stopES": *[a-z]*' "$RZ/games/$ID/game/pocketmz.json" | head -1 | sed 's/.*: *//' | tr -d '\r')" in
     true) POCKETMZ_STOP_ES=1 ;; false) POCKETMZ_STOP_ES=0 ;;
   esac
 fi
 [ -z "$POCKETMZ_STOP_ES" ] && [ "$(gset stopES)" = true ] && POCKETMZ_STOP_ES=1
-[ -z "$POCKETMZ_RENDER_SCALE" ] && [ "$(gset renderScale)" = off ] && POCKETMZ_RENDER_SCALE=off
-if [ -z "$POCKETMZ_DISPLAY_MODE" ]; then
-  case "$(gset displayMode)" in fit|cover|integer) POCKETMZ_DISPLAY_MODE="$(gset displayMode)" ;; esac
+if [ -z "$POCKETMZ_RENDER_SCALE" ]; then
+  _grs=$(gset renderScale)
+  case "$_grs" in
+    off|native) POCKETMZ_RENDER_SCALE=native ;;
+    screen|0.75|auto) POCKETMZ_RENDER_SCALE="$_grs" ;;
+  esac
+elif [ "$POCKETMZ_RENDER_SCALE" = off ]; then
+  POCKETMZ_RENDER_SCALE=native
 fi
-[ -z "$POCKETMZ_DEFAULT_FPS" ] && export POCKETMZ_DEFAULT_FPS="$(gset defaultFps)"
+if [ -z "$POCKETMZ_DISPLAY_MODE" ]; then
+  _gdm=$(gset displayMode)
+  case "$_gdm" in fit|cover|integer) POCKETMZ_DISPLAY_MODE="$_gdm" ;; esac
+fi
+_gfps=$(gset defaultFps)
+[ -z "$POCKETMZ_DEFAULT_FPS" ] && [ -n "$_gfps" ] && export POCKETMZ_DEFAULT_FPS="$_gfps"
 GPTK_MAP="$PMZ/pocketmz.gptk"
 for g in pocketmz.gptk rpgmz.gptk; do [ -f "$RZ/games/$ID/$g" ] && { GPTK_MAP="$RZ/games/$ID/$g"; break; }; done
 if [ -z "$MENU" ] && { [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] || [ -f "$RZ/.handheld-hotkeys" ]; }; then
@@ -183,11 +196,23 @@ ts() { echo "[$(cut -d' ' -f1 /proc/uptime)] $*"; }
 # CPU/GPU/threads/forcepack from ES rpgmz system/per-game setting (default performance when auto); restore afterwards
 CPU_GOV_FILE=/sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 GPU_GOV_FILE=$(ls -d /sys/class/devfreq/*.gpu 2>/dev/null | head -1)/governor
-OLD_CPU_GOV=$(cat "$CPU_GOV_FILE" 2>/dev/null); OLD_GPU_GOV=$(cat "$GPU_GOV_FILE" 2>/dev/null)
-OLD_DMC_GOV=$([ -n "${DMC_FREQ:-}" ] && cat "${DMC_FREQ}/governor" 2>/dev/null || true)
+ORIG_HW_FILE="/tmp/pmz-orig-hw.env"
+if [ -r "$ORIG_HW_FILE" ]; then
+  . "$ORIG_HW_FILE" 2>/dev/null || true
+else
+  OLD_CPU_GOV=$(cat "$CPU_GOV_FILE" 2>/dev/null)
+  OLD_GPU_GOV=$(cat "$GPU_GOV_FILE" 2>/dev/null)
+  OLD_DMC_GOV=$([ -n "${DMC_FREQ:-}" ] && cat "${DMC_FREQ}/governor" 2>/dev/null || true)
+  OLD_SWAPPINESS=$(cat /proc/sys/vm/swappiness 2>/dev/null)
+  {
+    printf "OLD_CPU_GOV='%s'\n" "$(printf '%s' "$OLD_CPU_GOV" | tr -cd 'A-Za-z0-9_-')"
+    printf "OLD_GPU_GOV='%s'\n" "$(printf '%s' "$OLD_GPU_GOV" | tr -cd 'A-Za-z0-9_-')"
+    printf "OLD_DMC_GOV='%s'\n" "$(printf '%s' "$OLD_DMC_GOV" | tr -cd 'A-Za-z0-9_-')"
+    printf "OLD_SWAPPINESS='%s'\n" "$(printf '%s' "$OLD_SWAPPINESS" | tr -cd '0-9')"
+  } > "${ORIG_HW_FILE}.tmp.$$" 2>/dev/null && mv -f "${ORIG_HW_FILE}.tmp.$$" "$ORIG_HW_FILE" 2>/dev/null || rm -f "${ORIG_HW_FILE}.tmp.$$" 2>/dev/null
+fi
 # Reclaim: NW.js drops cold SD code pages unless swappiness is high (applied in NW.js branch below);
 # β native runtime keeps V8/shmem in RAM via POCKETMZ_BETA_SWAPPINESS (default 1).
-OLD_SWAPPINESS=$(cat /proc/sys/vm/swappiness 2>/dev/null)
 set_swappiness() {
   [ -z "$MENU" ] && [ -w /proc/sys/vm/swappiness ] || return 0
   local target="$1" cur=$(cat /proc/sys/vm/swappiness 2>/dev/null)
@@ -232,9 +257,13 @@ pmz_play_finish() {
   [ -f "$meta_py" ] || return 0
   meta_json="$RZ/launcher/library/library-meta.json"
   if command -v timeout >/dev/null 2>&1; then
-    timeout -k 2 3 python3 "$meta_py" record --meta "$meta_json" --id "$ID" --sec "$dt" 2>/dev/null || true
+    if timeout -k 1 1 true >/dev/null 2>&1; then
+      timeout -k 2 3 python3 "$meta_py" record --meta="$meta_json" --id="$ID" --sec="$dt" 2>/dev/null || true
+    else
+      timeout 3 python3 "$meta_py" record --meta="$meta_json" --id="$ID" --sec="$dt" 2>/dev/null || true
+    fi
   else
-    python3 "$meta_py" record --meta "$meta_json" --id "$ID" --sec "$dt" 2>/dev/null || true
+    python3 "$meta_py" record --meta="$meta_json" --id="$ID" --sec="$dt" 2>/dev/null || true
   fi
 }
 CLEANED=0
@@ -292,7 +321,7 @@ case "$POCKETMZ_ES_DISPLAY_MODE" in fit|cover|integer) export POCKETMZ_DISPLAY_M
 if [ -n "$MENU" ]; then
   # the menu page runs from the data dir (it keeps its state and covers in launcher/library)
   POCKETMZ_GAME="$RZ/launcher"; mkdir -p "$POCKETMZ_GAME/library"
-  [ "$PMZ/launcher" -ef "$POCKETMZ_GAME" ] || cp -u "$PMZ/launcher/"*.* "$POCKETMZ_GAME/"
+  [ "$PMZ/launcher" -ef "$POCKETMZ_GAME" ] || cp -rf "$PMZ/launcher/"*.* "$POCKETMZ_GAME/"
 else
   # Ensure writable game state dir exists; β uses runtime VFS (no thin copy / symlinks needed),
   # while NW.js (α) builds the thin copy on demand below.
@@ -357,13 +386,14 @@ if [ -z "$MENU" ]; then
     exit 1
   fi
   if [ -z "$(ls -A "$SAVEDIR" 2>/dev/null)" ]; then
+    _sr_parent="${SAVE_ROOT%/*}"
     for _lsb in /run/sd2/roms/savestates/rpgmz /data/roms/savestates/rpgmz /run/sd2/savestates/rpgmz /data/saves/rpgmz; do
-      [ "$_lsb" = "$(dirname -- "$SAVE_ROOT")" ] && continue
+      [ "$_lsb" = "$_sr_parent" ] && continue
       _lsd="$_lsb/$ID/save"
       if [ -d "$_lsd" ] && [ -n "$(ls -A "$_lsd" 2>/dev/null)" ]; then
         for _sf in "$_lsd"/* "$_lsd"/.[!.]*; do
           [ -e "$_sf" ] || continue
-          _bn=$(basename -- "$_sf")
+          _bn="${_sf##*/}"
           [ -e "$SAVEDIR/$_bn" ] || cp -r "$_sf" "$SAVEDIR/$_bn" 2>/dev/null || true
         done
         echo "copied legacy saves from $_lsd to $SAVEDIR"
@@ -376,7 +406,7 @@ if [ -z "$MENU" ]; then
     _has_conflict=0
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
       [ -e "$_sf" ] || continue
-      _bn=$(basename -- "$_sf")
+      _bn="${_sf##*/}"
       if [ -e "$SAVEDIR/$_bn" ]; then
         _has_conflict=1
         break
@@ -386,7 +416,7 @@ if [ -z "$MENU" ]; then
     [ "$_has_conflict" = 1 ] && _conflict_bk="$BKDIR/$(date +%Y%m%d-%H%M%S)-underlay-conflict"
     for _sf in "$OLD_SAVE"/* "$OLD_SAVE"/.[!.]*; do
       [ -e "$_sf" ] || continue
-      _bn=$(basename -- "$_sf")
+      _bn="${_sf##*/}"
       if [ -e "$SAVEDIR/$_bn" ]; then
         if mkdir -p "$_conflict_bk" && cp -r "$_sf" "$_conflict_bk/$_bn"; then
           rm -rf "$_sf"
@@ -404,7 +434,7 @@ if [ -z "$MENU" ]; then
     _conflict_bk=""
     for _bf in "$OLD_BK"/* "$OLD_BK"/.[!.]*; do
       [ -e "$_bf" ] || continue
-      _bn=$(basename -- "$_bf")
+      _bn="${_bf##*/}"
       if [ -e "$BKDIR/$_bn" ]; then
         [ -n "$_conflict_bk" ] || _conflict_bk="$BKDIR/$(date +%Y%m%d-%H%M%S)-underlay-bk-conflict"
         if mkdir -p "$_conflict_bk" && cp -r "$_bf" "$_conflict_bk/$_bn"; then
@@ -425,8 +455,13 @@ if [ -z "$MENU" ]; then
   mkdir -p "$CACHEDIR"
   OLD_CACHE="$POCKETMZ_GAME/${WEB}pmz-cache"
   if [ -d "$OLD_CACHE" ] && ! is_proc_mounted "$OLD_CACHE" && [ -n "$(ls -A "$OLD_CACHE" 2>/dev/null)" ]; then
-    cp -rn "$OLD_CACHE/." "$CACHEDIR/" 2>/dev/null || true
-    rm -rf "$OLD_CACHE"/* 2>/dev/null || true
+    for _cf in "$OLD_CACHE"/* "$OLD_CACHE"/.[!.]*; do
+      [ -e "$_cf" ] || continue
+      _cbn="${_cf##*/}"
+      if [ -e "$CACHEDIR/$_cbn" ] || cp -r "$_cf" "$CACHEDIR/$_cbn" 2>/dev/null; then
+        rm -rf "$_cf" 2>/dev/null || true
+      fi
+    done
     echo "migrated legacy pmz-cache to $CACHEDIR"
   fi
   export POCKETMZ_CACHE_DIR="$CACHEDIR"
@@ -665,7 +700,7 @@ pmz_cgroup() {
     echo $((SWAP_MAX << 20)) > "$CG/memory.swap.max" 2>/dev/null || true
     echo 1 > "$CG/memory.oom.group" 2>/dev/null || true
     OOM_BEFORE=$(sed -n 's/^oom_kill //p' "$CG/memory.events" 2>/dev/null)
-    echo $$ > "$CG/cgroup.procs" && echo "cgroup $CG high=${MEM_HIGH}M max=${MEM_MAX}M swap=${SWAP_MAX}M"
+    echo "cgroup $CG high=${MEM_HIGH}M max=${MEM_MAX}M swap=${SWAP_MAX}M (child-only)"
   else
     echo "cgroup v2 memory controller unavailable, using /proc/meminfo guard"
     CG=""
@@ -715,10 +750,11 @@ probe_start() {
     mkdir -p "$RZ/telemetry"
     rm -f /tmp/pmz-engine-probe.jsonl
     export PMZ_PROBE_FILE=/tmp/pmz-engine-probe.jsonl
+    _probe_title="${L:-$SRC}"; _probe_title="${_probe_title%/}"; _probe_title="${_probe_title##*/}"; _probe_title="${_probe_title%.rpgmz}"
     python3 "$PMZ/pocketmz-probe.py" --record \
-      --out "$RZ/telemetry/$(date +%Y%m%d-%H%M%S)_${ID}_${1}.jsonl" \
-      --game "$ID" --title "$(basename -- "${L:-$SRC}" .rpgmz)" --rt "$1" \
-      --engine-log /tmp/pmz-engine-probe.jsonl --interval 5 --watch-pid $$ \
+      --out="$RZ/telemetry/$(date +%Y%m%d-%H%M%S)_${ID}_${1}.jsonl" \
+      --game="$ID" --title="$_probe_title" --rt="$1" \
+      --engine-log=/tmp/pmz-engine-probe.jsonl --interval=5 --watch-pid=$$ \
       > "$RZ/games/$ID/probe.log" 2>&1 &
     PROBE_PID=$!
     echo "telemetry probe started (pid=$PROBE_PID)"
@@ -738,7 +774,8 @@ hotkeys_start() {
   [ -z "$MENU" ] && [ "${POCKETMZ_HANDHELD_HOTKEYS:-0}" = 1 ] && [ -f "$PMZ/pocketmz-hotkeys.py" ] || return 0
   kill $(pgrep -f pocketmz-hotkeys.py 2>/dev/null) 2>/dev/null || true
   command -v set_kill >/dev/null 2>&1 && set_kill set "${1:--9 nw}"
-  POCKETMZ_TITLE="$(basename -- "${L:-$SRC}" .rpgmz)" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
+  _hk_title="${L:-$SRC}"; _hk_title="${_hk_title%/}"; _hk_title="${_hk_title##*/}"; _hk_title="${_hk_title%.rpgmz}"
+  POCKETMZ_TITLE="$_hk_title" python3 "$PMZ/pocketmz-hotkeys.py" >/tmp/pmz-hotkeys.log 2>&1 &
   HK_PID=$!
 }
 hotkeys_stop() {
@@ -780,14 +817,16 @@ if [ "$RT" != nw ]; then
   pmz_cgroup
   # same start-up settings as the NW.js path: render scale from ES or in-game menu file, game locale, locale-independent TZ, 30 fps default (run-pmzrun.sh would use 60)
   if [ -z "$POCKETMZ_ES_RENDER_SCALE" ]; then
-    RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4); [ -n "$RS" ] && export POCKETMZ_RENDER_SCALE="$RS"
+    RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4 | tr -d '\r')
+    [ "$RS" = off ] && RS=native
+    [ -n "$RS" ] && export POCKETMZ_RENDER_SCALE="$RS"
   fi
   if [ -z "$POCKETMZ_ES_DISPLAY_MODE" ]; then
-    DM=$(grep -o '"displayMode": *"[a-z]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4)
+    DM=$(grep -o '"displayMode": *"[a-z]*"' "$POCKETMZ_GAME/pocketmz.json" 2>/dev/null | head -1 | cut -d'"' -f4 | tr -d '\r')
     case "$DM" in fit|cover|integer) export POCKETMZ_DISPLAY_MODE="$DM" ;; esac
   fi
-  GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$SRC/${WEB}data/System.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
-  [ -z "$GAME_LOCALE" ] && GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$POCKETMZ_GAME/${WEB}data/System.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+  GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$SRC/${WEB}data/System.json" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/' | tr -cd 'A-Za-z0-9_-')
+  [ -z "$GAME_LOCALE" ] && GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$POCKETMZ_GAME/${WEB}data/System.json" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/' | tr -cd 'A-Za-z0-9_-')
   GAME_LOCALE="${GAME_LOCALE:-ja_JP}"; export POCKETMZ_LANG="${GAME_LOCALE%%_*}"
   export POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-30}"
   TZ="${TZ:-$(get_setting system.timezone 2>/dev/null)}"; export TZ="${TZ:-UTC}"
@@ -799,8 +838,10 @@ if [ "$RT" != nw ]; then
   hotkeys_start "MainThread node"
   pmz_play_start
   ts "beta start"; BT0=$SECONDS
-  POCKETMZ_TITLE="$(basename "${L:-$SRC}" .rpgmz)" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
-    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" sh "$RZ/beta/run-pmzrun.sh"
+  _beta_title="${L:-$SRC}"; _beta_title="${_beta_title%/}"; _beta_title="${_beta_title##*/}"; _beta_title="${_beta_title%.rpgmz}"
+  PMZ_CG="$CG" POCKETMZ_TITLE="$_beta_title" MODE=play PMZ_GAME_ID="$ID" PMZ_GUARD=1 PMZ_GUARD_FORCE="$(printf %s "$POCKETMZ_BETA_FORCE_FAIL" | tr -c "A-Za-z0-9._-" _)" \
+    PMZ_FAIL_FILE="$BFAIL" PMZ_COMPAT_FILE=/tmp/pmz-beta-compat.txt PMZ_BETA_OOM_FILE="$BETA_WD_MARKER" \
+    sh -c '[ -n "$PMZ_CG" ] && echo $$ > "$PMZ_CG/cgroup.procs" 2>/dev/null || true; exec sh "$1"' _ "$RZ/beta/run-pmzrun.sh"
   BRC=$?; BDT=$((SECONDS - BT0)); PLAY_T1="$(pmz_mono_now)"
   ts "beta exit $BRC after ${BDT}s"
   hotkeys_stop
@@ -943,12 +984,13 @@ fi
 
 # Browser language = the game's language (MZ data/System.json "locale", e.g. ja_JP; MV: ja).
 # Affects CJK fallback glyph shapes and navigator.language; file names stay UTF-8 (C.UTF-8).
-GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$POCKETMZ_GAME/${WEB}data/System.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')
+GAME_LOCALE=$(grep -o '"locale" *: *"[^"]*"' "$POCKETMZ_GAME/${WEB}data/System.json" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/' | tr -cd 'A-Za-z0-9_-')
 TZ="${TZ:-$(get_setting system.timezone 2>/dev/null)}"; export TZ="${TZ:-UTC}"   # local time in the game (and backup names)
 [ -n "$MENU" ] && GAME_LOCALE="$POCKETMZ_UI_LANG"            # the game menu page: UI language
 # in-game PocketMZ menu settings that apply at start (pocketmz.json in the thin copy, unless forced by ES)
 if [ -z "$MENU" ] && [ -z "$POCKETMZ_ES_RENDER_SCALE" ] && [ -f "$POCKETMZ_GAME/pocketmz.json" ]; then
-  RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" | head -1 | cut -d'"' -f4)
+  RS=$(grep -o '"renderScale": *"[a-z0-9.]*"' "$POCKETMZ_GAME/pocketmz.json" | head -1 | cut -d'"' -f4 | tr -d '\r')
+  [ "$RS" = off ] && RS=native
   [ -n "$RS" ] && export POCKETMZ_RENDER_SCALE="$RS" && echo "render scale from menu settings: $RS"
 fi
 if [ -z "$MENU" ] && [ -z "$POCKETMZ_ES_DISPLAY_MODE" ] && [ -f "$POCKETMZ_GAME/pocketmz.json" ]; then
@@ -986,7 +1028,7 @@ set_swappiness "${POCKETMZ_SWAPPINESS:-160}"
 probe_start nw
 pmz_play_start
 ts "nw start"
-bash "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
+PMZ_CG="$CG" sh -c '[ -n "$PMZ_CG" ] && echo $$ > "$PMZ_CG/cgroup.procs" 2>/dev/null || true; exec bash "$@"' _ "$PMZ/pocketmz-chroot.sh" run /opt/nwjs/nw $NW_ARGS "--js-flags=--max-old-space-size=256 --expose-gc $JS_EXTRA" /game
 NW_RC=$?; PLAY_T1="$(pmz_mono_now)"
 ts "nw exit $NW_RC"
 pmz_play_finish

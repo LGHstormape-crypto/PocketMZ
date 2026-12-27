@@ -361,7 +361,7 @@ def save_settings(s):
     try:
         os.makedirs(RZ, exist_ok=True)
         dst = settings_path()
-        tmp = dst + ".tmp"
+        tmp = "%s.tmp.%d" % (dst, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({k: s[k] for k in DEFAULTS}, f, indent=1)
         os.replace(tmp, dst)
@@ -498,9 +498,9 @@ def selftest():
     s = load_settings()
     s["defaultFps"], s["renderScale"], s["displayMode"], s["smooth"], s["stopES"], s["testMode"], s["language"] = 60, "off", "cover", True, True, True, "ja"
     assert save_settings(s)
-    assert load_settings() == {"defaultFps": 60, "renderScale": "screen", "displayMode": "cover", "smooth": True, "stopES": True, "runtime": "auto", "testMode": True, "language": "ja"}
+    assert load_settings() == {"defaultFps": 60, "renderScale": "native", "displayMode": "cover", "smooth": True, "stopES": True, "runtime": "auto", "testMode": True, "language": "ja"}
     assert pick_lang({"language": "ja"}) == "ja" and pick_lang({"language": "en"}) == "en" and pick_lang({"language": "zh"}) == "zh"
-    assert not os.path.exists(settings_path() + ".tmp")
+    assert not os.path.exists("%s.tmp.%d" % (settings_path(), os.getpid()))
     with open(settings_path(), "w") as f:
         f.write("{not json")
     assert load_settings() == DEFAULTS, "bad file tolerated"
@@ -699,7 +699,7 @@ def write_json(name, obj):
     """Atomic write (tmp + rename) into the library dir."""
     try:
         dst = os.path.join(LIB, name)
-        tmp = dst + ".tmp"
+        tmp = "%s.tmp.%d" % (dst, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(json.dumps(obj, ensure_ascii=False))
         os.replace(tmp, dst)
@@ -809,6 +809,9 @@ class Menu:
         # ---- SDL ----
         self.win = None
         self.ren = None
+        self._sdl_inited = False
+        self._ttf_inited = False
+        self._img_inited = False
         self.W = 640
         self.H = 480
         self.font_path = None
@@ -852,42 +855,49 @@ class Menu:
             break
         if not ok_init:
             raise RuntimeError("SDL video init failed (%s)" % "; ".join(tried))
-        if ttf.TTF_Init() != 0:
-            raise RuntimeError("TTF_Init failed")
-        if img:
-            img.IMG_Init(img.IMG_INIT_PNG | img.IMG_INIT_JPG)
-        if os.path.exists(GAMEPAD_DB):
-            sdl2.SDL_GameControllerAddMappingsFromFile(os.fsencode(GAMEPAD_DB))
-        self.ren = sdl2.SDL_CreateRenderer(
-            self.win, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
-        if not self.ren:
-            self.ren = sdl2.SDL_CreateRenderer(self.win, -1, sdl2.SDL_RENDERER_SOFTWARE)
-        if not self.ren:
-            raise RuntimeError("SDL_CreateRenderer: " + sdl2.SDL_GetError().decode("utf-8", "replace"))
-        sdl2.SDL_SetRenderDrawBlendMode(self.ren, sdl2.SDL_BLENDMODE_BLEND)
-        sdl2.SDL_ShowCursor(0)
-        for p in FONT_CANDIDATES:
-            if os.path.exists(p):
-                self.font_path = p
-                break
-        if not self.font_path:
-            for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/usr/share/banana/rnds/fonts", "/usr/share/banana/banana/fonts", "/roms/ports/PortMaster", "/roms2/ports/PortMaster", "/userdata/roms/ports/PortMaster", "/mnt/mmc/MUOS/PortMaster", os.path.join(HERE, "launcher")):
-                if not os.path.isdir(rdir):
-                    continue
-                for root, _, files in os.walk(rdir):
-                    for fn in sorted(files):
-                        if fn.lower().endswith((".ttc", ".otf", ".ttf")):
-                            self.font_path = os.path.join(root, fn)
+        self._sdl_inited = True
+        try:
+            if ttf.TTF_Init() != 0:
+                raise RuntimeError("TTF_Init failed")
+            self._ttf_inited = True
+            if img:
+                img.IMG_Init(img.IMG_INIT_PNG | img.IMG_INIT_JPG)
+                self._img_inited = True
+            if os.path.exists(GAMEPAD_DB):
+                sdl2.SDL_GameControllerAddMappingsFromFile(os.fsencode(GAMEPAD_DB))
+            self.ren = sdl2.SDL_CreateRenderer(
+                self.win, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
+            if not self.ren:
+                self.ren = sdl2.SDL_CreateRenderer(self.win, -1, sdl2.SDL_RENDERER_SOFTWARE)
+            if not self.ren:
+                raise RuntimeError("SDL_CreateRenderer: " + sdl2.SDL_GetError().decode("utf-8", "replace"))
+            sdl2.SDL_SetRenderDrawBlendMode(self.ren, sdl2.SDL_BLENDMODE_BLEND)
+            sdl2.SDL_ShowCursor(0)
+            for p in FONT_CANDIDATES:
+                if os.path.exists(p):
+                    self.font_path = p
+                    break
+            if not self.font_path:
+                for rdir in ("/usr/share/fonts", "/usr/local/share/fonts", "/usr/share/banana/rnds/fonts", "/usr/share/banana/banana/fonts", "/roms/ports/PortMaster", "/roms2/ports/PortMaster", "/userdata/roms/ports/PortMaster", "/mnt/mmc/MUOS/PortMaster", os.path.join(HERE, "launcher")):
+                    if not os.path.isdir(rdir):
+                        continue
+                    for root, _, files in os.walk(rdir):
+                        for fn in sorted(files):
+                            if fn.lower().endswith((".ttc", ".otf", ".ttf")):
+                                self.font_path = os.path.join(root, fn)
+                                break
+                        if self.font_path:
                             break
                     if self.font_path:
                         break
-                if self.font_path:
-                    break
-        if not self.font_path:
-            raise RuntimeError("no usable font found")
-        for i in range(sdl2.SDL_NumJoysticks()):
-            self.open_pad(i)
-        self.update_size()
+            if not self.font_path:
+                raise RuntimeError("no usable font found")
+            for i in range(sdl2.SDL_NumJoysticks()):
+                self.open_pad(i)
+            self.update_size()
+        except Exception:
+            self.cleanup_sdl()
+            raise
 
     def open_pad(self, dev_index):
         try:
@@ -954,6 +964,7 @@ class Menu:
             ttf.TTF_CloseFont(f)
         self.fonts.clear()
         self.free_thumbs()
+        self.free_preview_cache()
         if self.list:
             self.ensure_visible()
 
@@ -1250,7 +1261,7 @@ class Menu:
         if m and m != self.lib_mtime:
             self.lib_mtime = m
             self.lib_pending = True
-        if not self.lib_pending or self.mode != "grid":
+        if not self.lib_pending or self.mode != "grid" or self.stack or self.modal or self.busy:
             return
         self.lib_pending = False
         try:
@@ -1291,7 +1302,9 @@ class Menu:
                     break
                 gid = str(g.get("id") or "")
                 self.scrape_q.put(("prog", idx, total, gid))
-                st, ent = pmz_scrape.scrape_game(LIB, g, force=force)
+                st, ent = pmz_scrape.scrape_game(LIB, g, force=force, cancel_event=self.scrape_cancel)
+                if st == "cancelled":
+                    break
                 done_cnt += 1
                 if st == "ok":
                     ok_cnt += 1
@@ -1369,6 +1382,18 @@ class Menu:
         self.preview_idx = (self.preview_idx + delta) % len(self.preview_list)
         self.preview_next_at = time.monotonic() + 3.5
         self.dirty = True
+
+    def free_preview_cache(self):
+        for tx in list(self.preview_tex_cache.values()):
+            if tx:
+                sdl2.SDL_DestroyTexture(tx)
+        self.preview_tex_cache.clear()
+
+    def _stop_scrape(self, timeout=0.3):
+        self.scrape_cancel.set()
+        t = self.scrape_thread
+        if t and t.is_alive():
+            t.join(timeout)
 
     def _get_preview_tex(self, img_path):
         if img_path in self.preview_tex_cache:
@@ -1475,7 +1500,7 @@ class Menu:
                             tp = self.thumb_path(g)
                             try:
                                 os.makedirs(os.path.dirname(tp), exist_ok=True)
-                                tmp = tp + ".tmp"
+                                tmp = "%s.tmp.%d" % (tp, os.getpid())
                                 if img.IMG_SavePNG(surf, os.fsencode(tmp)) == 0:
                                     os.replace(tmp, tp)
                             except OSError as e:
@@ -1852,6 +1877,7 @@ class Menu:
         return {"title": title, "items": items, "idx": 0, "top": 0, "note": note, "hint": hint or T["hint"]}
 
     def open_settings(self):
+        self.free_preview_cache()
         self.cfg = load_settings()
         self.stack = [self.main_settings_page()]
         self.dirty = True
@@ -1923,6 +1949,17 @@ class Menu:
             self.stack.pop()
         else:
             self.stack.clear()
+            if self.games:
+                cur_gid = self.list[self.idx]["id"] if 0 <= self.idx < len(self.list) else None
+                self.tabs = self.build_tabs()
+                self.list = self.list_for(self.tab_key)
+                at = next((i for i, x in enumerate(self.list) if x["id"] == cur_gid), -1) if cur_gid else -1
+                if at >= 0:
+                    self.idx = at
+                else:
+                    self.idx = max(0, min(len(self.list) - 1, self.idx)) if self.list else 0
+                self.ensure_visible()
+                self.remember()
         self.dirty = True
 
     def close_settings(self):
@@ -1971,15 +2008,19 @@ class Menu:
             self.dirty = True
             b["cb"](b["res"])
 
-    def refresh_library_sync(self):
+    def refresh_library_sync(self, force=False):
         lib_py = os.path.join(HERE, "pocketmz-library.py")
         if os.path.isfile(lib_py):
-            return run_cmd([sys.executable, lib_py, LIB])
+            cmd = [sys.executable, lib_py]
+            if force:
+                cmd.append("--force")
+            cmd.append(LIB)
+            return run_cmd(cmd)
         return 1, T["missing"].format("pocketmz-library.py")
 
     def do_scan(self):
         def work():
-            rc, out = self.refresh_library_sync()
+            rc, out = self.refresh_library_sync(force=True)
             if rc != 0:
                 lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
                 return False, lines[-1] if lines else T["exit_code"].format(rc), []
@@ -2099,13 +2140,14 @@ class Menu:
              "get": lambda: gget("shader"), "set": lambda v: gset("shader", v),
              "show": lambda v: T["g_follow"] if v == "default" else str(v)},
             {"label": T["scrape_one"], "fn": lambda: (self.close_settings(), self.start_scrape([g], force=True))},
-            {"label": T["g_del_menu"], "fn": self.prompt_delete_game},
+            {"label": T["g_del_menu"], "fn": lambda: self.prompt_delete_game(g)},
         ], hint=T["hint_cycle"])
 
-    def prompt_delete_game(self):
-        if not (0 <= self.idx < len(self.list)):
-            return
-        g = self.list[self.idx]
+    def prompt_delete_game(self, g=None):
+        if g is None:
+            if not (0 <= self.idx < len(self.list)):
+                return
+            g = self.list[self.idx]
         gid = str(g["id"])
         gdir = str(g.get("dir") or "")
         title = str(g.get("title") or gid)
@@ -2114,11 +2156,12 @@ class Menu:
             def work():
                 ok, msg, body = maint("delete-game", gid, gdir, mode)
                 if ok:
-                    self.refresh_library_sync()
+                    self.refresh_library_sync(force=True)
                 return ok, msg, body
 
             def done(r):
                 if r[0]:
+                    self.close_settings()
                     self.load_initial()
                 self.show_result(r[0], r[1])
 
@@ -2384,6 +2427,7 @@ class Menu:
             return
         self.mode = "launching"
         self.remember()
+        self._stop_scrape(0.3)
         self.finish = ("play", g)
         self.dirty = True
 
@@ -2479,73 +2523,107 @@ class Menu:
                                     sdl2.SDL_WINDOWEVENT_RESTORED, sdl2.SDL_WINDOWEVENT_FOCUS_GAINED):
                 self.dirty = True
 
+    def cleanup_sdl(self):
+        try:
+            self.free_preview_cache()
+            self.free_thumbs()
+            self.free_text_cache()
+            for f in list(self.fonts.values()):
+                if f:
+                    ttf.TTF_CloseFont(f)
+            self.fonts.clear()
+            for iid in list(self.pads):
+                self.close_pad(iid)
+            if self.ren:
+                sdl2.SDL_DestroyRenderer(self.ren)
+                self.ren = None
+            if self.win:
+                sdl2.SDL_DestroyWindow(self.win)
+                self.win = None
+            if self._img_inited and img:
+                try:
+                    img.IMG_Quit()
+                except Exception:
+                    pass
+                self._img_inited = False
+            if self._ttf_inited and ttf:
+                try:
+                    ttf.TTF_Quit()
+                except Exception:
+                    pass
+                self._ttf_inited = False
+            if self._sdl_inited and sdl2:
+                try:
+                    sdl2.SDL_Quit()
+                except Exception:
+                    pass
+                self._sdl_inited = False
+        except Exception:
+            pass
+
     # ================= main loop =================
     def run(self):
-        self.init_sdl()
-        self.load_initial()
-        if START_SETTINGS:
-            self.open_settings()
-        ev = sdl2.SDL_Event()
-        while True:
-            self.poll_busy()
-            if self.busy:
-                self.dirty = True
-            if self.dirty:
-                self.dirty = False
-                self.draw()
-                if not self.first_shown:
-                    self.first_shown = True
-                    write_json("shown.json", {"t": int(time.time() * 1000)})
-            if self.finish:
-                break
-            now = self.now()
-            timeout = 250
-            if self.busy:
-                timeout = 60
-            elif self.thumbs_pending:
-                timeout = 1
-            elif self.held:
-                timeout = max(1, min(50, int((self.held[2] - now) * 1000)))
-            if sdl2.SDL_WaitEventTimeout(ctypes.byref(ev), timeout):
-                self.handle(ev)
-                while sdl2.SDL_PollEvent(ctypes.byref(ev)):
+        try:
+            self.init_sdl()
+            self.load_initial()
+            if START_SETTINGS:
+                self.open_settings()
+            ev = sdl2.SDL_Event()
+            while True:
+                self.poll_busy()
+                if self.busy:
+                    self.dirty = True
+                if self.dirty:
+                    self.dirty = False
+                    self.draw()
+                    if not self.first_shown:
+                        self.first_shown = True
+                        write_json("shown.json", {"t": int(time.time() * 1000)})
+                if self.finish:
+                    break
+                now = self.now()
+                timeout = 250
+                if self.busy:
+                    timeout = 60
+                elif self.thumbs_pending:
+                    timeout = 1
+                elif self.held:
+                    timeout = max(1, min(50, int((self.held[2] - now) * 1000)))
+                if sdl2.SDL_WaitEventTimeout(ctypes.byref(ev), timeout):
                     self.handle(ev)
-            if self.finish:
-                # draw the "starting" frame (if any) before leaving
-                if self.dirty and self.finish[0] == "play":
-                    continue
-                break
-            now = self.now()
-            if self.held and now >= self.held[2]:
-                self.held[2] = now + REPEAT_NEXT
-                self.dispatch(self.held[1])
-            self.tick_live(now)
-            self.poll_scrape()
-            if self.mode == "grid" and not self.stack and not self.modal and len(self.preview_list) >= 2 and now >= self.preview_next_at:
-                self.preview_idx = (self.preview_idx + 1) % len(self.preview_list)
-                self.preview_next_at = now + 3.5
-                self.dirty = True
-            self.step_thumbs()
-        self.leave()
+                    while sdl2.SDL_PollEvent(ctypes.byref(ev)):
+                        self.handle(ev)
+                if self.finish:
+                    # draw the "starting" frame (if any) before leaving
+                    if self.dirty and self.finish[0] == "play":
+                        continue
+                    break
+                now = self.now()
+                if self.held and now >= self.held[2]:
+                    self.held[2] = now + REPEAT_NEXT
+                    self.dispatch(self.held[1])
+                self.tick_live(now)
+                self.poll_scrape()
+                if self.mode == "grid" and not self.stack and not self.modal and len(self.preview_list) >= 2 and now >= self.preview_next_at:
+                    self.preview_idx = (self.preview_idx + 1) % len(self.preview_list)
+                    self.preview_next_at = now + 3.5
+                    self.dirty = True
+                self.step_thumbs()
+            self.leave()
+        finally:
+            self._stop_scrape(0.3)
+            self.cleanup_sdl()
 
     def leave(self):
-        kind, g = self.finish
+        self._stop_scrape(0.3)
+        kind, g = self.finish if self.finish else ("quit", None)
         self.save_state()
         if kind == "play":
             sdl2.SDL_Delay(100)       # let the "starting" frame reach the screen
             write_json("choice.json", {"action": "play", "id": g["id"], "dir": g.get("dir")})
         elif kind == "exit":
             write_json("choice.json", {"action": "exit"})
-        try:
-            self.free_thumbs()
-            self.free_text_cache()
-            for iid in list(self.pads):
-                self.close_pad(iid)
-            sdl2.SDL_DestroyRenderer(self.ren)
-            sdl2.SDL_DestroyWindow(self.win)
-            sdl2.SDL_Quit()
-        except Exception:
-            pass
+        self.cleanup_sdl()
 
 
 def main():

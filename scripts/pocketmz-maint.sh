@@ -27,7 +27,18 @@ running() {
   if command -v pmz_is_game_running >/dev/null 2>&1; then
     pmz_is_game_running
   else
-    pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }
+    local _f
+    for _f in /proc/[0-9]*/cmdline; do
+      [ -r "$_f" ] || continue
+      case "$(tr '\0' ' ' < "$_f" 2>/dev/null)" in
+        *pmzrun.js*|*/opt/nwjs/nw*) return 0 ;;
+      esac
+    done
+    if [ ! -d /proc/1 ]; then
+      pidof nw >/dev/null 2>&1 && return 0
+      command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1 && return 0
+    fi
+    return 1
   fi
 }
 
@@ -126,7 +137,6 @@ PY
 
 # where a downloaded / copied package may be
 ROMS_BASE="${POCKETMZ_ROMS:-/storage/roms}"
-PKG_PLACES="$ROMS_BASE/ports/PocketMZ/pocketmz.tar $RZ/pocketmz.tar /storage/roms/ports/PocketMZ/pocketmz.tar /storage/downloads/pocketmz.tar /userdata/roms/ports/PocketMZ/pocketmz.tar /roms/ports/PortMaster/PocketMZ/pocketmz.tar /roms/ports/PocketMZ/pocketmz.tar /roms2/ports/PocketMZ/pocketmz.tar /mnt/mmc/MUOS/PortMaster/PocketMZ/pocketmz.tar /mnt/sdcard/Ports/PocketMZ/pocketmz.tar"
 pkg_version() { { tar -xOf "$1" VERSION 2>/dev/null || tar -xOf "$1" ./VERSION 2>/dev/null; } | head -1 | tr -d '\r'; }
 
 safe_title() {
@@ -164,12 +174,17 @@ case "$1" in
     n=$(
       {
         for s in "$SAVE_BASE"/*/save; do
-          [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && basename -- "$(dirname -- "$s")"
+          if [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ]; then
+            _p="${s%/save}"
+            printf '%s\n' "${_p##*/}"
+          fi
         done
         for g in "$RZ"/games/*/game; do
-          id=$(basename -- "$(dirname -- "$g")")
+          [ -d "$g" ] || continue
+          _p="${g%/game}"
+          id="${_p##*/}"
           for s in "$g/save" "$g/www/save"; do
-            [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && echo "$id"
+            [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] && printf '%s\n' "$id"
           done
         done
       } | sort -u | wc -l
@@ -192,7 +207,8 @@ case "$1" in
         /roms/*|/roms) echo roms ;;
         /roms2/*|/roms2) echo roms2 ;;
         *)
-          _vt=$(basename -- "$1" | tr -cd 'A-Za-z0-9_-')
+          _p="${1%/}"
+          _vt=$(printf '%s' "${_p##*/}" | tr -cd 'A-Za-z0-9_-')
           printf '%s\n' "${_vt:-vol}" ;;
       esac
     }
@@ -201,7 +217,8 @@ case "$1" in
       vtag=$(_pmz_vol_tag "$sb")
       for s in "$sb"/*/save; do
         [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
-        id=$(basename -- "$(dirname -- "$s")")
+        _p="${s%/save}"
+        id="${_p##*/}"
         t=$(safe_title "$(title_of "$id")")
         dst_s="$DEST/$id $t"
         [ -d "$dst_s" ] && dst_s="$DEST/$id $t [$vtag]"
@@ -213,7 +230,7 @@ case "$1" in
             rmdir "$dst_s" 2>/dev/null || true
           fi
         fi
-        bk="$(dirname -- "$s")/save-backups"
+        bk="$_p/save-backups"
         if [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ]; then
           dst_bk="$DEST/save-backups/$id $t"
           [ -d "$dst_bk" ] && dst_bk="$DEST/save-backups/$id $t [$vtag]"
@@ -228,9 +245,10 @@ case "$1" in
       # Also capture cross-card backup-only folders (no live save/ on that card)
       for bk in "$sb"/*/save-backups; do
         [ -d "$bk" ] && [ -n "$(ls -A "$bk" 2>/dev/null)" ] || continue
-        _sib_s="$(dirname -- "$bk")/save"
+        _p="${bk%/save-backups}"
+        _sib_s="$_p/save"
         [ -d "$_sib_s" ] && [ -n "$(ls -A "$_sib_s" 2>/dev/null)" ] && continue
-        id=$(basename -- "$(dirname -- "$bk")")
+        id="${_p##*/}"
         t=$(safe_title "$(title_of "$id")")
         dst_bk="$DEST/save-backups/$id $t"
         [ -d "$dst_bk" ] && dst_bk="$DEST/save-backups/$id $t [$vtag]"
@@ -245,7 +263,9 @@ case "$1" in
 $(pmz_list_save_bases)
 EOF_SB
     for g in "$RZ"/games/*/game; do
-      id=$(basename -- "$(dirname -- "$g")")
+      [ -d "$g" ] || continue
+      _p="${g%/game}"
+      id="${_p##*/}"
       for s in "$g/save" "$g/www/save"; do
         [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ] || continue
         t=$(safe_title "$(title_of "$id")")
@@ -286,7 +306,17 @@ EOF_SB
 
   find-package)
     best=""; bestv=""
-    for p in $PKG_PLACES; do
+    for p in \
+      "$ROMS_BASE/ports/PocketMZ/pocketmz.tar" \
+      "$RZ/pocketmz.tar" \
+      "/storage/roms/ports/PocketMZ/pocketmz.tar" \
+      "/storage/downloads/pocketmz.tar" \
+      "/userdata/roms/ports/PocketMZ/pocketmz.tar" \
+      "/roms/ports/PortMaster/PocketMZ/pocketmz.tar" \
+      "/roms/ports/PocketMZ/pocketmz.tar" \
+      "/roms2/ports/PocketMZ/pocketmz.tar" \
+      "/mnt/mmc/MUOS/PortMaster/PocketMZ/pocketmz.tar" \
+      "/mnt/sdcard/Ports/PocketMZ/pocketmz.tar"; do
       [ -f "$p" ] || continue
       v=$(pkg_version "$p"); [ -n "$v" ] || continue
       if [ -z "$best" ] || ver_gt "$v" "$bestv"; then best="$p"; bestv="$v"; fi
@@ -342,7 +372,7 @@ EOF_AR
       for s in "$RZ/games/$ID/game/save" "$RZ/games/$ID/game/www/save"; do
         if [ -d "$s" ] && [ -n "$(ls -A "$s" 2>/dev/null)" ]; then
           mkdir -p "$SAVE_BASE/$ID/save"
-          for sf in "$s"/* "$s"/.[!.]*; do [ -e "$sf" ] && [ ! -e "$SAVE_BASE/$ID/save/$(basename "$sf")" ] && cp -r "$sf" "$SAVE_BASE/$ID/save/"; done
+          for sf in "$s"/* "$s"/.[!.]*; do [ -e "$sf" ] && [ ! -e "$SAVE_BASE/$ID/save/${sf##*/}" ] && cp -r "$sf" "$SAVE_BASE/$ID/save/"; done
         fi
       done
     else
@@ -355,7 +385,7 @@ EOF_DSB
     fi
     if [ -n "$GDIR" ] && [ -d "$GDIR" ]; then
       rm -rf "$GDIR"
-      parent=$(dirname "$GDIR")
+      parent="${GDIR%/*}"
       _cpar=$(canon_path "$parent")
       while IFS= read -r _rr; do
         _crr=$(canon_path "$_rr")

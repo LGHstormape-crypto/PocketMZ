@@ -127,7 +127,7 @@ def test_game_config_preservation_and_renderscale():
 
         # Compat helper
         assert pmz_meta.norm_render_scale("auto") == "screen"
-        assert pmz_meta.norm_render_scale("off") == "screen"
+        assert pmz_meta.norm_render_scale("off") == "native"
         assert pmz_meta.norm_render_scale("native") == "native"
         assert pmz_meta.norm_render_scale("0.75") == "0.75"
         assert pmz_meta.norm_render_scale("default", allow_default=True) == "default"

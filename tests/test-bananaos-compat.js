@@ -67,9 +67,9 @@ assert(chrootSrc.includes('Headphones Jack'), 'pocketmz-chroot.sh must detect He
 const betaRunSrc = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
 assert(betaRunSrc.includes('PMZ_HOST_SDL=1'), 'beta/run-pmzrun.sh must auto-enable PMZ_HOST_SDL for SDL_KMSDRM_FIRST');
 assert(betaRunSrc.includes('[ "$HOST_GL" = 1 ] || [ "${PMZ_HOST_SDL:-0}" = 1 ]'), 'PMZ_HOST_SDL must work independently of HOST_GL');
-assert(betaRunSrc.includes('SDL_KMSDRM_FIRST=$SDL_KMSDRM_FIRST'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_FIRST');
-assert(betaRunSrc.includes('SDL_KMSDRM_REQUIRE_DRM_MASTER=$SDL_KMSDRM_REQUIRE_DRM_MASTER'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_REQUIRE_DRM_MASTER');
-assert(betaRunSrc.includes('ALSA_CONFIG_PATH=$ALSA_CONFIG_PATH'), 'beta/run-pmzrun.sh must forward ALSA_CONFIG_PATH');
+assert(betaRunSrc.includes('SDL_KMSDRM_FIRST="$SDL_KMSDRM_FIRST"'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_FIRST');
+assert(betaRunSrc.includes('SDL_KMSDRM_REQUIRE_DRM_MASTER="$SDL_KMSDRM_REQUIRE_DRM_MASTER"'), 'beta/run-pmzrun.sh must forward SDL_KMSDRM_REQUIRE_DRM_MASTER');
+assert(betaRunSrc.includes('ALSA_CONFIG_PATH="$ALSA_CONFIG_PATH"'), 'beta/run-pmzrun.sh must forward ALSA_CONFIG_PATH');
 assert(betaRunSrc.includes('PMZ_ALSA_HOTPLUG=1'), 'beta/run-pmzrun.sh must auto-enable PMZ_ALSA_HOTPLUG on BananaOS');
 assert(betaRunSrc.includes('pmzrt/pmzrt.node'), 'beta/run-pmzrun.sh must bind-mount host beta/pmzrt/pmzrt.node when present');
 
@@ -1102,7 +1102,7 @@ assert(chrootSrc.includes('/tmp/pmz-bluealsa.conf'), 'pocketmz-chroot.sh must su
 assert(betaRunSrc.includes('libasound_module_pcm_bluealsa.so'), 'beta/run-pmzrun.sh must bind host libasound_module_pcm_bluealsa.so');
 assert(betaRunSrc.includes('libasound.so.2'), 'beta/run-pmzrun.sh must bind host libasound.so.2 for ALSA_1.2.15 ABI');
 assert(betaRunSrc.includes('ALSA_PLUGIN_DIR=/tmp/pmz-hostgl/alsa-lib'), 'beta/run-pmzrun.sh must set ALSA_PLUGIN_DIR');
-assert(betaRunSrc.includes('ALSA_PLUGIN_DIR=$ALSA_PLUGIN_DIR'), 'beta/run-pmzrun.sh must forward ALSA_PLUGIN_DIR');
+assert(betaRunSrc.includes('ALSA_PLUGIN_DIR="$ALSA_PLUGIN_DIR"'), 'beta/run-pmzrun.sh must forward ALSA_PLUGIN_DIR');
 assert(audioCSrc.includes('AU_ROUTE_BLUEALSA'), 'pmzrt_audio.c must support AU_ROUTE_BLUEALSA');
 assert(audioCSrc.includes('au_valid_mac'), 'pmzrt_audio.c must validate Bluetooth MAC');
 assert(audioCSrc.includes('falling back to hw:'), 'pmzrt_audio.c must fall back to physical hw card on bluealsa open failure');
@@ -1648,7 +1648,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert.deepStrictEqual(mali.orphanCalls, [], 'non-Panfrost GPU must not call setOrphan(false)');
 
   const runPmzSrc = fs.readFileSync(path.join(__dirname, '..', 'beta', 'run-pmzrun.sh'), 'utf8');
-  assert(runPmzSrc.includes('${PAN_MESA_DEBUG:+PAN_MESA_DEBUG=$PAN_MESA_DEBUG}'), 'run-pmzrun.sh must forward PAN_MESA_DEBUG');
+  assert(runPmzSrc.includes('${PAN_MESA_DEBUG:+PAN_MESA_DEBUG="$PAN_MESA_DEBUG"}'), 'run-pmzrun.sh must forward PAN_MESA_DEBUG');
   assert(runPmzSrc.includes('"$RZ/beta/pmzrt"/*.js'), 'run-pmzrun.sh must bind-mount external beta/pmzrt/*.js including webgl.js');
 }
 
@@ -2701,7 +2701,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
 
   const runPmzSh = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
   assert(runPmzSh.includes('SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS="${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:-1}"'), 'run-pmzrun.sh must default SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 on DS/BananaOS');
-  assert(runPmzSh.includes('${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:+SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=$SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS}'), 'run-pmzrun.sh must pass SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS into chroot');
+  assert(runPmzSh.includes('${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:+SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS="$SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"}'), 'run-pmzrun.sh must pass SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS into chroot');
 
   const pmzrtC = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt.c'), 'utf8');
   assert(pmzrtC.includes('SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")'), 'pmzrt.c must set SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS hint before SDL_Init');
@@ -2768,7 +2768,7 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
 
   const runPmzSh = fs.readFileSync(path.join(REPO, 'beta', 'run-pmzrun.sh'), 'utf8');
   assert(runPmzSh.includes('SDL_TOUCH_MOUSE_EVENTS="${SDL_TOUCH_MOUSE_EVENTS:-0}"') && runPmzSh.includes('SDL_MOUSE_TOUCH_EVENTS="${SDL_MOUSE_TOUCH_EVENTS:-0}"'), 'run-pmzrun.sh must default touch/mouse hints to 0');
-  assert(runPmzSh.includes('${SDL_TOUCH_MOUSE_EVENTS:+SDL_TOUCH_MOUSE_EVENTS=$SDL_TOUCH_MOUSE_EVENTS}') && runPmzSh.includes('${SDL_MOUSE_TOUCH_EVENTS:+SDL_MOUSE_TOUCH_EVENTS=$SDL_MOUSE_TOUCH_EVENTS}'), 'run-pmzrun.sh must pass touch/mouse hints into chroot');
+  assert(runPmzSh.includes('${SDL_TOUCH_MOUSE_EVENTS:+SDL_TOUCH_MOUSE_EVENTS="$SDL_TOUCH_MOUSE_EVENTS"}') && runPmzSh.includes('${SDL_MOUSE_TOUCH_EVENTS:+SDL_MOUSE_TOUCH_EVENTS="$SDL_MOUSE_TOUCH_EVENTS"}'), 'run-pmzrun.sh must pass touch/mouse hints into chroot');
 
   const pmzrtC = fs.readFileSync(path.join(REPO, 'beta', 'pmzrt', 'pmzrt.c'), 'utf8');
   assert(pmzrtC.includes('SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0")') && pmzrtC.includes('SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0")'), 'pmzrt.c must set touch/mouse hints to 0 before SDL_Init');

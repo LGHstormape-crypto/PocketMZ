@@ -41,10 +41,26 @@ fi
 
 # Re-exec as root if needed and sudo -n is available (must precede control.txt / portsCtrl.dge probes)
 if [ "$(id -u)" != 0 ] && [ -z "$PMZ_ELEVATED" ]; then
-  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
-    echo "elevating via sudo -n"
-    export PMZ_ELEVATED=1
-    exec sudo -n -E bash "$0" "$@"
+  if command -v sudo >/dev/null 2>&1; then
+    if sudo -n -E true >/dev/null 2>&1; then
+      echo "elevating via sudo -n -E"
+      export PMZ_ELEVATED=1
+      exec sudo -n -E bash "$0" "$@"
+    elif sudo -n true >/dev/null 2>&1; then
+      echo "elevating via sudo -n env"
+      exec sudo -n /usr/bin/env \
+        PMZ_ELEVATED=1 \
+        HOME="${HOME:-}" \
+        DISPLAY="${DISPLAY:-}" \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
+        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+        PULSE_SERVER="${PULSE_SERVER:-}" \
+        PMZ_ORIG_USER_HOME="${PMZ_ORIG_USER_HOME:-}" \
+        PMZ_ORIG_XDG_RUNTIME_DIR="${PMZ_ORIG_XDG_RUNTIME_DIR:-}" \
+        SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-}" \
+        controlfolder="${controlfolder:-}" \
+        bash "$0" "$@"
+    fi
   fi
 fi
 
@@ -222,25 +238,41 @@ echo "resolved POCKETMZ_DATA=$RZ POCKETMZ_ROMS=$POCKETMZ_ROMS POCKETMZ_SAVE_BASE
 if [ -f "$PKG/pocketmz.tar" ] && { [ ! -f "$RZ/pocketmz-menu.sh" ] || ! cmp -s "$PKG/VERSION" "$RZ/VERSION" 2>/dev/null; }; then
   if command -v pmz_is_game_running >/dev/null 2>&1; then
     _pmz_busy=0; pmz_is_game_running && _pmz_busy=1
-  elif pidof nw >/dev/null 2>&1 || pidof node >/dev/null 2>&1 || pidof MainThread >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
-    _pmz_busy=1
   else
     _pmz_busy=0
+    for _pf in /proc/[0-9]*/cmdline; do
+      [ -r "$_pf" ] || continue
+      case "$(tr '\0' ' ' < "$_pf" 2>/dev/null)" in
+        *pmzrun.js*|*/opt/nwjs/nw*) _pmz_busy=1; break ;;
+      esac
+    done
+    if [ "$_pmz_busy" = 0 ] && [ ! -d /proc/1 ]; then
+      if pidof nw >/dev/null 2>&1 || { command -v pgrep >/dev/null 2>&1 && pgrep -f '[p]mzrun\.js' >/dev/null 2>&1; }; then
+        _pmz_busy=1
+      fi
+    fi
   fi
   if [ "$_pmz_busy" = 1 ]; then
     notify "PocketMZ: quit the running game first" 3
     exit 1
   fi
   notify "PocketMZ\nInstalling $(cat "$PKG/VERSION" 2>/dev/null)...\nPlease wait" 5 &
+  _notify_pid=$!
   NEW="${RZ}-new"
   rm -rf "$NEW" 2>/dev/null || true
-  mkdir -p "$NEW" || { echo "ERROR: cannot create $NEW"; exit 1; }
+  if ! mkdir -p "$NEW"; then
+    kill "$_notify_pid" 2>/dev/null || true; wait "$_notify_pid" 2>/dev/null || true
+    echo "ERROR: cannot create $NEW"; exit 1
+  fi
   if tar -xf "$PKG/pocketmz.tar" -C "$NEW" && sh "$NEW/pocketmz-install.sh" --menu > "$LOGDIR/install.log" 2>&1; then
+    kill "$_notify_pid" 2>/dev/null || true; wait "$_notify_pid" 2>/dev/null || true
     rm -rf "$NEW"
     cat "$LOGDIR/install.log"
     # Re-resolve env now that pocketmz-env.sh is installed
+    unset _PMZ_ENV_DONE
     [ -f "$RZ/pocketmz-env.sh" ] && . "$RZ/pocketmz-env.sh"
   else
+    kill "$_notify_pid" 2>/dev/null || true; wait "$_notify_pid" 2>/dev/null || true
     echo "ERROR: install failed, see $LOGDIR/install.log"
     cat "$LOGDIR/install.log" 2>/dev/null || true
     notify "PocketMZ: install failed\nSee PocketMZ/logs/install.log" 5
@@ -275,6 +307,16 @@ if [ -d "$_pmz_anbernic_misc" ] && [ -x "$_pmz_portsctrl_bin" ]; then
   fi
 fi
 if [ -f "$RZ/pocketmz-audio-quirk.sh" ] && [ -d "$_pmz_anbernic_misc" ] && command -v pactl >/dev/null 2>&1; then
+  for _aq_p in /proc/[0-9]*/cmdline; do
+    [ -r "$_aq_p" ] || continue
+    case "$(tr '\0' ' ' < "$_aq_p" 2>/dev/null)" in
+      *pocketmz-audio-quirk.sh*)
+        _aq_pid="${_aq_p#/proc/}"; _aq_pid="${_aq_pid%/cmdline}"
+        pkill -TERM -P "$_aq_pid" 2>/dev/null || true
+        kill "$_aq_pid" 2>/dev/null || true ;;
+    esac
+  done
+  rm -f /tmp/pmz-pulse-sub-*.fifo 2>/dev/null || true
   bash "$RZ/pocketmz-audio-quirk.sh" >/dev/null 2>&1 &
   _pmz_audio_pid=$!
 fi

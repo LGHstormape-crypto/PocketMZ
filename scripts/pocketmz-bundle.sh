@@ -12,8 +12,9 @@ VER=$(cat "$RZ/VERSION" 2>/dev/null || date +%Y%m%d)
 BETA_ONLY=0
 [ "$1" = --beta-only ] && { BETA_ONLY=1; shift; }
 PORTS="${1:-/storage/PocketMZ-ports-$VER}"
-OUT="$PORTS/PocketMZ/pocketmz.tar"
 mkdir -p "$PORTS/PocketMZ"
+PORTS="$(cd "$PORTS" && pwd)"
+OUT="$PORTS/PocketMZ/pocketmz.tar"
 
 MANIFEST=""
 for cand in "$RZ/release-manifest.json" "$SCRIPT_DIR/../tools/release-manifest.json"; do
