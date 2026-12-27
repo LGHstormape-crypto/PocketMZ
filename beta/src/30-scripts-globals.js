@@ -178,7 +178,14 @@ function wrapStringTimer(origFn) {
 def('setTimeout', wrapStringTimer(_origSetTimeout));
 def('setInterval', wrapStringTimer(_origSetInterval));
 const webcompat = require(path.join(PMZRT_DIR, 'webcompat.js'));
-const PMZWorker = webcompat.createWorkerClass({ baseDir: GAME, blobUrls: blobs, maxWorkers: Number(proc.env.PMZ_MAX_WORKERS) || 2 });
+const PMZWorker = webcompat.createWorkerClass({
+  baseDir: GAME,
+  srcDir: GAMESRC,
+  blobUrls: blobs,
+  maxWorkers: Number(proc.env.PMZ_MAX_WORKERS) || 2,
+  resolveFilePath: u => vfs.resolvePath(resolvePath(u)),
+  readFileSync: (p, enc) => vfs.readFileSync(p, enc || 'utf8'),
+});
 def('HTMLElement', FakeElement); def('HTMLCanvasElement', c2d.HTMLCanvasElement); def('CanvasRenderingContext2D', c2d.CanvasRenderingContext2D); def('ImageData', c2d.ImageData); def('CanvasGradient', c2d.CanvasGradient); def('CanvasPattern', c2d.CanvasPattern); def('HTMLImageElement', FakeImage); def('Image', FakeImage); def('XMLDocument', webcompat.XMLDocument); def('DOMParser', webcompat.DOMParser); def('Worker', PMZWorker);
 def('HTMLVideoElement', FakeMedia); def('HTMLAudioElement', FakeMedia); def('Audio', FakeMedia);
 def('Blob', FakeBlob); def('XMLHttpRequest', FakeXHR); def('fetch', fakeFetch); def('FontFace', FakeFontFace);
@@ -256,12 +263,19 @@ const doc = Object.assign(new FakeElement('#document'), {
           this.cssRules.splice(idx || 0, 0, { cssText: r });
           if (/@font-face\b/i.test(r)) {
             const fam = /font-family\s*:\s*([^;}\n]+)/i.exec(r);
-            const src = /url\(\s*(['"]?)([^'")]+)\1\s*\)/i.exec(r);
+            const src = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/i.exec(r);
             if (fam && src) {
-              const rawUrl = decodeURI(src[2].split('?')[0]);
-              const file = path.isAbsolute(rawUrl) ? rawUrl : resolvePath(rawUrl);
+              const rawPart = (src[1] !== undefined ? src[1] : (src[2] !== undefined ? src[2] : (src[3] || '').trim())).replace(/\\/g, '/').split('?')[0];
+              let absFile;
+              if (path.isAbsolute(rawPart)) {
+                absFile = rawPart;
+                try { absFile = decodeURIComponent(rawPart); } catch (_) { try { absFile = decodeURI(rawPart); } catch (_2) {} }
+              } else {
+                absFile = resolvePath(rawPart);
+              }
+              const file = vfs.resolvePath(absFile);
               try {
-                const f = new FakeFontFace(fam[1], 'url(' + file + ')');
+                const f = new FakeFontFace(fam[1], 'url("' + file.replace(/"/g, '\\"') + '")', { _resolvedPath: file });
                 c2d.fontSet.add(f);
                 f.load().then(() => log('font ' + f.family + ' <- ' + path.basename(file)))
                   .catch(e => log('font ' + fam[1].trim() + ' failed: ' + (e && e.message)));
@@ -424,14 +438,13 @@ function ovDrawDirect(gl, layout) {
 
     pmz.useProgram(og.prog);
     if (og.uTex >= 0) pmz.uniform1i(og.uTex, 0);
+    const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
+    const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);
+    const prevAttr0 = (curVaoObj && curVaoObj._attribState) ? curVaoObj._attribState[0] : null;
     if (og.vao && useVao) {
       pmz.bindVertexArray(og.vao);
     } else {
-      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
-      if (curVaoObj && curVaoObj._attribs) {
-        curVaoObj._attribs[0] = null;
-        if (curVaoObj._en) curVaoObj._en[0] = 1;
-      }
+      if (canBindVao && (useVao || prevVaoId)) pmz.bindVertexArray(0);
       pmz.bindBuffer(0x8892, og.vbo);
       pmz.enableVertexAttribArray(0);
       pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
@@ -469,12 +482,11 @@ function ovDrawDirect(gl, layout) {
     if (useVao && og.vao) {
       pmz.bindVertexArray(prevVaoId);
     } else {
-      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
-      if (curVaoObj && curVaoObj._attribs && curVaoObj._attribs[0]) {
-        const a0 = curVaoObj._attribs[0];
-        pmz.bindBuffer(0x8892, a0.bufId || 0);
-        pmz.vertexAttribPointer(0, a0.size, a0.type, !!a0.norm, a0.stride || 0, a0.offset || 0);
-      } else if (!curVaoObj || !curVaoObj._en || !curVaoObj._en[0]) {
+      if (prevAttr0 && prevAttr0.buf && !prevAttr0.buf._deleted && prevAttr0.buf._id) {
+        pmz.bindBuffer(0x8892, prevAttr0.buf._id);
+        pmz.vertexAttribPointer(0, prevAttr0.size, prevAttr0.type, !!prevAttr0.normalized, prevAttr0.stride || 0, prevAttr0.offset || 0);
+      }
+      if (!prevAttr0En && typeof pmz.disableVertexAttribArray === 'function') {
         pmz.disableVertexAttribArray(0);
       }
     }

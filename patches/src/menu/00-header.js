@@ -295,10 +295,54 @@
         : penv.POCKETMZ_SMOOTH === "0" ? false
         : typeof window.PMZ_SMOOTH === "boolean" ? window.PMZ_SMOOTH
         : IS_MZ;
+    const fsyncDirSafe = dirPath => {
+        if (!fs || typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function" || typeof fs.closeSync !== "function") return;
+        let dfd = null;
+        try { dfd = fs.openSync(dirPath, "r"); fs.fsyncSync(dfd); } catch (_) {}
+        finally { if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} } }
+    };
+    const writeFileAtomic = (filePath, data, allowEmpty) => {
+        const dir = path.dirname(filePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const buf = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
+            : (typeof Buffer !== "undefined" ? Buffer.from(String(data), "utf8") : String(data));
+        const isEmpty = (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) ? buf.length === 0 : String(buf).length === 0;
+        if (isEmpty && !allowEmpty) {
+            try {
+                if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
+                    throw new Error("PMZ_SAVE_GUARD: refused to overwrite non-empty file with empty data: " + filePath);
+                }
+            } catch (e) { if (e && String(e.message).includes("PMZ_SAVE_GUARD")) throw e; }
+        }
+        const tmp = filePath + ".pmz.tmp";
+        let fd = null;
+        try {
+            if (typeof fs.openSync === "function" && typeof fs.writeSync === "function" && typeof fs.closeSync === "function") {
+                fd = fs.openSync(tmp, "w");
+                if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
+                    let off = 0;
+                    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+                } else {
+                    fs.writeSync(fd, buf);
+                }
+                if (typeof fs.fsyncSync === "function") fs.fsyncSync(fd);
+                fs.closeSync(fd);
+                fd = null;
+            } else {
+                fs.writeFileSync(tmp, buf);
+            }
+            fs.renameSync(tmp, filePath);
+            fsyncDirSafe(dir);
+        } catch (err) {
+            if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+            throw err;
+        }
+    };
     const save = key => {
         if (key) diskSet[key] = set[key];
-        if (!SETTINGS) return;
-        try { fs.writeFileSync(SETTINGS + ".tmp", JSON.stringify(diskSet, null, 1)); fs.renameSync(SETTINGS + ".tmp", SETTINGS); } catch (e) {}
+        if (!SETTINGS || !fs || !path) return;
+        try { writeFileAtomic(SETTINGS, JSON.stringify(diskSet, null, 1), false); } catch (e) {}
     };
     let speed = 1;
     // runtime (auto | beta | nw): per game in pocketmz.json ("runtime"), else the global default in settings.json, else auto.
@@ -479,50 +523,6 @@
         return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
     };
     const isTempSaveFile = name => /\.(pmz\.tmp|restore\.tmp|tmp)(\.\d+)?$/i.test(name) || name === ".DS_Store";
-    const fsyncDirSafe = dirPath => {
-        if (!fs || typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function" || typeof fs.closeSync !== "function") return;
-        let dfd = null;
-        try { dfd = fs.openSync(dirPath, "r"); fs.fsyncSync(dfd); } catch (_) {}
-        finally { if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} } }
-    };
-    const writeFileAtomic = (filePath, data, allowEmpty) => {
-        const dir = path.dirname(filePath);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const buf = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
-            : (typeof Buffer !== "undefined" ? Buffer.from(String(data), "utf8") : String(data));
-        const isEmpty = (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) ? buf.length === 0 : String(buf).length === 0;
-        if (isEmpty && !allowEmpty) {
-            try {
-                if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-                    throw new Error("PMZ_SAVE_GUARD: refused empty overwrite: " + filePath);
-                }
-            } catch (e) { if (e && String(e.message).includes("PMZ_SAVE_GUARD")) throw e; }
-        }
-        const tmp = filePath + ".pmz.tmp";
-        let fd = null;
-        try {
-            if (typeof fs.openSync === "function" && typeof fs.writeSync === "function" && typeof fs.closeSync === "function") {
-                fd = fs.openSync(tmp, "w");
-                if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
-                    let off = 0;
-                    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
-                } else {
-                    fs.writeSync(fd, buf);
-                }
-                if (typeof fs.fsyncSync === "function") fs.fsyncSync(fd);
-                fs.closeSync(fd);
-                fd = null;
-            } else {
-                fs.writeFileSync(tmp, buf);
-            }
-            fs.renameSync(tmp, filePath);
-            fsyncDirSafe(dir);
-        } catch (err) {
-            if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
-            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
-            throw err;
-        }
-    };
     const rmDirSafe = target => {
         if (!fs || !fs.existsSync(target)) return;
         if (typeof fs.rmSync === "function") { fs.rmSync(target, { recursive: true, force: true }); return; }
@@ -1017,8 +1017,7 @@
             fs.mkdirSync(path.dirname(f), { recursive: true });
             if (window.$gameSystem && $gameSystem.onBeforeSave) $gameSystem.onBeforeSave();
             const payload = JsonEx.stringify({ time: Date.now(), contents: DataManager.makeSaveContents() });
-            fs.writeFileSync(f + ".tmp", payload);
-            fs.renameSync(f + ".tmp", f);
+            writeFileAtomic(f, payload, false);
             return true;
         } catch (e) { console.error("PocketMZ autosave", e); return false; }
     };

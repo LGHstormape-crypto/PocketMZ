@@ -19,6 +19,7 @@
             const R = Graphics._renderer, r = R && R.resolution;
             return r && r <= 0.9 && !window.PMZ_WIN_OFF ? r : 0;
         };
+        window._pmzWinScale = winScale;
         const scaled = b => b._pmzCS && b.__canvas && !b._pmzRaw;
         const pinTexture = (b, bt) => {   // game-size texture whatever PIXI recomputes
             if (!bt || bt._pmzPinned) return;

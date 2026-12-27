@@ -1,8 +1,21 @@
     // Crash-safe atomic save writes & in-memory self-healing for empty/corrupt global save index.
     const atomicWriteSave = (filePath, data, encoding) => {
         if (!fs || !path) return false;
-        if (data === null || data === undefined || (typeof data === "string" && data.length === 0) ||
-                (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length === 0)) {
+        const expectedNonEmpty = data !== null && data !== undefined &&
+            ((typeof data === "string" && data.length > 0) || (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length > 0));
+        if (typeof writeFileAtomic === "function") {
+            const payload = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
+                : (typeof Buffer !== "undefined" ? Buffer.from(String(data === null || data === undefined ? "" : data), encoding || "utf8") : String(data === null || data === undefined ? "" : data));
+            writeFileAtomic(filePath, payload, false);
+            if (expectedNonEmpty && typeof fs.statSync === "function") {
+                const st = fs.statSync(filePath);
+                if (!st || st.size === 0) {
+                    throw new Error("PMZ_SAVE_GUARD: post-write verification failed (0-byte save): " + filePath);
+                }
+            }
+            return true;
+        }
+        if (!expectedNonEmpty) {
             let hasNonEmpty = false;
             try {
                 if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) hasNonEmpty = true;
@@ -33,7 +46,9 @@
                 fs.writeFileSync(tmp, data, encoding || "utf8");
             }
             fs.renameSync(tmp, filePath);
-            if (typeof fs.openSync === "function" && typeof fs.fsyncSync === "function" && typeof fs.closeSync === "function") {
+            if (typeof fsyncDirSafe === "function") {
+                fsyncDirSafe(dir);
+            } else if (typeof fs.openSync === "function" && typeof fs.fsyncSync === "function" && typeof fs.closeSync === "function") {
                 let dfd = null;
                 try {
                     dfd = fs.openSync(dir, "r");
@@ -43,8 +58,6 @@
                     if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} }
                 }
             }
-            const expectedNonEmpty = data !== null && data !== undefined &&
-                ((typeof data === "string" && data.length > 0) || (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length > 0));
             if (expectedNonEmpty && typeof fs.statSync === "function") {
                 const st = fs.statSync(filePath);
                 if (!st || st.size === 0) {

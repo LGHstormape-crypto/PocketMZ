@@ -578,10 +578,20 @@ function makeNoopProxy(extra) {
 function resolvePath(u) {
   u = String(u);
   if (u.startsWith('file://')) u = u.slice(7);
-  u = u.split('?')[0].split('#')[0];
-  try { u = decodeURIComponent(u); } catch (e) { try { u = decodeURI(u); } catch (e2) {} }   // MZ ImageManager uses encodeURIComponent: '$' arrives as %24 (decodeURI keeps it)
-  if (!u.startsWith('/')) u = path.join(GAME, u);
-  return u;
+  u = u.replace(/\\/g, '/');
+  const q = u.indexOf('?');
+  if (q >= 0) u = u.slice(0, q);
+  const decodeSafe = s => {
+    try { return decodeURIComponent(s); } catch (e) { try { return decodeURI(s); } catch (e2) { return s; } }
+  };
+  const toAbs = s => s.startsWith('/') ? s : path.join(GAME, s);
+  const h = u.indexOf('#');
+  if (h >= 0) {
+    const full = toAbs(decodeSafe(u));
+    if (typeof vfs !== 'undefined' && vfs && vfs.existsSync(full)) return full;
+    u = u.slice(0, h);
+  }
+  return toAbs(decodeSafe(u));
 }
 function touch(buf) {
   if (!TOUCH) return;

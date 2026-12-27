@@ -163,6 +163,8 @@ function computeDisplayRect(dw, dh, cw, ch, gw, gh, mode, region) {
   };
 }
 
+const activeCtxByPmz = new WeakMap();
+
 class WebGLRenderingContext {
   // opts: { pmz, drawableWidth, drawableHeight, es3, hasVao, hasInstancing, gpuWorkarounds, debug (bool), onWarn(msg) }
   constructor(canvas, attrs, opts) {
@@ -187,9 +189,12 @@ class WebGLRenderingContext {
       [GL.STENCIL_TEST]: false,
     };
     this._blend = [GL.ONE, GL.ZERO, GL.ONE, GL.ZERO];
+    this._blendSynced = false;
+    this._capsSynced = {};
     this._stencilTest = false;
     this._activeUnitSynced = false;
     this._progSynced = false;
+    if (this._pmz && typeof this._pmz === 'object') activeCtxByPmz.set(this._pmz, this);
     this._fb = null;                                    // currently bound WebGLFramebuffer (null = default/window)
     this._defaultFboId = 0;                             // 0 = window, >0 = postproc offscreen FBO
     this._defaultFbDirty = false;                       // true once this frame draws/clears the default framebuffer (skip swap on untouched frames)
@@ -396,9 +401,47 @@ class WebGLRenderingContext {
   }
   _applyViewport() { const v = this._vp, p = this._pmz; if (this._fb || this._defaultFboId) p.viewport(v[0], v[1], v[2], v[3]); else { const m = this._map(v[0], v[1], v[2], v[3]); p.viewport(m[0], m[1], m[2], m[3]); } }
   _applyScissor() { const v = this._sc, p = this._pmz; if (this._fb || this._defaultFboId) p.scissor(v[0], v[1], v[2], v[3]); else { const m = this._map(v[0], v[1], v[2], v[3]); p.scissor(m[0], m[1], m[2], m[3]); } }
-  viewport(x, y, w, h) { this._vp = [x, y, w, h]; this._applyViewport(); }
-  scissor(x, y, w, h) { this._sc = [x, y, w, h]; this._applyScissor(); }
+  _ensureActiveCtx() {
+    if (!this._pmz || typeof this._pmz !== 'object') return;
+    if (activeCtxByPmz.get(this._pmz) === this) return;
+    activeCtxByPmz.set(this._pmz, this);
+    this._progSynced = false;
+    this._activeUnitSynced = false;
+    this._blendSynced = false;
+    this._capsSynced = {};
+    if (this._fb === null) {
+      this._pmz.bindFramebuffer(GL.FRAMEBUFFER, this._defaultFboId);
+      this._applyViewport();
+      this._applyScissor();
+    }
+  }
+  _getMaxTexSize() {
+    if (!this._maxTexSize && typeof this._pmz.getIntegerv === 'function') {
+      const mt = this._pmz.getIntegerv(GL.MAX_TEXTURE_SIZE, 1);
+      this._maxTexSize = (mt && mt[0] >= 64) ? (mt[0] | 0) : 2048;
+    }
+    return this._maxTexSize || 2048;
+  }
+  _resampleRGBA(src, sw, sh, dw, dh) {
+    if (sw === dw && sh === dh) return src;
+    if (sw >= dw && sh >= dh && typeof this._pmz.rgbaDownsample === 'function') {
+      return this._pmz.rgbaDownsample(src, sw, sh, dw, dh);
+    }
+    const out = new Uint8Array(dw * dh * 4);
+    for (let y = 0; y < dh; y++) {
+      const sy = Math.min(sh - 1, Math.floor((y * sh) / dh));
+      for (let x = 0; x < dw; x++) {
+        const sx = Math.min(sw - 1, Math.floor((x * sw) / dw));
+        const si = (sy * sw + sx) * 4, di = (y * dw + x) * 4;
+        out[di] = src[si]; out[di + 1] = src[si + 1]; out[di + 2] = src[si + 2]; out[di + 3] = src[si + 3];
+      }
+    }
+    return out;
+  }
+  viewport(x, y, w, h) { this._ensureActiveCtx(); this._vp = [x, y, w, h]; this._applyViewport(); }
+  scissor(x, y, w, h) { this._ensureActiveCtx(); this._sc = [x, y, w, h]; this._applyScissor(); }
   bindFramebuffer(t, fb) {
+    this._ensureActiveCtx();
     const next = fb && !fb._deleted ? fb : null;
     const prev = this._fb;
     if (this._fboInvalidate && prev && prev !== next && !this._stencilTest && (t === GL.FRAMEBUFFER || t === 0x8CA9)) {
@@ -415,6 +458,7 @@ class WebGLRenderingContext {
 
   // ---- simple state (straight through) ----
   activeTexture(t) {
+    this._ensureActiveCtx();
     const u = (t | 0) - GL.TEXTURE0;
     if (u >= 0 && u < 32) {
       if (this._activeUnit === u && this._activeUnitSynced) return;
@@ -423,17 +467,21 @@ class WebGLRenderingContext {
     }
     this._pmz.activeTexture(t);
   }
-  blendColor(r, g, b, a) { this._pmz.blendColor(r, g, b, a); }
-  blendEquation(m) { this._pmz.blendEquation(m); }
-  blendEquationSeparate(a, b) { this._pmz.blendEquationSeparate(a, b); }
+  blendColor(r, g, b, a) { this._ensureActiveCtx(); this._pmz.blendColor(r, g, b, a); }
+  blendEquation(m) { this._ensureActiveCtx(); this._pmz.blendEquation(m); }
+  blendEquationSeparate(a, b) { this._ensureActiveCtx(); this._pmz.blendEquationSeparate(a, b); }
   blendFunc(a, b) {
-    if (this._blend[0] === a && this._blend[1] === b && this._blend[2] === a && this._blend[3] === b) return;
+    this._ensureActiveCtx();
+    if (this._blendSynced && this._blend[0] === a && this._blend[1] === b && this._blend[2] === a && this._blend[3] === b) return;
     this._blend[0] = a; this._blend[1] = b; this._blend[2] = a; this._blend[3] = b;
+    this._blendSynced = true;
     this._pmz.blendFunc(a, b);
   }
   blendFuncSeparate(a, b, c, d) {
-    if (this._blend[0] === a && this._blend[1] === b && this._blend[2] === c && this._blend[3] === d) return;
+    this._ensureActiveCtx();
+    if (this._blendSynced && this._blend[0] === a && this._blend[1] === b && this._blend[2] === c && this._blend[3] === d) return;
     this._blend[0] = a; this._blend[1] = b; this._blend[2] = c; this._blend[3] = d;
+    this._blendSynced = true;
     this._pmz.blendFuncSeparate(a, b, c, d);
   }
   _flushLazyClear() {
@@ -443,6 +491,7 @@ class WebGLRenderingContext {
     }
   }
   clear(m) {
+    this._ensureActiveCtx();
     this._flushLazyClear();
     if (!this._fb) this._defaultFbDirty = true;
     if (!this._fb && !this._defaultFboId && this._panelRegion) {
@@ -479,14 +528,18 @@ class WebGLRenderingContext {
   depthMask(m) { this._pmz.depthMask(m); }
   depthRange(a, b) { this._pmz.depthRange(a, b); }
   disable(c) {
-    if (this._caps[c] === false) return;
+    this._ensureActiveCtx();
+    if (this._caps[c] === false && this._capsSynced[c]) return;
     this._caps[c] = false;
+    this._capsSynced[c] = true;
     if (c === GL.STENCIL_TEST) this._stencilTest = false;
     this._pmz.disable(c);
   }
   enable(c) {
-    if (this._caps[c] === true) return;
+    this._ensureActiveCtx();
+    if (this._caps[c] === true && this._capsSynced[c]) return;
     this._caps[c] = true;
+    this._capsSynced[c] = true;
     if (c === GL.STENCIL_TEST) this._stencilTest = true;
     this._pmz.enable(c);
   }
@@ -632,8 +685,43 @@ class WebGLRenderingContext {
   texParameterf(t, p, v) { this._pmz.texParameterf(t, p, v); }
   getTexParameter(t, p) { return this._pmz.getTexParameter(t, p); }
   generateMipmap(t) { this._pmz.generateMipmap(t); }
-  copyTexImage2D(t, l, f, x, y, w, h, b) { this._pmz.copyTexImage2D(t, l, f, x, y, w, h, b); }
-  copyTexSubImage2D(t, l, xo, yo, x, y, w, h) { this._pmz.copyTexSubImage2D(t, l, xo, yo, x, y, w, h); }
+  copyTexImage2D(t, l, f, x, y, w, h, b) {
+    this._ensureActiveCtx();
+    if (!this._fb && !this._defaultFboId && w > 0 && h > 0) {
+      const m = this._map(x, y, w, h);
+      if (m[2] === w && m[3] === h) {
+        this._pmz.copyTexImage2D(t, l, f, m[0], m[1], w, h, b);
+        return;
+      }
+      const tmp = new Uint8Array(w * h * 4);
+      this.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, tmp);
+      const tex2d = t === GL.TEXTURE_2D ? this._bound.tex2d[this._activeUnit] : null;
+      if (tex2d && l === 0) { tex2d._w = w | 0; tex2d._h = h | 0; tex2d._ifmt = f; tex2d._cvMeta = null; tex2d._isBgra = false; }
+      const conv = this._convert({ width: w, height: h, data: tmp }, f);
+      this._pmz.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      this._pmz.texImage2D(t, l, f, w, h, b, f, GL.UNSIGNED_BYTE, conv, false, false);
+      this._pmz.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);
+      return;
+    }
+    this._pmz.copyTexImage2D(t, l, f, x, y, w, h, b);
+  }
+  copyTexSubImage2D(t, l, xo, yo, x, y, w, h) {
+    this._ensureActiveCtx();
+    if (!this._fb && !this._defaultFboId && w > 0 && h > 0) {
+      const m = this._map(x, y, w, h);
+      if (m[2] === w && m[3] === h) {
+        this._pmz.copyTexSubImage2D(t, l, xo, yo, m[0], m[1], w, h);
+        return;
+      }
+      const tmp = new Uint8Array(w * h * 4);
+      this.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, tmp);
+      this._pmz.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      this._pmz.texSubImage2D(t, l, xo, yo, w, h, GL.RGBA, GL.UNSIGNED_BYTE, tmp, false, false);
+      this._pmz.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);
+      return;
+    }
+    this._pmz.copyTexSubImage2D(t, l, xo, yo, x, y, w, h);
+  }
   compressedTexImage2D() { this._stub('compressedTexImage2D'); }
   compressedTexSubImage2D() { this._stub('compressedTexSubImage2D'); }
 
@@ -687,46 +775,31 @@ class WebGLRenderingContext {
       return;
     }
     if (px.cv) {
-      if (a === GL.RGBA && px.width > 0 && px.height > 0) {
+      const maxTex = this._getMaxTexSize();
+      if (a === GL.RGBA && px.width > 0 && px.height > 0 && px.width <= maxTex && px.height <= maxTex) {
         const meta = tex2d && tex2d._cvMeta;
         const canReuse = !!(level === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
           meta.ifmt === ifmt && meta.flipY === this._flipY && meta.premul === this._premul);
         const reuseHint = (canReuse ? 1 : 0) | (tex2d && tex2d._isBgra ? 2 : 0);
         const res = p.texImageCv(target, level, ifmt, a, b, px.cv, this._flipY, this._premul, false, 0, 0, tex2d ? tex2d._id : 0, reuseHint);
-        if (tex2d && level === 0) {
-          tex2d._isBgra = (res === 2);
-          tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt, flipY: this._flipY, premul: this._premul };
+        if (res) {
+          if (tex2d && level === 0) {
+            tex2d._isBgra = (res === 2);
+            tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt, flipY: this._flipY, premul: this._premul };
+          }
+          return;
         }
-        return;
       }
       px = { width: px.width, height: px.height, data: px.width > 0 && px.height > 0 ? p.cvReadRGBA(px.cv) : null };
     }
     if (tex2d && level === 0) { tex2d._cvMeta = null; tex2d._isBgra = false; }
     if (!px.data) { p.texImage2D(target, level, ifmt, px.width, px.height, 0, a, b, null, false, false); return; }
-    if (!this._maxTexSize && typeof p.getIntegerv === 'function') {
-      const mt = p.getIntegerv(GL.MAX_TEXTURE_SIZE, 1);
-      this._maxTexSize = (mt && mt[0] >= 64) ? (mt[0] | 0) : 2048;
-    }
-    const maxTex = this._maxTexSize || 2048;
+    const maxTex = this._getMaxTexSize();
     if (px.width > maxTex || px.height > maxTex) {
       const s = maxTex / Math.max(px.width, px.height);
       const dw = Math.max(1, Math.min(maxTex, Math.floor(px.width * s)));
       const dh = Math.max(1, Math.min(maxTex, Math.floor(px.height * s)));
-      let scaled = null;
-      if (typeof p.rgbaDownsample === 'function') {
-        scaled = p.rgbaDownsample(px.data, px.width, px.height, dw, dh);
-      } else {
-        scaled = new Uint8Array(dw * dh * 4);
-        const src = px.data;
-        for (let y = 0; y < dh; y++) {
-          const sy = Math.min(px.height - 1, Math.floor((y * px.height) / dh));
-          for (let x = 0; x < dw; x++) {
-            const sx = Math.min(px.width - 1, Math.floor((x * px.width) / dw));
-            const si = (sy * px.width + sx) * 4, di = (y * dw + x) * 4;
-            scaled[di] = src[si]; scaled[di + 1] = src[si + 1]; scaled[di + 2] = src[si + 2]; scaled[di + 3] = src[si + 3];
-          }
-        }
-      }
+      const scaled = this._resampleRGBA(px.data, px.width, px.height, dw, dh);
       px = { width: dw, height: dh, data: scaled };
       if (tex2d && level === 0) { tex2d._w = dw; tex2d._h = dh; }
     }
@@ -769,7 +842,8 @@ class WebGLRenderingContext {
       return;
     }
     if (px.cv) {
-      if (a === GL.RGBA && px.width > 0 && px.height > 0) {
+      const maxTex = this._getMaxTexSize();
+      if (a === GL.RGBA && px.width > 0 && px.height > 0 && px.width <= maxTex && px.height <= maxTex) {
         const meta = tex2d && tex2d._cvMeta;
         const canReuse = !!(level === 0 && xo === 0 && yo === 0 && meta && meta.cv === px.cv && meta.w === px.width && meta.h === px.height &&
           meta.flipY === this._flipY && meta.premul === this._premul);
@@ -779,23 +853,43 @@ class WebGLRenderingContext {
           !this._flipY && this._premul && (tex2d._ifmt === undefined || tex2d._ifmt === GL.RGBA));
         if (promoteBgra) {
           const res = p.texImageCv(target, level, GL.RGBA, a, b, px.cv, this._flipY, this._premul, false, 0, 0, tex2d._id, 0);
-          tex2d._isBgra = (res === 2);
-          tex2d._ifmt = GL.RGBA;
-          tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt: GL.RGBA, flipY: this._flipY, premul: this._premul };
-          return;
+          if (res) {
+            tex2d._isBgra = (res === 2);
+            tex2d._ifmt = GL.RGBA;
+            tex2d._cvMeta = { cv: px.cv, w: px.width, h: px.height, ifmt: GL.RGBA, flipY: this._flipY, premul: this._premul };
+            return;
+          }
+        } else {
+          const reuseHint = (canReuse ? 1 : 0) | (tex2d && tex2d._isBgra ? 2 : 0) | (isFullSub ? 4 : 0);
+          const res = p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo, tex2d ? tex2d._id : 0, reuseHint);
+          if (res) {
+            if (tex2d && level === 0) {
+              tex2d._isBgra = (res === 2);
+              tex2d._cvMeta = isFullSub ? { cv: px.cv, w: px.width, h: px.height, ifmt: GL.RGBA, flipY: this._flipY, premul: this._premul } : null;
+            }
+            return;
+          }
         }
-        const reuseHint = (canReuse ? 1 : 0) | (tex2d && tex2d._isBgra ? 2 : 0) | (isFullSub ? 4 : 0);
-        const res = p.texImageCv(target, level, 0, a, b, px.cv, this._flipY, this._premul, true, xo, yo, tex2d ? tex2d._id : 0, reuseHint);
-        if (tex2d && level === 0) {
-          tex2d._isBgra = (res === 2);
-          tex2d._cvMeta = isFullSub ? { cv: px.cv, w: px.width, h: px.height, ifmt: GL.RGBA, flipY: this._flipY, premul: this._premul } : null;
-        }
-        return;
       }
       px = { width: px.width, height: px.height, data: px.width > 0 && px.height > 0 ? p.cvReadRGBA(px.cv) : null };
     }
     if (tex2d && level === 0) tex2d._cvMeta = null;
     if (!px.data) return;
+    const maxTexSub = this._getMaxTexSize();
+    if (px.width > maxTexSub || px.height > maxTexSub) {
+      const s = maxTexSub / Math.max(px.width, px.height);
+      const dw = Math.max(1, Math.min(maxTexSub, Math.floor(px.width * s)));
+      const dh = Math.max(1, Math.min(maxTexSub, Math.floor(px.height * s)));
+      px = { width: dw, height: dh, data: this._resampleRGBA(px.data, px.width, px.height, dw, dh) };
+      if (tex2d && level === 0 && xo === 0 && yo === 0) {
+        tex2d._w = dw; tex2d._h = dh; tex2d._isBgra = false; tex2d._ifmt = a;
+        const upData0 = this._convert(px, a);
+        p.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+        p.texImage2D(target, level, a, dw, dh, 0, a, b, upData0, this._flipY, this._premul);
+        p.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);
+        return;
+      }
+    }
     let upFmt = a, upData = this._convert(px, a);
     if (tex2d && tex2d._isBgra) {
       if (a === GL.RGBA && b === GL.UNSIGNED_BYTE) {
@@ -814,7 +908,41 @@ class WebGLRenderingContext {
     p.texSubImage2D(target, level, xo, yo, px.width, px.height, upFmt, b, upData, this._flipY, this._premul);
     p.pixelStorei(GL.UNPACK_ALIGNMENT, this._align || 4);
   }
-  readPixels(x, y, w, h, fmt, type, buf) { this._pmz.readPixels(x, y, w, h, fmt, type, buf); }   // window pixels when the default framebuffer is bound (physical coordinates)
+  readPixels(x, y, w, h, fmt, type, buf) {
+    this._ensureActiveCtx();
+    if (!this._fb && !this._defaultFboId && w > 0 && h > 0) {
+      const m = this._map(x, y, w, h);
+      const reg = this._panelRegion;
+      const minX = reg ? Math.round(reg.x) : 0;
+      const minY = reg ? Math.round(reg.glY) : 0;
+      const maxX = reg ? Math.round(reg.x + reg.width) : this._dw;
+      const maxY = reg ? Math.round(reg.glY + reg.height) : this._dh;
+      const cx0 = Math.max(minX, Math.min(maxX, m[0]));
+      const cy0 = Math.max(minY, Math.min(maxY, m[1]));
+      const cx1 = Math.max(cx0, Math.min(maxX, m[0] + m[2]));
+      const cy1 = Math.max(cy0, Math.min(maxY, m[1] + m[3]));
+      const pw = cx1 - cx0, ph = cy1 - cy0;
+      if (pw <= 0 || ph <= 0) {
+        if (buf && typeof buf.fill === 'function') buf.fill(0);
+        return;
+      }
+      if (pw === w && ph === h) {
+        this._pmz.readPixels(cx0, cy0, pw, ph, fmt, type, buf);
+        return;
+      }
+      if (fmt === GL.RGBA && type === GL.UNSIGNED_BYTE && buf) {
+        const tmp = new Uint8Array(pw * ph * 4);
+        this._pmz.readPixels(cx0, cy0, pw, ph, GL.RGBA, GL.UNSIGNED_BYTE, tmp);
+        const res = this._resampleRGBA(tmp, pw, ph, w, h);
+        const dst = (buf instanceof Uint8Array) ? buf : new Uint8Array(buf.buffer, buf.byteOffset || 0, buf.byteLength);
+        dst.set(res.subarray(0, Math.min(res.length, dst.length)));
+        return;
+      }
+      this._pmz.readPixels(cx0, cy0, Math.min(w, pw), Math.min(h, ph), fmt, type, buf);
+      return;
+    }
+    this._pmz.readPixels(x, y, w, h, fmt, type, buf);
+  }
 
   // ---- framebuffers / renderbuffers ----
   createFramebuffer() { return this._track(new WebGLFramebuffer(this._pmz.createFramebuffer()), null, 'deleteFramebuffer', 'fb'); }
@@ -910,6 +1038,7 @@ class WebGLRenderingContext {
   linkProgram(p) { this._pmz.linkProgram(p._id); }
   validateProgram(p) { this._pmz.validateProgram(p._id); }
   useProgram(p) {
+    this._ensureActiveCtx();
     const next = (p && !p._deleted) ? p : null;
     if (this._bound.prog === next && this._progSynced) return;
     this._bound.prog = next;
@@ -979,8 +1108,20 @@ class WebGLRenderingContext {
   vertexAttrib4fv(i, v) { this._pmz.vertexAttrib4fv(i, f32(v)); }
   getVertexAttrib(i, p) { const v = this._pmz.getVertexAttrib(i, p); return p === GL.VERTEX_ATTRIB_ARRAY_ENABLED || p === GL.VERTEX_ATTRIB_ARRAY_NORMALIZED ? v !== 0 : v; }
   getVertexAttribOffset(i, p) { return this._pmz.getVertexAttribOffset(i, p); }
-  drawArrays(m, f, c) { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; this._pmz.drawArrays(m, f, c); }
-  drawElements(m, c, t, o) { this._flushLazyClear(); if (!this._fb) this._defaultFbDirty = true; this._pmz.drawElements(m, c, t, o); }
+  drawArrays(m, f, c) {
+    this._ensureActiveCtx();
+    if (!this._progSynced && this._bound.prog && !this._bound.prog._deleted) { this._progSynced = true; this._pmz.useProgram(this._bound.prog._id); }
+    this._flushLazyClear();
+    if (!this._fb) this._defaultFbDirty = true;
+    this._pmz.drawArrays(m, f, c);
+  }
+  drawElements(m, c, t, o) {
+    this._ensureActiveCtx();
+    if (!this._progSynced && this._bound.prog && !this._bound.prog._deleted) { this._progSynced = true; this._pmz.useProgram(this._bound.prog._id); }
+    this._flushLazyClear();
+    if (!this._fb) this._defaultFbDirty = true;
+    this._pmz.drawElements(m, c, t, o);
+  }
 }
 Object.assign(WebGLRenderingContext, GL);
 Object.assign(WebGLRenderingContext.prototype, GL);

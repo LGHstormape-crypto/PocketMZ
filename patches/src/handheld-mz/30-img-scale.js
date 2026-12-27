@@ -47,10 +47,12 @@
                     return C;
                 }
                 C.fs = require("fs"); C.path = require("path");
+                C.rfs = (window.require && window.require("fs")) || C.fs;
                 C.pageDir = C.path.dirname(process.mainModule.filename);
                 C.root = C.path.join(C.pageDir, "pmz-cache");
                 C.read = C.write = true;
             } catch (e) { PMZ_IMG.cacheOff = "no node fs: " + (e && e.message); return C; }
+            const rfs = C.rfs || C.fs;
 
             const inside = (p, base) => p.startsWith(base + C.path.sep);
             const srcFile = full => ENG.isEnc(full) ? ENG.encFile(full) : full;
@@ -66,7 +68,7 @@
                 if (C.stats.has(rel.full)) return C.stats.get(rel.full);
                 let r = null;
                 try {
-                    const st = C.fs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
+                    const st = rfs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
                     if (st.isFile()) r = { size: st.size, mtime: Math.round(st.mtimeMs) };
                 } catch (e) { /* source missing */ }
                 C.stats.set(rel.full, r);
@@ -90,7 +92,10 @@
                 C.checked = true;
                 try {
                     const fs = C.fs;
-                    if (fs.lstatSync(C.pageDir).isSymbolicLink()) throw new Error("page dir is a symlink");
+                    let pageSt = null;
+                    try { pageSt = fs.lstatSync(C.pageDir); } catch (e) {}
+                    if (!pageSt) { fs.mkdirSync(C.pageDir, { recursive: true }); pageSt = fs.lstatSync(C.pageDir); }
+                    if (pageSt.isSymbolicLink()) throw new Error("page dir is a symlink");
                     const pageReal = fs.realpathSync(C.pageDir);
                     if (typeof nw === "undefined" || !nw.__dirname) throw new Error("no nw.__dirname");
                     const nwReal = fs.realpathSync(nw.__dirname);
@@ -198,13 +203,17 @@
                 const rel = relOf(url);
                 if (!rel) return null;
                 const enc = ENG.isEnc(rel.full);
-                const fd = C.fs.openSync(C.path.join(C.pageDir, srcFile(rel.full)), "r");
+                let fp = C.path.join(C.pageDir, srcFile(rel.full));
+                if (rfs !== C.fs && typeof rfs.realpathSync === "function") {
+                    try { fp = rfs.realpathSync(fp); } catch (e) {}
+                }
+                const fd = rfs.openSync(fp, "r");
                 try {
                     const b = Buffer.alloc(40), o = enc ? 32 : 16;
-                    if (C.fs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
+                    if (rfs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
                     const w = b.readUInt32BE(o), h = b.readUInt32BE(o + 4);
                     return w > 0 && h > 0 && w < 65536 && h < 65536 ? { w, h } : null;
-                } finally { C.fs.closeSync(fd); }
+                } finally { rfs.closeSync(fd); }
             };
             return C;
         })();
@@ -228,7 +237,7 @@
                     d = String(d).replace(/^img\//, "").replace(/\/+$/, "");
                     if (!/^[\w-]+$/.test(d)) continue;
                     let names = [];
-                    try { names = IMG_CACHE.fs.readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
+                    try { names = (IMG_CACHE.rfs || IMG_CACHE.fs).readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
                     for (const n of names.sort()) {
                         const ext = ENG.isEnc("img/" + d + "/" + n.replace(/\.[^.]*$/, ".png")) ? ENG.encExt : ".png";
                         if (!n.toLowerCase().endsWith(ext.toLowerCase())) continue;
@@ -449,6 +458,7 @@
                 const R = Graphics.app && Graphics.app.renderer, r = R && R.resolution;
                 return r && r <= 0.9 && !window.PMZ_WIN_OFF ? r : 0;
             };
+            window._pmzWinScale = winScale;
             const pin = (b) => {   // texture size in game units = _pmzW x _pmzH whatever PIXI recomputes
                 const bt = b._baseTexture;
                 if (!bt || bt._pmzPinned) return;

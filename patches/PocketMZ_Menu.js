@@ -295,10 +295,54 @@
         : penv.POCKETMZ_SMOOTH === "0" ? false
         : typeof window.PMZ_SMOOTH === "boolean" ? window.PMZ_SMOOTH
         : IS_MZ;
+    const fsyncDirSafe = dirPath => {
+        if (!fs || typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function" || typeof fs.closeSync !== "function") return;
+        let dfd = null;
+        try { dfd = fs.openSync(dirPath, "r"); fs.fsyncSync(dfd); } catch (_) {}
+        finally { if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} } }
+    };
+    const writeFileAtomic = (filePath, data, allowEmpty) => {
+        const dir = path.dirname(filePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const buf = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
+            : (typeof Buffer !== "undefined" ? Buffer.from(String(data), "utf8") : String(data));
+        const isEmpty = (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) ? buf.length === 0 : String(buf).length === 0;
+        if (isEmpty && !allowEmpty) {
+            try {
+                if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
+                    throw new Error("PMZ_SAVE_GUARD: refused to overwrite non-empty file with empty data: " + filePath);
+                }
+            } catch (e) { if (e && String(e.message).includes("PMZ_SAVE_GUARD")) throw e; }
+        }
+        const tmp = filePath + ".pmz.tmp";
+        let fd = null;
+        try {
+            if (typeof fs.openSync === "function" && typeof fs.writeSync === "function" && typeof fs.closeSync === "function") {
+                fd = fs.openSync(tmp, "w");
+                if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
+                    let off = 0;
+                    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+                } else {
+                    fs.writeSync(fd, buf);
+                }
+                if (typeof fs.fsyncSync === "function") fs.fsyncSync(fd);
+                fs.closeSync(fd);
+                fd = null;
+            } else {
+                fs.writeFileSync(tmp, buf);
+            }
+            fs.renameSync(tmp, filePath);
+            fsyncDirSafe(dir);
+        } catch (err) {
+            if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+            throw err;
+        }
+    };
     const save = key => {
         if (key) diskSet[key] = set[key];
-        if (!SETTINGS) return;
-        try { fs.writeFileSync(SETTINGS + ".tmp", JSON.stringify(diskSet, null, 1)); fs.renameSync(SETTINGS + ".tmp", SETTINGS); } catch (e) {}
+        if (!SETTINGS || !fs || !path) return;
+        try { writeFileAtomic(SETTINGS, JSON.stringify(diskSet, null, 1), false); } catch (e) {}
     };
     let speed = 1;
     // runtime (auto | beta | nw): per game in pocketmz.json ("runtime"), else the global default in settings.json, else auto.
@@ -479,50 +523,6 @@
         return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
     };
     const isTempSaveFile = name => /\.(pmz\.tmp|restore\.tmp|tmp)(\.\d+)?$/i.test(name) || name === ".DS_Store";
-    const fsyncDirSafe = dirPath => {
-        if (!fs || typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function" || typeof fs.closeSync !== "function") return;
-        let dfd = null;
-        try { dfd = fs.openSync(dirPath, "r"); fs.fsyncSync(dfd); } catch (_) {}
-        finally { if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} } }
-    };
-    const writeFileAtomic = (filePath, data, allowEmpty) => {
-        const dir = path.dirname(filePath);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        const buf = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
-            : (typeof Buffer !== "undefined" ? Buffer.from(String(data), "utf8") : String(data));
-        const isEmpty = (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) ? buf.length === 0 : String(buf).length === 0;
-        if (isEmpty && !allowEmpty) {
-            try {
-                if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-                    throw new Error("PMZ_SAVE_GUARD: refused empty overwrite: " + filePath);
-                }
-            } catch (e) { if (e && String(e.message).includes("PMZ_SAVE_GUARD")) throw e; }
-        }
-        const tmp = filePath + ".pmz.tmp";
-        let fd = null;
-        try {
-            if (typeof fs.openSync === "function" && typeof fs.writeSync === "function" && typeof fs.closeSync === "function") {
-                fd = fs.openSync(tmp, "w");
-                if (typeof Buffer !== "undefined" && Buffer.isBuffer(buf)) {
-                    let off = 0;
-                    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
-                } else {
-                    fs.writeSync(fd, buf);
-                }
-                if (typeof fs.fsyncSync === "function") fs.fsyncSync(fd);
-                fs.closeSync(fd);
-                fd = null;
-            } else {
-                fs.writeFileSync(tmp, buf);
-            }
-            fs.renameSync(tmp, filePath);
-            fsyncDirSafe(dir);
-        } catch (err) {
-            if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
-            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
-            throw err;
-        }
-    };
     const rmDirSafe = target => {
         if (!fs || !fs.existsSync(target)) return;
         if (typeof fs.rmSync === "function") { fs.rmSync(target, { recursive: true, force: true }); return; }
@@ -1017,8 +1017,7 @@
             fs.mkdirSync(path.dirname(f), { recursive: true });
             if (window.$gameSystem && $gameSystem.onBeforeSave) $gameSystem.onBeforeSave();
             const payload = JsonEx.stringify({ time: Date.now(), contents: DataManager.makeSaveContents() });
-            fs.writeFileSync(f + ".tmp", payload);
-            fs.renameSync(f + ".tmp", f);
+            writeFileAtomic(f, payload, false);
             return true;
         } catch (e) { console.error("PocketMZ autosave", e); return false; }
     };
@@ -1690,8 +1689,21 @@
     // Crash-safe atomic save writes & in-memory self-healing for empty/corrupt global save index.
     const atomicWriteSave = (filePath, data, encoding) => {
         if (!fs || !path) return false;
-        if (data === null || data === undefined || (typeof data === "string" && data.length === 0) ||
-                (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length === 0)) {
+        const expectedNonEmpty = data !== null && data !== undefined &&
+            ((typeof data === "string" && data.length > 0) || (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length > 0));
+        if (typeof writeFileAtomic === "function") {
+            const payload = (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ? data
+                : (typeof Buffer !== "undefined" ? Buffer.from(String(data === null || data === undefined ? "" : data), encoding || "utf8") : String(data === null || data === undefined ? "" : data));
+            writeFileAtomic(filePath, payload, false);
+            if (expectedNonEmpty && typeof fs.statSync === "function") {
+                const st = fs.statSync(filePath);
+                if (!st || st.size === 0) {
+                    throw new Error("PMZ_SAVE_GUARD: post-write verification failed (0-byte save): " + filePath);
+                }
+            }
+            return true;
+        }
+        if (!expectedNonEmpty) {
             let hasNonEmpty = false;
             try {
                 if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) hasNonEmpty = true;
@@ -1722,7 +1734,9 @@
                 fs.writeFileSync(tmp, data, encoding || "utf8");
             }
             fs.renameSync(tmp, filePath);
-            if (typeof fs.openSync === "function" && typeof fs.fsyncSync === "function" && typeof fs.closeSync === "function") {
+            if (typeof fsyncDirSafe === "function") {
+                fsyncDirSafe(dir);
+            } else if (typeof fs.openSync === "function" && typeof fs.fsyncSync === "function" && typeof fs.closeSync === "function") {
                 let dfd = null;
                 try {
                     dfd = fs.openSync(dir, "r");
@@ -1732,8 +1746,6 @@
                     if (dfd !== null) { try { fs.closeSync(dfd); } catch (_) {} }
                 }
             }
-            const expectedNonEmpty = data !== null && data !== undefined &&
-                ((typeof data === "string" && data.length > 0) || (typeof Buffer !== "undefined" && Buffer.isBuffer(data) && data.length > 0));
             if (expectedNonEmpty && typeof fs.statSync === "function") {
                 const st = fs.statSync(filePath);
                 if (!st || st.size === 0) {
@@ -2076,8 +2088,8 @@
         return out.join("\n") + "\n";
     };
     const writeGptk = () => {
-        if (!GPTK) return;
-        try { fs.writeFileSync(GPTK + ".tmp", serializeGptk()); fs.renameSync(GPTK + ".tmp", GPTK); } catch (e) {}
+        if (!GPTK || !fs || !path) return;
+        try { writeFileAtomic(GPTK, serializeGptk(), false); } catch (e) {}
     };
     loadGptk();
     applyKeyMapToGmap();
@@ -2981,7 +2993,9 @@
         liveSplitFocus = f === "game" ? "game" : "cheat";
         if (liveSplitFocus === "game") stopPageRepeat();
         syncLiveSplit();
-        if (window.Input) Input.clear();
+        try { if (typeof globalThis.__pmzReleaseInputKeys === "function") globalThis.__pmzReleaseInputKeys(); } catch (_) {}
+        if (window.Input && typeof Input.clear === "function") Input.clear();
+        if (window.TouchInput && typeof TouchInput.clear === "function") TouchInput.clear();
         draw();
         return true;
     };
@@ -3040,6 +3054,16 @@
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
+    let hinted = false, autoLoaded = false, autoTries = 0;
+    const jumpToCleanTitle = () => {
+        autoLoaded = true;
+        paused = false;
+        try { if (window.AudioManager && typeof AudioManager.stopAll === "function") AudioManager.stopAll(); } catch (_) {}
+        if (window.SceneManager && Array.isArray(SceneManager._stack)) SceneManager._stack.length = 0;
+        if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
+            SceneManager.goto(Scene_Title);
+        }
+    };
     let pendingTitleAfterRestore = false;
     const hide = () => {
         stopPageRepeat();
@@ -3052,9 +3076,7 @@
         if (window.Input) Input.clear();
         if (pendingTitleAfterRestore) {
             pendingTitleAfterRestore = false;
-            if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
-                SceneManager.goto(Scene_Title);
-            }
+            jumpToCleanTitle();
         }
     };
     const cycleOpt = (arr, cur, d) => {
@@ -3272,7 +3294,7 @@
                 }
             }
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k) && curRow) {
@@ -3393,7 +3415,7 @@
                 if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
             }
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k)) {
@@ -3445,7 +3467,7 @@
             else if (k === "ArrowLeft") act(-1);
             else if (k === "ArrowRight") act(1);
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k) && cur) {
@@ -3497,7 +3519,6 @@
     window.addEventListener("blur", () => { r1Held = false; stopPageRepeat(); });
 
     // one hint on the title screen + auto-load latest save when autosave is enabled
-    let hinted = false, autoLoaded = false, autoTries = 0;
     const startAutoLoad = () => {
         if (!set.autosave || autoLoaded || !fs || !window.DataManager || !window.JsonEx) return;
         if (IS_MZ && DataManager.isGlobalInfoLoaded && !DataManager.isGlobalInfoLoaded()) {
@@ -3587,7 +3608,7 @@
             return;
         }
         if (cmd === "quit") { quitGame(); return; }
-        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } return; }
+        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) jumpToCleanTitle(); return; }
         if (!HANDHELD_HOTKEYS) return;
         if (cmd === "ff0") { ff = false; return; }
         if (cmd === "shot") { toast(arg ? HK.shot : HK.shotFail); return; }
@@ -3689,14 +3710,13 @@
             const it = list[idx];
             if (!it) return false;
             csel = idx;
-            const instantKeys = new Set(["speed", "fastForward", "fullHeal", "godMode", "infMp", "dmgMult", "expMult", "goldMult", "noclip", "moveBoost", "noEncounter", "gold10k", "gold100k", "goldMax", "lv1", "lv5", "items10", "equips1"]);
+            const instantKeys = new Set(["speed", "msgMode", "fullHeal", "godMode", "infMp", "dmgMult", "expMult", "goldMult", "noclip", "moveBoost", "noEncounter", "gold10k", "gold100k", "goldMax", "lv1", "lv5", "items10", "equips1"]);
             if (instantKeys.has(it.k)) {
                 cheatChange(it.k, 1, !!it.act);
                 draw();
                 return true;
             }
-            liveSplitFocus = "cheat";
-            syncLiveSplit();
+            setLiveSplitFocus("cheat");
             cheatChange(it.k, 1, !!it.act);
             draw();
             return true;
@@ -3712,8 +3732,7 @@
                 return true;
             }
         }
-        liveSplitFocus = "cheat";
-        syncLiveSplit();
+        setLiveSplitFocus("cheat");
         if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
         onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
         return true;

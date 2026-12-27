@@ -335,10 +335,41 @@
         this._canvas.style.zIndex = 1;
         this._centerElement(this._canvas);
     };
+    const rebuildActiveWindows = () => {
+        try {
+            const sm = window.SceneManager;
+            const sc = sm && sm._scene;
+            if (!sc || !window.Window) return;
+            const want = typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0;
+            const seen = new Set();
+            const walk = (node, depth) => {
+                if (!node || typeof node !== "object" || seen.has(node) || depth > 12) return;
+                seen.add(node);
+                if (node instanceof Window) {
+                    const ccs = node.contents ? (node.contents._pmzCS || 0) : want;
+                    const bcs = node._windowBackSprite && node._windowBackSprite.bitmap ? (node._windowBackSprite.bitmap._pmzCS || 0) : want;
+                    const fcs = node._windowFrameSprite && node._windowFrameSprite.bitmap ? (node._windowFrameSprite.bitmap._pmzCS || 0) : want;
+                    if (ccs !== want && typeof node.createContents === "function") {
+                        try {
+                            node.createContents();
+                            if (typeof node.refresh === "function") node.refresh();
+                        } catch (_) {}
+                    }
+                    if ((ccs !== want || bcs !== want || fcs !== want) && typeof node._refreshAllParts === "function") {
+                        try { node._refreshAllParts(); } catch (_) {}
+                    }
+                }
+                const ch = node.children;
+                if (Array.isArray(ch)) for (let i = 0; i < ch.length; i++) walk(ch[i], depth + 1);
+            };
+            walk(sc, 0);
+        } catch (_) {}
+    };
     window.PMZ_applyRenderScale = mode => {
         globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
         if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(globalThis.__pmzRenderScaleMode);
         try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+        rebuildActiveWindows();
     };
     const _render = Graphics.render;
     let rsTick = 0;
@@ -410,10 +441,12 @@
                     return C;
                 }
                 C.fs = require("fs"); C.path = require("path");
+                C.rfs = (window.require && window.require("fs")) || C.fs;
                 C.pageDir = C.path.dirname(process.mainModule.filename);
                 C.root = C.path.join(C.pageDir, "pmz-cache");
                 C.read = C.write = true;
             } catch (e) { PMZ_IMG.cacheOff = "no node fs: " + (e && e.message); return C; }
+            const rfs = C.rfs || C.fs;
 
             const inside = (p, base) => p.startsWith(base + C.path.sep);
             const srcFile = full => ENG.isEnc(full) ? ENG.encFile(full) : full;
@@ -429,7 +462,7 @@
                 if (C.stats.has(rel.full)) return C.stats.get(rel.full);
                 let r = null;
                 try {
-                    const st = C.fs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
+                    const st = rfs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
                     if (st.isFile()) r = { size: st.size, mtime: Math.round(st.mtimeMs) };
                 } catch (e) { /* source missing */ }
                 C.stats.set(rel.full, r);
@@ -453,7 +486,10 @@
                 C.checked = true;
                 try {
                     const fs = C.fs;
-                    if (fs.lstatSync(C.pageDir).isSymbolicLink()) throw new Error("page dir is a symlink");
+                    let pageSt = null;
+                    try { pageSt = fs.lstatSync(C.pageDir); } catch (e) {}
+                    if (!pageSt) { fs.mkdirSync(C.pageDir, { recursive: true }); pageSt = fs.lstatSync(C.pageDir); }
+                    if (pageSt.isSymbolicLink()) throw new Error("page dir is a symlink");
                     const pageReal = fs.realpathSync(C.pageDir);
                     if (typeof nw === "undefined" || !nw.__dirname) throw new Error("no nw.__dirname");
                     const nwReal = fs.realpathSync(nw.__dirname);
@@ -584,13 +620,17 @@
                 const rel = relOf(url);
                 if (!rel) return null;
                 const enc = ENG.isEnc(rel.full);
-                const fd = C.fs.openSync(C.path.join(C.pageDir, srcFile(rel.full)), "r");
+                let fp = C.path.join(C.pageDir, srcFile(rel.full));
+                if (rfs !== C.fs && typeof rfs.realpathSync === "function") {
+                    try { fp = rfs.realpathSync(fp); } catch (e) {}
+                }
+                const fd = rfs.openSync(fp, "r");
                 try {
                     const b = Buffer.alloc(40), o = enc ? 32 : 16;
-                    if (C.fs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
+                    if (rfs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
                     const w = b.readUInt32BE(o), h = b.readUInt32BE(o + 4);
                     return w > 0 && h > 0 && w < 65536 && h < 65536 ? { w, h } : null;
-                } finally { C.fs.closeSync(fd); }
+                } finally { rfs.closeSync(fd); }
             };
             return C;
         })();
@@ -614,7 +654,7 @@
                     d = String(d).replace(/^img\//, "").replace(/\/+$/, "");
                     if (!/^[\w-]+$/.test(d)) continue;
                     let names = [];
-                    try { names = IMG_CACHE.fs.readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
+                    try { names = (IMG_CACHE.rfs || IMG_CACHE.fs).readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
                     for (const n of names.sort()) {
                         const ext = ENG.isEnc("img/" + d + "/" + n.replace(/\.[^.]*$/, ".png")) ? ENG.encExt : ".png";
                         if (!n.toLowerCase().endsWith(ext.toLowerCase())) continue;
@@ -952,6 +992,23 @@
         };
     }
 // --- module: patches/src/handheld-mv/30-windows-gc.js ---
+    // Record whether MV Window#_refresh* methods are vanilla before any PocketMZ wrapper touches them.
+    const _mvWinVanilla = {};
+    if (window.Window && Window.prototype) {
+        const _stripC = f => String(f || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const _chkMvWin = (f, sprKey, reqs, maxLen) => {
+            if (typeof f !== "function") return false;
+            const s = _stripC(f);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > maxLen) return false;
+            if (!s.includes(sprKey) || !s.includes("new Bitmap") || !s.includes("setFrame")) return false;
+            if (s.includes(".blt(")) return reqs.every(k => s.includes(k));
+            return s.length <= 350 && !s.includes("ImageManager");
+        };
+        _mvWinVanilla._refreshBack = _chkMvWin(Window.prototype._refreshBack, "_windowBackSprite", ["_margin", "96"], 1100);
+        _mvWinVanilla._refreshFrame = _chkMvWin(Window.prototype._refreshFrame, "_windowFrameSprite", ["24", "96"], 1400);
+        _mvWinVanilla._refreshCursor = _chkMvWin(Window.prototype._refreshCursor, "_windowCursorSprite", ["_cursorRect", "96", "48"], 1700);
+    }
+
     // 7. Window contents freed when replaced. MV's Window_Base#createContents makes a new Bitmap
     //    (a canvas the size of the window) and drops the old one without freeing it; MZ destroys
     //    it first. Message / name-box plugins recreate contents for every message, and the old
@@ -1033,7 +1090,8 @@
                         for (const w of windowsIn(old, new Set())) {
                             if (keep.has(w)) continue;
                             for (const b of [w.contents, w._windowBackSprite && w._windowBackSprite.bitmap,
-                                             w._windowFrameSprite && w._windowFrameSprite.bitmap]) {
+                                             w._windowFrameSprite && w._windowFrameSprite.bitmap,
+                                             w._windowCursorSprite && w._windowCursorSprite.bitmap]) {
                                 if (own(b)) release(b);
                             }
                         }
@@ -1616,9 +1674,24 @@
         String((window.process && process.env && process.env.POCKETMZ_MAP_CACHE) || "on") !== "off") {
         const MAP_TEXT = window.PMZ_MAP_TEXT = { src: "", text: "", hits: 0 };
         const _loadDataFile = DataManager.loadDataFile;
+        const stripC = fn => String(fn || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const isVanillaLoadDataFile = fn => {
+            if (typeof fn !== "function") return false;
+            const s = stripC(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 900) return false;
+            return s.includes("XMLHttpRequest") && s.includes("data/") && s.includes(".open(") && s.includes(".send(");
+        };
+        const isVanillaOnXhrLoad = fn => {
+            if (typeof fn !== "function") return true;
+            const s = stripC(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 500) return false;
+            return s.includes("JSON.parse") && s.includes("onLoad");
+        };
+        const _vanillaLoad = isVanillaLoadDataFile(_loadDataFile);
+        const canFastHit = () => !MAP_TEXT.off && _vanillaLoad && isVanillaOnXhrLoad(DataManager.onXhrLoad);
         DataManager.loadDataFile = function(name, src) {
             if (name !== "$dataMap") return _loadDataFile.apply(this, arguments);
-            if (MAP_TEXT.src === src && MAP_TEXT.text) {
+            if (canFastHit() && MAP_TEXT.src === src && MAP_TEXT.text) {
                 const text = MAP_TEXT.text;
                 window[name] = null;
                 MAP_TEXT.hits++;
@@ -1634,15 +1707,30 @@
                 }, 0);
                 return;
             }
-            // read through the engine; keep the text the request returns
+            if (!canFastHit()) return _loadDataFile.apply(this, arguments);
+            // read through the engine; keep only the matching text response for "data/" + src
+            const _open = XMLHttpRequest.prototype.open;
             const _send = XMLHttpRequest.prototype.send;
+            const expectSuffix = "data/" + String(src || "");
+            XMLHttpRequest.prototype.open = function(method, url) {
+                this._pmzReqUrl = String(url || "");
+                return _open.apply(this, arguments);
+            };
             XMLHttpRequest.prototype.send = function() {
                 this.addEventListener("load", () => {
-                    if (this.status < 400 && !MAP_TEXT.off && typeof this.responseText === "string") { MAP_TEXT.src = src; MAP_TEXT.text = this.responseText; }
+                    if (this.status < 400 && !MAP_TEXT.off &&
+                        (!this.responseType || this.responseType === "text") &&
+                        typeof this._pmzReqUrl === "string" &&
+                        this._pmzReqUrl.replace(/\\/g, "/").split("?")[0].endsWith(expectSuffix) &&
+                        typeof this.responseText === "string") {
+                        MAP_TEXT.src = src;
+                        MAP_TEXT.text = this.responseText;
+                    }
                 });
                 return _send.apply(this, arguments);
             };
-            try { return _loadDataFile.apply(this, arguments); } finally { XMLHttpRequest.prototype.send = _send; }
+            try { return _loadDataFile.apply(this, arguments); }
+            finally { XMLHttpRequest.prototype.open = _open; XMLHttpRequest.prototype.send = _send; }
         };
     }
 // --- module: patches/src/common/map-events-cache.js ---
@@ -1691,17 +1779,32 @@
         window.Game_Variables && Game_Variables.prototype.setValue &&
         !Game_Map.prototype.requestRefresh._pmzDepIndex) {
 
-        const _origMeets = Game_Event.prototype.meetsConditions;
+        const stripComments = fn => String(fn || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
         const isStandardMeets = fn => {
-            if (fn === _origMeets) return true;
-            const s = String(fn);
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
             return s.includes("switch1Valid") && s.includes("switch2Valid") &&
                 s.includes("variableValid") && s.includes("selfSwitchValid") &&
                 s.includes("itemValid") && s.includes("actorValid") && s.length <= 1600;
         };
+        const isStandardEventRefresh = fn => {
+            if (fn === undefined) return true;
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
+            return s.includes("findProperPageIndex") && s.includes("setupPage") && s.length <= 600;
+        };
+        const isVanillaVarSet = fn => {
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 450) return false;
+            return s.includes("this._data") && s.includes("onChange");
+        };
 
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
+        let _depNoop = false;
 
         // Index state lives in a module-level WeakMap (Game_Map -> { ok, sw, vr, evLen }): nothing is attached to
         // $gameMap, so JsonEx never saves it and a save written by an older patch version cannot revive a stale {}.
@@ -1710,7 +1813,8 @@
         const rebuildIndex = map => {
             depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
             try {
-                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions) ||
+                    !isStandardEventRefresh(Game_Event.prototype.refresh)) return false;
                 const sw = new Set();
                 const vr = new Set();
                 const evs = map._events;
@@ -1755,6 +1859,7 @@
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
+            if (_depNoop) return;
             if (_depKind !== 0 && this._events) {
                 // a map restored from a save has no index yet (setupEvents did not run): build it on first use
                 let st = depState.get(this);
@@ -1775,28 +1880,33 @@
 
         const _origSwSet = Game_Switches.prototype.setValue;
         Game_Switches.prototype.setValue = function(switchId, value) {
-            const pk = _depKind, pid = _depId;
-            _depKind = 1; _depId = switchId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 1; _depId = switchId; _depNoop = false;
             try {
                 return _origSwSet.call(this, switchId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
 
         const _origVarSet = Game_Variables.prototype.setValue;
+        const _vanillaVarSet = isVanillaVarSet(_origVarSet);
         const _floorsNum = String(_origVarSet).includes("Math.floor");
         Game_Variables.prototype.setValue = function(variableId, value) {
+            let unchanged = false;
             if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
                 const nv = (_floorsNum && typeof value === "number") ? Math.floor(value) : value;
-                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) return;
+                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) {
+                    if (_vanillaVarSet) return;
+                    unchanged = true;
+                }
             }
-            const pk = _depKind, pid = _depId;
-            _depKind = 2; _depId = variableId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 2; _depId = variableId; _depNoop = unchanged;
             try {
                 return _origVarSet.call(this, variableId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
     }
@@ -1995,6 +2105,7 @@
             const R = Graphics._renderer, r = R && R.resolution;
             return r && r <= 0.9 && !window.PMZ_WIN_OFF ? r : 0;
         };
+        window._pmzWinScale = winScale;
         const scaled = b => b._pmzCS && b.__canvas && !b._pmzRaw;
         const pinTexture = (b, bt) => {   // game-size texture whatever PIXI recomputes
             if (!bt || bt._pmzPinned) return;
@@ -2429,7 +2540,8 @@
             const canReuseWinBmp = (b, w, h) => !!(
                 w > 0 && h > 0 && b && b instanceof Bitmap && !b._url && b.__canvas &&
                 (!b.__baseTexture || !b.__baseTexture._destroyed) &&
-                b.width === w && b.height === h
+                b.width === w && b.height === h &&
+                (b._pmzCS || 0) === (typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0)
             );
             const _reuseDrawers = {
                 _refreshBack: function(old) {
@@ -2512,7 +2624,7 @@
                 ["_refreshCursor", "_windowCursorSprite"]
             ]) {
                 const orig = WP[fn];
-                const reuseDraw = _reuseDrawers[fn];
+                const reuseDraw = (typeof _mvWinVanilla !== "undefined" && _mvWinVanilla[fn]) ? _reuseDrawers[fn] : null;
                 if (!orig) continue;
                 WP[fn] = function() {
                     const spr = this[sprKey];
@@ -2533,31 +2645,6 @@
                     return r;
                 };
             }
-        }
-        if (window.Scene_Base && Scene_Base.prototype.terminate && !Scene_Base.prototype.terminate._pmzWinClean) {
-            const _mvTerm = Scene_Base.prototype.terminate;
-            const freeWinTree = (node, depth) => {
-                if (!node || depth > 12) return;
-                if (node instanceof Window) {
-                    for (const k of ["_windowBackSprite", "_windowFrameSprite", "_windowCursorSprite"]) {
-                        const sp = node[k];
-                        if (sp && sp.bitmap) { releaseOwnBmp(sp.bitmap); sp.bitmap = null; }
-                    }
-                    if (node._windowContentsSprite && node._windowContentsSprite.bitmap) {
-                        releaseOwnBmp(node._windowContentsSprite.bitmap);
-                        node._windowContentsSprite.bitmap = null;
-                    }
-                }
-                const ch = node.children;
-                if (ch) for (let i = 0; i < ch.length; i++) freeWinTree(ch[i], depth + 1);
-            };
-            const wrappedTerm = function() {
-                const r = _mvTerm.apply(this, arguments);
-                try { freeWinTree(this, 0); } catch (e) {}
-                return r;
-            };
-            wrappedTerm._pmzWinClean = true;
-            Scene_Base.prototype.terminate = wrappedTerm;
         }
     }
 
@@ -2640,12 +2727,32 @@
         window.Game_Party && Game_Party.prototype.gainItem &&
         !Game_Party.prototype.gainItem._pmzNoopGuard) {
         const _gsSet = Game_Switches.prototype.setValue;
+        const _gsSrc = String(_gsSet || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const _vanillaGsSet = !/\.(?:call|apply)\s*\(/.test(_gsSrc) && _gsSrc.includes("this._data") && _gsSrc.includes("onChange") && _gsSrc.length <= 450;
+        let _gsNoopSuppress = false;
+        if (!_vanillaGsSet && window.Game_Map && Game_Map.prototype.requestRefresh && !Game_Map.prototype.requestRefresh._pmzSwNoop) {
+            const _gmRr = Game_Map.prototype.requestRefresh;
+            const _wrapRr = function() {
+                if (_gsNoopSuppress) return;
+                return _gmRr.apply(this, arguments);
+            };
+            _wrapRr._pmzSwNoop = true;
+            Game_Map.prototype.requestRefresh = _wrapRr;
+        }
         const wrappedGsSet = function(switchId, value) {
+            let unchanged = false;
             if (switchId > 0 && window.$dataSystem && switchId < $dataSystem.switches.length &&
                 Boolean(this._data[switchId]) === Boolean(value)) {
-                return;
+                if (_vanillaGsSet) return;
+                unchanged = true;
             }
-            return _gsSet.call(this, switchId, value);
+            const prevSup = _gsNoopSuppress;
+            _gsNoopSuppress = unchanged;
+            try {
+                return _gsSet.call(this, switchId, value);
+            } finally {
+                _gsNoopSuppress = prevSup;
+            }
         };
         wrappedGsSet._pmzNoopGuard = true;
         Game_Switches.prototype.setValue = wrappedGsSet;

@@ -10,30 +10,72 @@
     // On-demand ImageManager.loadPicture() when a picture is actually shown still runs normally.
     const llBootPreload = typeof window !== "undefined" && window.process && process.env && process.env.POCKETMZ_LL_BOOT_PRELOAD === "1";
     if ((hasPlugin("LL_StandingPictureMV") || hasPlugin("LL_StandingPicture")) && !llBootPreload) {
-        if (window.PluginManager && PluginManager._parameters) {
-            for (const k of Object.keys(PluginManager._parameters)) {
-                if (/^ll_standingpicture(?:mv)?$/i.test(k)) {
-                    const p = PluginManager._parameters[k];
-                    if (p && typeof p === "object") p.catheBootPicture = "false";
+        const llPicSet = new Set();
+        const addLlName = v => {
+            if (typeof v !== "string") return;
+            const s = v.trim();
+            if (s) llPicSet.add(s);
+        };
+        const parseLlPictures = raw => {
+            if (!raw) return;
+            let arr = raw;
+            if (typeof arr === "string") {
+                try { arr = JSON.parse(arr); } catch (_) { return; }
+            }
+            if (!Array.isArray(arr)) return;
+            for (const item of arr) {
+                let obj = item;
+                if (typeof obj === "string") {
+                    try { obj = JSON.parse(obj); } catch (_) { addLlName(obj); continue; }
+                }
+                if (obj && typeof obj === "object") {
+                    addLlName(obj.imageName);
+                    addLlName(obj.fileName);
+                    addLlName(obj.pictureName);
+                    addLlName(obj.image);
                 }
             }
+        };
+        const inspectParams = p => {
+            if (!p || typeof p !== "object") return;
+            p.catheBootPicture = "false";
+            for (const pk of Object.keys(p)) {
+                if (/^sPictures/i.test(pk)) parseLlPictures(p[pk]);
+            }
+        };
+        if (window.PluginManager && PluginManager._parameters) {
+            for (const k of Object.keys(PluginManager._parameters)) {
+                if (/^ll_standingpicture(?:mv)?$/i.test(k)) inspectParams(PluginManager._parameters[k]);
+            }
         }
+        if (Array.isArray(window.$plugins)) {
+            for (const pl of window.$plugins) {
+                if (pl && /^ll_standingpicture(?:mv)?$/i.test(pl.name || "")) inspectParams(pl.parameters);
+            }
+        }
+        const makeEmptyBmp = () => {
+            if (window.ImageManager) {
+                if (ImageManager._emptyBitmap) return ImageManager._emptyBitmap;
+                if (typeof ImageManager.loadEmptyBitmap === "function") return ImageManager.loadEmptyBitmap();
+            }
+            if (window.Bitmap) return new Bitmap(1, 1);
+            return null;
+        };
         const wrapBootLoad = (holder, key) => {
             if (!holder || typeof holder[key] !== "function" || holder[key]._pmzLlGuarded) return;
             const orig = holder[key];
             holder[key] = function() {
-                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function") {
+                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function" || llPicSet.size === 0) {
                     return orig.apply(this, arguments);
                 }
                 const origLoadPic = ImageManager.loadPicture;
-                ImageManager.loadPicture = function() {
-                    return {
-                        isReady: () => true,
-                        isError: () => false,
-                        width: 0,
-                        height: 0,
-                        addLoadListener: fn => { if (typeof fn === "function") fn(this); },
-                    };
+                ImageManager.loadPicture = function(filename) {
+                    const keyName = typeof filename === "string" ? filename.trim() : "";
+                    if (keyName && llPicSet.has(keyName)) {
+                        const empty = makeEmptyBmp();
+                        if (empty) return empty;
+                    }
+                    return origLoadPic.apply(this, arguments);
                 };
                 try {
                     return orig.apply(this, arguments);

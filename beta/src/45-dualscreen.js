@@ -116,7 +116,6 @@ const dualState = {
   d2MaskTopUntilReady: false,
   d2TopReadyForPresent: false,
   lastSceneName: '',
-  speedHooked: false,
   sysKeyDown: { back: false, menu: false },
 };
 
@@ -188,24 +187,22 @@ if (DUAL_ENABLED) {
   dualSetTopBacklight(true, true);
 }
 
-function dualHookSpeed() {
-  if (!dualState.active || dualState.speedHooked) return;
-  if (typeof SceneManager !== 'undefined' && typeof SceneManager.updateMain === 'function') {
-    const orig = SceneManager.updateMain;
-    if (!orig._pmzDualSpeed) {
-      SceneManager.updateMain = function () {
-        const res = orig.apply(this, arguments);
-        if (dualState.speed > 1 && !isMenuOpen() && dualState.mode !== 'D1') {
-          for (let i = 1; i < dualState.speed; i++) {
-            try { orig.apply(this, arguments); } catch (e) { break; }
-          }
-        }
-        return res;
-      };
-      SceneManager.updateMain._pmzDualSpeed = true;
-    }
-    dualState.speedHooked = true;
+function dualGetSpeed() {
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  if (cheatsApi && typeof cheatsApi.getSpeed === 'function') return cheatsApi.getSpeed();
+  return dualState.speed || 1;
+}
+
+function dualSetSpeed(next) {
+  const v = Math.max(1, Math.min(4, Number(next) || 1));
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  if (cheatsApi && typeof cheatsApi.setSpeed === 'function') {
+    cheatsApi.setSpeed(v);
+    dualState.speed = typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : v;
+    return dualState.speed;
   }
+  dualState.speed = v;
+  return v;
 }
 
 function dualCanOpenGameMenu() {
@@ -735,10 +732,9 @@ function dualTriggerQuickA(idx) {
   const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
   if (!cheatsApi) return;
   if (idx === 0) {
-    const cur = typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : 1;
+    const cur = dualGetSpeed();
     const next = cur >= 4 ? 1 : cur + 1;
-    if (typeof cheatsApi.setSpeed === 'function') cheatsApi.setSpeed(next);
-    dualState.speed = next;
+    dualSetSpeed(next);
   } else if (idx === 1) {
     const msgApi = globalThis.PMZ_MSG_ASSIST || (globalThis.window && globalThis.window.PMZ_MSG_ASSIST);
     if (msgApi && typeof msgApi.cycleMode === 'function') {
@@ -772,8 +768,9 @@ function dualTriggerButtonA(idx) {
   } else if (idx === 2) {
     dualSetMode('B');
   } else if (idx === 3) {
-    dualHookSpeed();
-    dualState.speed = dualState.speed === 1 ? 2 : (dualState.speed === 2 ? 3 : 1);
+    const cur = dualGetSpeed();
+    const next = cur === 1 ? 2 : (cur === 2 ? 3 : 1);
+    dualSetSpeed(next);
     dualState.dirty = true;
     dualState.forceFrames = 3;
   } else if (idx === 4) {
@@ -1776,16 +1773,17 @@ function dualRedrawCanvas() {
     ctx.textAlign = 'left';
   }
 
+  const curSpd = dualGetSpeed();
   const labels = [
     '菜单',
     '游戏菜单',
     '切下屏',
-    '加速: ' + dualState.speed + 'x',
+    '加速: ' + curSpd + 'x',
     '息屏',
   ];
   for (let i = 0; i < DUAL_BTN_COUNT; i++) {
     const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
-    const active = (dualState.btnHover === i) || (i === 3 && dualState.speed > 1) || (i === 1 && dualState.hasBotFreeze);
+    const active = (dualState.btnHover === i) || (i === 3 && curSpd > 1) || (i === 1 && dualState.hasBotFreeze);
     ctx.fillStyle = active ? '#284574' : '#1b2433';
     ctx.fillRect(bx, DUAL_BAR_Y, DUAL_BTN_W, DUAL_BAR_H);
     ctx.strokeStyle = active ? '#5c9eff' : '#334157';
@@ -1925,7 +1923,6 @@ function dualPresent(frameDrew) {
   if (!gl) return;
   const canCapture = (frameDrew === undefined) ? true : !!frameDrew;
   try {
-    dualHookSpeed();
     if (!dualEnsureGL()) return;
 
     const st = dualSaveGLState(gl);

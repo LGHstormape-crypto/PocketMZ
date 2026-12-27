@@ -85,7 +85,7 @@
                 if (typeof vv === "string") initStr = vv;
             }
             if (window.Input && Input.form_mode) Input.form_mode = false;
-            pendingIf = { actorId: 0, varId, okSw: 0, origName: initStr, varOnly: true, val: initStr };
+            pendingIf = { actorId: 0, varId, okSw: Number(a.if_switch_id || okSw || 0), origName: initStr, varOnly: true, val: initStr };
             SceneManager.push(Scene_Name);
             SceneManager.prepareNextScene(0, maxLen);
         };

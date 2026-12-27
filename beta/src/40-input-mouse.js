@@ -672,10 +672,14 @@ async function bootIndexHtml() {
     let css = ''; try { css = vfs.readFileSync(resolvePath(href), 'utf8'); } catch (e) { log('index.html: stylesheet ' + href + ' not readable'); continue; }
     const dir = path.dirname(resolvePath(href));
     for (const m of css.matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
-      const fam = /font-family\s*:\s*([^;]+)/i.exec(m[1]), src = /url\(\s*(['"]?)(.*?)\1\s*\)/i.exec(m[1]);
+      const fam = /font-family\s*:\s*([^;]+)/i.exec(m[1]), src = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/i.exec(m[1]);
       if (!fam || !src) continue;
-      const file = path.isAbsolute(src[2]) ? src[2] : path.join(dir, decodeURI(src[2].split('?')[0]));
-      try { const f = new FakeFontFace(fam[1], 'url(' + file + ')'); document.fonts.add(f); await f.load(); log('font ' + f.family + ' <- ' + path.basename(file)); }
+      const rawPart = (src[1] !== undefined ? src[1] : (src[2] !== undefined ? src[2] : (src[3] || '').trim())).replace(/\\/g, '/').split('?')[0];
+      let dec = rawPart;
+      try { dec = decodeURIComponent(rawPart); } catch (_) { try { dec = decodeURI(rawPart); } catch (_2) {} }
+      const absFile = path.isAbsolute(dec) ? dec : path.join(dir, dec);
+      const file = vfs.resolvePath(absFile);
+      try { const f = new FakeFontFace(fam[1], 'url("' + file.replace(/"/g, '\\"') + '")', { _resolvedPath: file }); document.fonts.add(f); await f.load(); log('font ' + f.family + ' <- ' + path.basename(file)); }
       catch (e) { log('font ' + fam[1].trim() + ' failed: ' + (e && e.message)); }
     }
   }

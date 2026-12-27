@@ -219,7 +219,9 @@
                     out.writeUInt32LE(plan.keyCount >>> 0, 36);
                     for (let i = 0; i < hdr.frames; i++) out.writeFloatLE(Number(delayTimes[i]) || 0, delaysOff + i * 4);
                     for (let k = 0; k < plan.keyCount; k++) Buffer.from(keyBuffers[k].buffer, keyBuffers[k].byteOffset, plan.perFrame).copy(out, pxOff + k * plan.perFrame);
-                    const tmp = p + ".tmp." + process.pid;
+                    let tmpSeq = (saveApngToDiskCache._seq || 0) + 1;
+                    saveApngToDiskCache._seq = tmpSeq;
+                    const tmp = p + ".tmp." + process.pid + "." + tmpSeq;
                     apngDiskCache.fs.promises.mkdir(apngDiskCache.dir, { recursive: true })
                         .then(() => apngDiskCache.fs.promises.writeFile(tmp, out))
                         .then(() => apngDiskCache.fs.promises.rename(tmp, p))
@@ -348,6 +350,18 @@
         // 2. Downgrade CachePolicy=2 -> 1 and enforce bounded LRU on cached sprites
         const lruOrder = [];   // [{ loader, name, bytes }]
         let lruBytes = 0;
+        const patchedLoaders = new Set();
+        const isCachedApngSprite = sp => {
+            if (!sp) return false;
+            for (const loader of patchedLoaders) {
+                const c = loader && loader._spriteCache;
+                if (!c) continue;
+                for (const k of Object.keys(c)) {
+                    if (c[k] === sp) return true;
+                }
+            }
+            return !!(sp.pixiApngOption && sp.pixiApngOption.CachePolicy !== 0 && sp.pixiApngOption.CachePolicy !== undefined);
+        };
 
         const touchLru = (loader, name, sp) => {
             const bytes = apngBytes(sp);
@@ -384,6 +398,7 @@
         const patchLoader = loader => {
             if (!loader || loader._pmzPatched) return;
             loader._pmzPatched = true;
+            patchedLoaders.add(loader);
             if (loader._cachePolicy) {
                 for (const k of Object.keys(loader._cachePolicy)) {
                     if (loader._cachePolicy[k] === 2) loader._cachePolicy[k] = 1;
@@ -394,6 +409,11 @@
                 const cached = this._spriteCache && this._spriteCache[name];
                 if (cached && (!cached.pixiApng || !Array.isArray(cached.pixiApng.textures) || cached.pixiApng.textures.length === 0)) {
                     delete this._spriteCache[name];
+                    const oldIdx = lruOrder.findIndex(e => e.loader === this && e.name === name);
+                    if (oldIdx >= 0) {
+                        lruBytes -= lruOrder[oldIdx].bytes;
+                        lruOrder.splice(oldIdx, 1);
+                    }
                 }
                 const sp = origCreate(name);
                 if (sp && this._isNeedCache(name) && this._spriteCache && this._spriteCache[name] === sp) {
@@ -429,7 +449,15 @@
             Sprite.prototype.destroyApng = function() {
                 const sp = this._apngSprite;
                 origDestroy.apply(this, arguments);
-                if (sp) releaseApngSprite(sp);
+                if (sp) {
+                    if (isCachedApngSprite(sp)) {
+                        if (sp.pixiApng && typeof sp.pixiApng.stop === "function") {
+                            try { sp.pixiApng.stop(); } catch (e) {}
+                        }
+                    } else {
+                        releaseApngSprite(sp);
+                    }
+                }
             };
         }
     }

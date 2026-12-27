@@ -201,20 +201,22 @@ class FakeMedia extends FakeElement {
       if (b && b._data) srcArg = b._data;
     } else {
       let p = resolvePath(raw);
-      if (!fs.existsSync(p)) {
+      if (!vfs.existsSync(p)) {
         const alt = p.replace(/\.webm$/i, '.mp4');
         const alt2 = p.replace(/\.mp4$/i, '.webm');
-        if (alt !== p && fs.existsSync(alt)) p = alt;
-        else if (alt2 !== p && fs.existsSync(alt2)) p = alt2;
+        if (alt !== p && vfs.existsSync(alt)) p = alt;
+        else if (alt2 !== p && vfs.existsSync(alt2)) p = alt2;
       }
-      if (fs.existsSync(p)) srcArg = p;
+      if (vfs.existsSync(p)) srcArg = vfs.resolvePath(p);
     }
     if (!srcArg) {
       log('VIDEO missing:', raw);
       setImmediate(() => fire(this, 'error'));
       return;
     }
-    const maxW = (glInfo && glInfo.drawableWidth) || 640, maxH = (glInfo && glInfo.drawableHeight) || 480;
+    const vReg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+    const maxW = (vReg && vReg.width) || (glInfo && glInfo.drawableWidth) || 640;
+    const maxH = (vReg && vReg.height) || (glInfo && glInfo.drawableHeight) || 480;
     const r = pmz.vidOpen(srcArg, maxW, maxH);
     if (!r || r.error || !r.id) {
       log('VIDEO open failed:', raw, r && r.error);
@@ -363,17 +365,21 @@ class FakeImage extends FakeElement {
       } else { warnOnce('unsupported image format (' + (data && data.length >= 4 ? 'magic ' + Buffer.from(data.buffer, data.byteOffset, 4).toString('hex') : 'empty') + ', only png/jpg/webp/gif): ' + String(this._src).slice(0, 60)); pix = { width: 1, height: 1, data: new Uint8Array(4) }; }
       this._pix = pix; this.width = this.naturalWidth = pix.width; this.height = this.naturalHeight = pix.height;
       if (pix.frames && pix.frames.length > 1) {
+        const selfRef = new WeakRef(this);
+        const frames = pix.frames;
+        const w = pix.width, h = pix.height;
         let fi = 0;
         const step = () => {
-          if (!this._pix || this._pix.frames !== pix.frames) return;
-          fi = (fi + 1) % pix.frames.length;
-          c2d.dropImageSurface(this);
-          this._pix = { width: pix.width, height: pix.height, data: pix.frames[fi].data, frames: pix.frames };
-          const t = setTimeout(step, Math.max(16, pix.frames[fi].delayMs || 100));
+          const self = selfRef.deref();
+          if (!self || !self._pix || self._pix.frames !== frames) return;
+          fi = (fi + 1) % frames.length;
+          c2d.dropImageSurface(self);
+          self._pix = { width: w, height: h, data: frames[fi].data, frames };
+          const t = setTimeout(step, Math.max(16, frames[fi].delayMs || 100));
           if (t.unref) t.unref();
-          this._animTimer = t;
+          self._animTimer = t;
         };
-        const t = setTimeout(step, Math.max(16, pix.frames[0].delayMs || 100));
+        const t = setTimeout(step, Math.max(16, frames[0].delayMs || 100));
         if (t.unref) t.unref();
         this._animTimer = t;
       }
@@ -427,9 +433,11 @@ function readFileWithAudioFallback(p, cb) {
     if (!e || e.code !== 'ENOENT') return cb(e, d);
     let alts = null;
     if (/\.ogg$/i.test(p)) alts = [p.slice(0, -4) + '.m4a', p.slice(0, -4) + '.mp3', p.slice(0, -4) + '.wav'];
-    else if (/\.rpgmvo$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvm'];
+    else if (/\.ogg_$/i.test(p)) alts = [p.slice(0, -5) + '.m4a_', p.slice(0, -5) + '.ogg', p.slice(0, -5) + '.m4a'];
+    else if (/\.m4a_$/i.test(p)) alts = [p.slice(0, -5) + '.ogg_', p.slice(0, -5) + '.ogg', p.slice(0, -5) + '.m4a'];
+    else if (/\.rpgmvo$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvm', p.slice(0, -7) + '.ogg'];
     else if (/\.m4a$/i.test(p)) alts = [p.slice(0, -4) + '.ogg'];
-    else if (/\.rpgmvm$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvo'];
+    else if (/\.rpgmvm$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvo', p.slice(0, -7) + '.ogg'];
     if (alts) {
       for (const a of alts) { if (vfs.existsSync(a)) return vfsReadQueued(a, cb); }
     }
@@ -444,7 +452,14 @@ class FakeXHR {
   send() {
     if (MEDIA_UNSUPPORTED.test(String(this._url))) compat('media-file', String(this._url).slice(0, 80));
     readFileWithAudioFallback(resolvePath(this._url), (e, d) => {
-      if (e) { if (/(^|\/)(audio|movies)\//.test(String(this._url))) warnOnce('missing ' + (/(^|\/)movies\//.test(String(this._url)) ? 'movie' : 'audio') + ' file: ' + decodeURI(String(this._url)).slice(-70)); this.status = 404; this.readyState = 4; fire(this, 'readystatechange'); fire(this, 'error'); return; }
+      if (e) {
+        if (/(^|\/)(audio|movies)\//.test(String(this._url))) {
+          let disp = String(this._url);
+          try { disp = decodeURI(disp); } catch (_) {}
+          warnOnce('missing ' + (/(^|\/)movies\//.test(String(this._url)) ? 'movie' : 'audio') + ' file: ' + disp.slice(-70));
+        }
+        this.status = 404; this.readyState = 4; fire(this, 'readystatechange'); fire(this, 'error'); return;
+      }
       this.status = 200; this.readyState = 4;
       if (this.responseType === 'arraybuffer') this.response = d.buffer.slice(d.byteOffset, d.byteOffset + d.length);
       else {

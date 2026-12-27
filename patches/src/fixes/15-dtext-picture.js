@@ -59,12 +59,41 @@
             return false;
         };
 
+        const HAS_ESCAPE = /\\|\x1b/;
+        const resolveRenderedDText = (pic, info) => {
+            if (pic && typeof pic.getDText === "function") {
+                try {
+                    const t = pic.getDText();
+                    if (t !== undefined && t !== null) return { text: String(t), dynamic: false };
+                } catch (_) {}
+            }
+            if (pic && typeof pic._dTextValue === "string") {
+                return { text: pic._dTextValue, dynamic: false };
+            }
+            const raw = info && info.value !== undefined && info.value !== null ? String(info.value) : "";
+            if (!HAS_ESCAPE.test(raw)) return { text: raw, dynamic: false };
+            try {
+                let hw = window.SceneManager && typeof SceneManager.getHiddenWindow === "function"
+                    ? SceneManager.getHiddenWindow() : null;
+                if (!hw && window.Window_Base && Window_Base.prototype && typeof Window_Base.prototype.convertEscapeCharacters === "function") {
+                    hw = Window_Base.prototype;
+                }
+                if (hw && typeof hw.convertEscapeCharacters === "function") {
+                    const expanded = String(hw.convertEscapeCharacters(raw));
+                    if (expanded !== raw || !/\\(?:[VNPG]\[\d+\]|G)/i.test(expanded)) {
+                        return { text: expanded, dynamic: false };
+                    }
+                }
+            } catch (_) {}
+            return { text: raw, dynamic: true };
+        };
+
         const _gpShow = Game_Picture.prototype.show;
         Game_Picture.prototype.show = function() {
             const r = _gpShow.apply(this, arguments);
             if (this.dTextInfo) {
-                const rendered = typeof this.getDText === "function" ? this.getDText() : this.dTextInfo.value;
-                this._name = dtextKey(this.dTextInfo, rendered);
+                const res = resolveRenderedDText(this, this.dTextInfo);
+                if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
             }
             return r;
         };
@@ -72,7 +101,10 @@
             const _gpUpdDt = Game_Picture.prototype.updateDTextVariable;
             Game_Picture.prototype.updateDTextVariable = function() {
                 const r = _gpUpdDt.apply(this, arguments);
-                if (this.dTextInfo) this._name = dtextKey(this.dTextInfo, this.dTextInfo.value);
+                if (this.dTextInfo) {
+                    const res = resolveRenderedDText(this, this.dTextInfo);
+                    if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
+                }
                 return r;
             };
         }
@@ -81,8 +113,8 @@
             Game_Picture.prototype.updateDText = function() {
                 const r = _gpUpdDtMz.apply(this, arguments);
                 if (this.dTextInfo) {
-                    const rendered = typeof this.getDText === "function" ? this.getDText() : this._dTextValue;
-                    this._name = dtextKey(this.dTextInfo, rendered);
+                    const res = resolveRenderedDText(this, this.dTextInfo);
+                    if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
                 }
                 return r;
             };
@@ -97,8 +129,16 @@
             const info = this.dTextInfo;
             if (!info) return _makeDyn.apply(this, arguments);
             const pic = typeof this.picture === "function" ? this.picture() : null;
-            const rendered = (pic && typeof pic.getDText === "function") ? pic.getDText() : info.value;
-            const key = dtextKey(info, rendered);
+            const res = resolveRenderedDText(pic, info);
+            if (res.dynamic) {
+                const r = _makeDyn.apply(this, arguments);
+                if (hasCanvas(this.bitmap)) {
+                    this.bitmap._pmzDText = true;
+                    this.bitmap._pmzDTextCached = false;
+                }
+                return r;
+            }
+            const key = dtextKey(info, res.text);
             const cached = cache.get(key);
             if (cached && hasCanvas(cached)) {
                 cache.delete(key);

@@ -422,10 +422,10 @@ function testPostPresentOverlayOrderAndFbo0() {
   const loopSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '10-window-loop-probe.js'), 'utf8');
   const globalsSrc = fs.readFileSync(path.join(REPO, 'beta', 'src', '30-scripts-globals.js'), 'utf8');
 
-  // Verify 10-window-loop-probe.js calls overlayFrame AFTER pp.present() for BOTH DS and single-screen when ppActive is true
-  assert.ok(/if\s*\(\s*!ppActive\s*\)\s*\{\s*try\s*\{\s*ovSwapped\s*=\s*!!overlayFrame\(drew,\s*tStart\)/.test(loopSrc),
+  // Verify 10-window-loop-probe.js calls overlayFrame AFTER pp.present() (and fullscreen video) for BOTH DS and single-screen when ppActive is true
+  assert.ok(/if\s*\(\s*!ppActive(?:\s*&&\s*!hasFsVid)?\s*\)\s*\{\s*try\s*\{\s*ovSwapped\s*=\s*!!overlayFrame\(drew,\s*tStart\)/.test(loopSrc),
     '10-window-loop-probe must skip pre-present overlayFrame when ppActive is true');
-  assert.ok(/if\s*\(\s*ppActive\s*\)\s*pp\.present\(\);\s*if\s*\(\s*ppActive\s*\)\s*\{[\s\S]*?overlayFrame\(drew,\s*tStart,\s*true\)/.test(loopSrc),
+  assert.ok(/if\s*\(\s*ppActive\s*\)\s*pp\.present\(\);\s*(?:if\s*\(\s*hasFsVid\s*\)\s*drawFullscreenVideo\(fsVid\);\s*)?if\s*\(\s*ppActive(?:\s*\|\|\s*hasFsVid)?\s*\)\s*\{[\s\S]*?overlayFrame\(drew,\s*tStart,\s*true\)/.test(loopSrc),
     '10-window-loop-probe must run pp.present() before overlayFrame(drew, tStart, true) for all ppActive modes (even when !drew)');
 
   const pmz = makePmzTracker();

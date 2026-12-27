@@ -161,7 +161,8 @@
             const canReuseWinBmp = (b, w, h) => !!(
                 w > 0 && h > 0 && b && b instanceof Bitmap && !b._url && b.__canvas &&
                 (!b.__baseTexture || !b.__baseTexture._destroyed) &&
-                b.width === w && b.height === h
+                b.width === w && b.height === h &&
+                (b._pmzCS || 0) === (typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0)
             );
             const _reuseDrawers = {
                 _refreshBack: function(old) {
@@ -244,7 +245,7 @@
                 ["_refreshCursor", "_windowCursorSprite"]
             ]) {
                 const orig = WP[fn];
-                const reuseDraw = _reuseDrawers[fn];
+                const reuseDraw = (typeof _mvWinVanilla !== "undefined" && _mvWinVanilla[fn]) ? _reuseDrawers[fn] : null;
                 if (!orig) continue;
                 WP[fn] = function() {
                     const spr = this[sprKey];
@@ -265,31 +266,6 @@
                     return r;
                 };
             }
-        }
-        if (window.Scene_Base && Scene_Base.prototype.terminate && !Scene_Base.prototype.terminate._pmzWinClean) {
-            const _mvTerm = Scene_Base.prototype.terminate;
-            const freeWinTree = (node, depth) => {
-                if (!node || depth > 12) return;
-                if (node instanceof Window) {
-                    for (const k of ["_windowBackSprite", "_windowFrameSprite", "_windowCursorSprite"]) {
-                        const sp = node[k];
-                        if (sp && sp.bitmap) { releaseOwnBmp(sp.bitmap); sp.bitmap = null; }
-                    }
-                    if (node._windowContentsSprite && node._windowContentsSprite.bitmap) {
-                        releaseOwnBmp(node._windowContentsSprite.bitmap);
-                        node._windowContentsSprite.bitmap = null;
-                    }
-                }
-                const ch = node.children;
-                if (ch) for (let i = 0; i < ch.length; i++) freeWinTree(ch[i], depth + 1);
-            };
-            const wrappedTerm = function() {
-                const r = _mvTerm.apply(this, arguments);
-                try { freeWinTree(this, 0); } catch (e) {}
-                return r;
-            };
-            wrappedTerm._pmzWinClean = true;
-            Scene_Base.prototype.terminate = wrappedTerm;
         }
     }
 
@@ -372,12 +348,32 @@
         window.Game_Party && Game_Party.prototype.gainItem &&
         !Game_Party.prototype.gainItem._pmzNoopGuard) {
         const _gsSet = Game_Switches.prototype.setValue;
+        const _gsSrc = String(_gsSet || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const _vanillaGsSet = !/\.(?:call|apply)\s*\(/.test(_gsSrc) && _gsSrc.includes("this._data") && _gsSrc.includes("onChange") && _gsSrc.length <= 450;
+        let _gsNoopSuppress = false;
+        if (!_vanillaGsSet && window.Game_Map && Game_Map.prototype.requestRefresh && !Game_Map.prototype.requestRefresh._pmzSwNoop) {
+            const _gmRr = Game_Map.prototype.requestRefresh;
+            const _wrapRr = function() {
+                if (_gsNoopSuppress) return;
+                return _gmRr.apply(this, arguments);
+            };
+            _wrapRr._pmzSwNoop = true;
+            Game_Map.prototype.requestRefresh = _wrapRr;
+        }
         const wrappedGsSet = function(switchId, value) {
+            let unchanged = false;
             if (switchId > 0 && window.$dataSystem && switchId < $dataSystem.switches.length &&
                 Boolean(this._data[switchId]) === Boolean(value)) {
-                return;
+                if (_vanillaGsSet) return;
+                unchanged = true;
             }
-            return _gsSet.call(this, switchId, value);
+            const prevSup = _gsNoopSuppress;
+            _gsNoopSuppress = unchanged;
+            try {
+                return _gsSet.call(this, switchId, value);
+            } finally {
+                _gsNoopSuppress = prevSup;
+            }
         };
         wrappedGsSet._pmzNoopGuard = true;
         Game_Switches.prototype.setValue = wrappedGsSet;

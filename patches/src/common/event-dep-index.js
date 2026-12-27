@@ -6,17 +6,32 @@
         window.Game_Variables && Game_Variables.prototype.setValue &&
         !Game_Map.prototype.requestRefresh._pmzDepIndex) {
 
-        const _origMeets = Game_Event.prototype.meetsConditions;
+        const stripComments = fn => String(fn || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
         const isStandardMeets = fn => {
-            if (fn === _origMeets) return true;
-            const s = String(fn);
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
             return s.includes("switch1Valid") && s.includes("switch2Valid") &&
                 s.includes("variableValid") && s.includes("selfSwitchValid") &&
                 s.includes("itemValid") && s.includes("actorValid") && s.length <= 1600;
         };
+        const isStandardEventRefresh = fn => {
+            if (fn === undefined) return true;
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
+            return s.includes("findProperPageIndex") && s.includes("setupPage") && s.length <= 600;
+        };
+        const isVanillaVarSet = fn => {
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 450) return false;
+            return s.includes("this._data") && s.includes("onChange");
+        };
 
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
+        let _depNoop = false;
 
         // Index state lives in a module-level WeakMap (Game_Map -> { ok, sw, vr, evLen }): nothing is attached to
         // $gameMap, so JsonEx never saves it and a save written by an older patch version cannot revive a stale {}.
@@ -25,7 +40,8 @@
         const rebuildIndex = map => {
             depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
             try {
-                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions) ||
+                    !isStandardEventRefresh(Game_Event.prototype.refresh)) return false;
                 const sw = new Set();
                 const vr = new Set();
                 const evs = map._events;
@@ -70,6 +86,7 @@
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
+            if (_depNoop) return;
             if (_depKind !== 0 && this._events) {
                 // a map restored from a save has no index yet (setupEvents did not run): build it on first use
                 let st = depState.get(this);
@@ -90,28 +107,33 @@
 
         const _origSwSet = Game_Switches.prototype.setValue;
         Game_Switches.prototype.setValue = function(switchId, value) {
-            const pk = _depKind, pid = _depId;
-            _depKind = 1; _depId = switchId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 1; _depId = switchId; _depNoop = false;
             try {
                 return _origSwSet.call(this, switchId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
 
         const _origVarSet = Game_Variables.prototype.setValue;
+        const _vanillaVarSet = isVanillaVarSet(_origVarSet);
         const _floorsNum = String(_origVarSet).includes("Math.floor");
         Game_Variables.prototype.setValue = function(variableId, value) {
+            let unchanged = false;
             if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
                 const nv = (_floorsNum && typeof value === "number") ? Math.floor(value) : value;
-                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) return;
+                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) {
+                    if (_vanillaVarSet) return;
+                    unchanged = true;
+                }
             }
-            const pk = _depKind, pid = _depId;
-            _depKind = 2; _depId = variableId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 2; _depId = variableId; _depNoop = unchanged;
             try {
                 return _origVarSet.call(this, variableId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
     }

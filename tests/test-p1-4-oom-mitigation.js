@@ -132,9 +132,11 @@ function testPluginFixesLlStandingPicture() {
   let sysLoaded = 0;
   let picLoaded = [];
 
+  const emptyBmp = { isReady: () => true, isError: () => false, width: 1, height: 1, baseTexture: {}, addLoadListener(fn) { if (typeof fn === 'function') fn(this); } };
   const ImageManager = {
     loadSystem: (name) => { sysLoaded++; return { isReady: () => true, name }; },
     loadPicture: (name) => { picLoaded.push(name); return { isReady: () => true, name }; },
+    loadEmptyBitmap: () => emptyBmp,
   };
 
   function Scene_Boot() {}
@@ -146,6 +148,7 @@ function testPluginFixesLlStandingPicture() {
   };
 
   // Simulate LL_StandingPictureMV hooking Scene_Boot.loadSystemImages with 585 pictures
+  const sPictures = JSON.stringify(Array.from({ length: 585 }, (_, i) => JSON.stringify({ id: String(i + 1), imageName: 'standing_' + i })));
   const _origBootLoad = Scene_Boot.loadSystemImages;
   Scene_Boot.loadSystemImages = function() {
     _origBootLoad.call(this);
@@ -158,8 +161,8 @@ function testPluginFixesLlStandingPicture() {
     console,
     process: { env: {} },
     Utils: { RPGMAKER_NAME: 'MV' },
-    $plugins: [{ name: 'LL_StandingPictureMV', status: true, parameters: { catheBootPicture: 'true' } }],
-    PluginManager: { _parameters: { ll_standingpicturemv: { catheBootPicture: 'true' } } },
+    $plugins: [{ name: 'LL_StandingPictureMV', status: true, parameters: { catheBootPicture: 'true', sPictures } }],
+    PluginManager: { _parameters: { ll_standingpicturemv: { catheBootPicture: 'true', sPictures } } },
     ImageManager,
     Scene_Boot,
     window: null,

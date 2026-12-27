@@ -42,6 +42,191 @@ function createMainGL(canvas, attrs, probe) {
   log('WebGL context created for ' + canvas.width + 'x' + canvas.height + ' canvas, window ' + glInfo.drawableWidth + 'x' + glInfo.drawableHeight + ', attrs ' + JSON.stringify(attrs) + ', caps ' + JSON.stringify(gl.caps));
   return mainGL;
 }
+let vidGl = null;
+function vidEnsureGL(gl) {
+  if (vidGl && vidGl.prog) return vidGl;
+  if (!pmz || typeof pmz.createProgram !== 'function') return null;
+  const vsSrc = 'attribute vec2 aPos; uniform vec4 uRect; varying vec2 vUv; void main() { vUv = aPos; gl_Position = vec4(uRect.x + aPos.x * uRect.z, uRect.y + aPos.y * uRect.w, 0.0, 1.0); }';
+  const fsSrc = 'precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main() { gl_FragColor = texture2D(uTex, vUv); }';
+  const vs = pmz.createShader(0x8B31);
+  pmz.shaderSource(vs, vsSrc);
+  pmz.compileShader(vs);
+  if (!pmz.getShaderParameter(vs, 0x8B81)) { try { pmz.deleteShader(vs); } catch (_) {} return null; }
+  const fs = pmz.createShader(0x8B30);
+  pmz.shaderSource(fs, fsSrc);
+  pmz.compileShader(fs);
+  if (!pmz.getShaderParameter(fs, 0x8B81)) { try { pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {} return null; }
+  const prog = pmz.createProgram();
+  pmz.attachShader(prog, vs);
+  pmz.attachShader(prog, fs);
+  if (typeof pmz.bindAttribLocation === 'function') pmz.bindAttribLocation(prog, 0, 'aPos');
+  pmz.linkProgram(prog);
+  if (!pmz.getProgramParameter(prog, 0x8B82)) {
+    try { pmz.deleteProgram(prog); pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {}
+    return null;
+  }
+  const uRect = pmz.getUniformLocation(prog, 'uRect');
+  const uTex = pmz.getUniformLocation(prog, 'uTex');
+  const useVao = !!(gl && gl._hasVao && typeof pmz.createVertexArray === 'function' && typeof pmz.bindVertexArray === 'function');
+  const prevAb = gl && gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+  let prevVaoId = 0;
+  if (useVao) {
+    prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+    if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+      try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+  }
+  let vao = 0;
+  if (useVao) {
+    vao = pmz.createVertexArray();
+    pmz.bindVertexArray(vao);
+  }
+  const vbo = pmz.createBuffer();
+  pmz.bindBuffer(0x8892, vbo);
+  pmz.bufferData(0x8892, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), 0x88E4);
+  if (vao) {
+    pmz.enableVertexAttribArray(0);
+    pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+    pmz.bindVertexArray(prevVaoId);
+  }
+  pmz.bindBuffer(0x8892, prevAb);
+  const prevAct = gl ? (gl._activeUnit || 0) : 0;
+  pmz.activeTexture(0x84C0);
+  const prevTex0 = gl && gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+  const tex = pmz.createTexture();
+  pmz.bindTexture(0x0DE1, tex);
+  pmz.texParameteri(0x0DE1, 0x2801, 0x2601);
+  pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
+  pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
+  pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
+  pmz.bindTexture(0x0DE1, prevTex0);
+  if (prevAct !== 0) pmz.activeTexture(0x84C0 + prevAct);
+  vidGl = { vs, fs, prog, uRect, uTex, vao, vbo, tex, lastVidId: 0, lastSeq: 0, lastW: 0, lastH: 0 };
+  return vidGl;
+}
+function drawFullscreenVideo(vid) {
+  if (!vid || !vid._vidId) return false;
+  const reg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+  if (!reg) {
+    if (pmz.vidDrawFullscreen && glInfo) {
+      pmz.vidDrawFullscreen(vid._vidId, glInfo.drawableWidth, glInfo.drawableHeight);
+      return true;
+    }
+    return false;
+  }
+  if (typeof pmz.vidUploadTex !== 'function' || typeof pmz.vidState !== 'function') return false;
+  const st = pmz.vidState(vid._vidId);
+  if (!st || !st.ready) return false;
+  const gl = mainGL;
+  const vg = vidEnsureGL(gl);
+  if (!vg) return false;
+  const rx = Math.round(reg.x), ry = Math.round(reg.glY), rw = Math.round(reg.width), rh = Math.round(reg.height);
+  if (rw <= 0 || rh <= 0) return false;
+
+  const prevFb = gl ? (gl._fb ? gl._fb._id : (gl._defaultFboId || 0)) : 0;
+  const prevProg = gl && gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
+  const prevAb = gl && gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+  const canBindVao = typeof pmz.bindVertexArray === 'function';
+  const useVao = !!(gl && gl._hasVao && canBindVao && vg.vao);
+  let prevVaoId = 0;
+  if (useVao) {
+    prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+    if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+      try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+  }
+  const curVaoObj = gl ? ((gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao) : null;
+  const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);
+  const prevAttr0 = (curVaoObj && curVaoObj._attribState) ? curVaoObj._attribState[0] : null;
+  const prevActUnit = gl ? (gl._activeUnit || 0) : 0;
+  pmz.activeTexture(0x84C0);
+  const prevTex0 = gl && gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+  const hasCap = !!(gl && typeof gl.isEnabled === 'function');
+  const prevScissor = hasCap ? gl.isEnabled(0x0C11) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0C11) : false);
+  const prevBlend = hasCap ? gl.isEnabled(0x0BE2) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0BE2) : false);
+  const prevDepth = hasCap ? gl.isEnabled(0x0B71) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B71) : false);
+  const prevStencil = hasCap ? gl.isEnabled(0x0B90) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B90) : false);
+  const prevCull = hasCap ? gl.isEnabled(0x0B44) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B44) : false);
+  const prevColorMask = gl && Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : [true, true, true, true];
+  const prevClearColor = gl && Array.isArray(gl._clearColor) ? gl._clearColor.slice(0, 4) : [0, 0, 0, 1];
+
+  pmz.bindFramebuffer(0x8D40, 0);
+  pmz.bindTexture(0x0DE1, vg.tex);
+  const seq = st.frameSeq | 0;
+  const ow = st.outWidth || vid.videoWidth || 0;
+  const oh = st.outHeight || vid.videoHeight || 0;
+  if (vg.lastVidId !== vid._vidId || vg.lastSeq !== seq || vg.lastW !== ow || vg.lastH !== oh) {
+    const isSub = (vg.lastVidId === vid._vidId && vg.lastW === ow && vg.lastH === oh && vg.lastSeq > 0);
+    if (pmz.vidUploadTex(vid._vidId, 0x0DE1, 0, 0x1908, 0x1908, 0x1401, false, false, isSub, 0, 0)) {
+      vg.lastVidId = vid._vidId;
+      vg.lastSeq = seq || 1;
+      vg.lastW = ow;
+      vg.lastH = oh;
+    }
+  }
+
+  pmz.enable(0x0C11);
+  pmz.scissor(rx, ry, rw, rh);
+  pmz.disable(0x0BE2);
+  pmz.disable(0x0B71);
+  pmz.disable(0x0B90);
+  pmz.disable(0x0B44);
+  if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
+  pmz.viewport(rx, ry, rw, rh);
+  pmz.clearColor(0, 0, 0, 1);
+  pmz.clear(0x4000);
+  pmz.clearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+
+  const sw = st.width || vid.videoWidth || rw;
+  const sh = st.height || vid.videoHeight || rh;
+  const sc = Math.min(rw / sw, rh / sh);
+  const dw = Math.max(1, Math.round(sw * sc));
+  const dh = Math.max(1, Math.round(sh * sc));
+  const dx = rx + Math.floor((rw - dw) / 2);
+  const dy = ry + Math.floor((rh - dh) / 2);
+  pmz.viewport(dx, dy, dw, dh);
+
+  pmz.useProgram(vg.prog);
+  if (vg.uTex >= 0) pmz.uniform1i(vg.uTex, 0);
+  if (vg.uRect >= 0) pmz.uniform4f(vg.uRect, -1, 1, 2, -2);
+  if (useVao) {
+    pmz.bindVertexArray(vg.vao);
+  } else {
+    if (canBindVao && prevVaoId) pmz.bindVertexArray(0);
+    pmz.bindBuffer(0x8892, vg.vbo);
+    pmz.enableVertexAttribArray(0);
+    pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+  }
+  pmz.drawArrays(0x0005, 0, 4);
+
+  if (useVao) {
+    pmz.bindVertexArray(prevVaoId);
+  } else {
+    if (prevAttr0 && prevAttr0.buf && !prevAttr0.buf._deleted && prevAttr0.buf._id) {
+      pmz.bindBuffer(0x8892, prevAttr0.buf._id);
+      pmz.vertexAttribPointer(0, prevAttr0.size, prevAttr0.type, !!prevAttr0.normalized, prevAttr0.stride || 0, prevAttr0.offset || 0);
+    }
+    if (!prevAttr0En && typeof pmz.disableVertexAttribArray === 'function') {
+      pmz.disableVertexAttribArray(0);
+    }
+  }
+  pmz.bindBuffer(0x8892, prevAb);
+  pmz.useProgram(prevProg);
+  pmz.bindTexture(0x0DE1, prevTex0);
+  if (prevActUnit !== 0) pmz.activeTexture(0x84C0 + prevActUnit);
+  if (prevColorMask && typeof pmz.colorMask === 'function') {
+    pmz.colorMask(!!prevColorMask[0], !!prevColorMask[1], !!prevColorMask[2], !!prevColorMask[3]);
+  }
+  if (prevBlend) pmz.enable(0x0BE2);
+  if (prevDepth) pmz.enable(0x0B71);
+  if (prevStencil) pmz.enable(0x0B90);
+  if (prevCull) pmz.enable(0x0B44);
+  if (prevScissor) pmz.enable(0x0C11); else pmz.disable(0x0C11);
+  pmz.bindFramebuffer(0x8D40, prevFb);
+  if (gl && typeof gl._applyViewport === 'function') gl._applyViewport();
+  if (gl && typeof gl._applyScissor === 'function') gl._applyScissor();
+  return true;
+}
 // one frame: SDL events, requestAnimationFrame callbacks (engine tick + PIXI render), swap (blocks until vblank)
 let _spkUpdDepth = 0, _spkRenderDepth = 0, _pmzLoopInFrame = false, _pmzLastMemScene = null;
 function frameLoop() {
@@ -132,13 +317,14 @@ function frameLoop() {
       const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();
       for (const f of cbs) { try { f(ts); } catch (e) { otherErrors.push('raf: ' + e.stack); log('RAF ERROR', e && e.stack); } }
       let drew = !!(mainGL && mainGL._defaultFbDirty);
-      if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
+      const hasFsVid = !!(fsVid && (pmz.vidDrawFullscreen || pmz.vidUploadTex));
+      if (hasFsVid) drew = true;
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
-      if (!ppActive) {
+      if (!ppActive && !hasFsVid) {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
-      const ovPostNeed = ppActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
+      const ovPostNeed = (ppActive || hasFsVid) && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
       const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
@@ -146,7 +332,8 @@ function frameLoop() {
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
         if (ppActive) pp.present();
-        if (ppActive) {
+        if (hasFsVid) drawFullscreenVideo(fsVid);
+        if (ppActive || hasFsVid) {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }

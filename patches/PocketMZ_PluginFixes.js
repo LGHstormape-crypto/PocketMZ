@@ -552,18 +552,35 @@
     //   me/) is not preloaded (read from the local file when it plays), and a sound effect is
     //   decoded once and dropped again (PocketMZ_Handheld's SE cache keeps the PCM for the
     //   plays). POCKETMZ_PRELOAD_FIX=off keeps the plugin's own behaviour.
-    if (hasPlugin("PANDA_ResourcePreLoad") && window.AudioManager && AudioManager.preloadAudio &&
+    if (hasPlugin("PANDA_ResourcePreLoad") &&
         String((window.process && process.env && process.env.POCKETMZ_PRELOAD_FIX) || "on") !== "off") {
-        AudioManager.preloadAudio = function(folder, name) {
-            if (!name || folder !== "se/") return;
-            const key = folder + name;
-            const seen = this._audioBuffers || (this._audioBuffers = []);
-            if (seen[key]) return;
-            seen[key] = true;                                  // the plugin only checks for presence
-            if (!window.PMZ_SE) return;                        // no SE cache: nothing to warm up
-            const buffer = this.createBuffer(folder, name);
-            buffer.addLoadListener(() => buffer.destroy());    // the cache keeps the decoded PCM
-        };
+        if (window.AudioManager && AudioManager.preloadAudio) {
+            AudioManager.preloadAudio = function(folder, name) {
+                if (!name || folder !== "se/") return;
+                const key = folder + name;
+                const seen = this._audioBuffers || (this._audioBuffers = []);
+                if (seen[key]) return;
+                seen[key] = true;                                  // the plugin only checks for presence
+                if (!window.PMZ_SE) return;                        // no SE cache: nothing to warm up
+                const buffer = this.createBuffer(folder, name);
+                buffer.addLoadListener(() => buffer.destroy());    // the cache keeps the decoded PCM
+            };
+        }
+        if (window.Game_Interpreter && Game_Interpreter.prototype.loadImages && !Game_Interpreter.prototype.loadImages._pmzPandaCap) {
+            const _pandaLoad = Game_Interpreter.prototype.loadImages;
+            const cappedLoad = function() {
+                if (!Array.isArray(this._list)) return;
+                const origList = this._list;
+                if (origList.length > 200) {
+                    this._list = origList.slice(0, 200);
+                    try { return _pandaLoad.apply(this, arguments); }
+                    finally { this._list = origList; }
+                }
+                return _pandaLoad.apply(this, arguments);
+            };
+            cappedLoad._pmzPandaCap = true;
+            Game_Interpreter.prototype.loadImages = cappedLoad;
+        }
     }
         },
     });
@@ -789,7 +806,9 @@
                     out.writeUInt32LE(plan.keyCount >>> 0, 36);
                     for (let i = 0; i < hdr.frames; i++) out.writeFloatLE(Number(delayTimes[i]) || 0, delaysOff + i * 4);
                     for (let k = 0; k < plan.keyCount; k++) Buffer.from(keyBuffers[k].buffer, keyBuffers[k].byteOffset, plan.perFrame).copy(out, pxOff + k * plan.perFrame);
-                    const tmp = p + ".tmp." + process.pid;
+                    let tmpSeq = (saveApngToDiskCache._seq || 0) + 1;
+                    saveApngToDiskCache._seq = tmpSeq;
+                    const tmp = p + ".tmp." + process.pid + "." + tmpSeq;
                     apngDiskCache.fs.promises.mkdir(apngDiskCache.dir, { recursive: true })
                         .then(() => apngDiskCache.fs.promises.writeFile(tmp, out))
                         .then(() => apngDiskCache.fs.promises.rename(tmp, p))
@@ -918,6 +937,18 @@
         // 2. Downgrade CachePolicy=2 -> 1 and enforce bounded LRU on cached sprites
         const lruOrder = [];   // [{ loader, name, bytes }]
         let lruBytes = 0;
+        const patchedLoaders = new Set();
+        const isCachedApngSprite = sp => {
+            if (!sp) return false;
+            for (const loader of patchedLoaders) {
+                const c = loader && loader._spriteCache;
+                if (!c) continue;
+                for (const k of Object.keys(c)) {
+                    if (c[k] === sp) return true;
+                }
+            }
+            return !!(sp.pixiApngOption && sp.pixiApngOption.CachePolicy !== 0 && sp.pixiApngOption.CachePolicy !== undefined);
+        };
 
         const touchLru = (loader, name, sp) => {
             const bytes = apngBytes(sp);
@@ -954,6 +985,7 @@
         const patchLoader = loader => {
             if (!loader || loader._pmzPatched) return;
             loader._pmzPatched = true;
+            patchedLoaders.add(loader);
             if (loader._cachePolicy) {
                 for (const k of Object.keys(loader._cachePolicy)) {
                     if (loader._cachePolicy[k] === 2) loader._cachePolicy[k] = 1;
@@ -964,6 +996,11 @@
                 const cached = this._spriteCache && this._spriteCache[name];
                 if (cached && (!cached.pixiApng || !Array.isArray(cached.pixiApng.textures) || cached.pixiApng.textures.length === 0)) {
                     delete this._spriteCache[name];
+                    const oldIdx = lruOrder.findIndex(e => e.loader === this && e.name === name);
+                    if (oldIdx >= 0) {
+                        lruBytes -= lruOrder[oldIdx].bytes;
+                        lruOrder.splice(oldIdx, 1);
+                    }
                 }
                 const sp = origCreate(name);
                 if (sp && this._isNeedCache(name) && this._spriteCache && this._spriteCache[name] === sp) {
@@ -999,7 +1036,15 @@
             Sprite.prototype.destroyApng = function() {
                 const sp = this._apngSprite;
                 origDestroy.apply(this, arguments);
-                if (sp) releaseApngSprite(sp);
+                if (sp) {
+                    if (isCachedApngSprite(sp)) {
+                        if (sp.pixiApng && typeof sp.pixiApng.stop === "function") {
+                            try { sp.pixiApng.stop(); } catch (e) {}
+                        }
+                    } else {
+                        releaseApngSprite(sp);
+                    }
+                }
             };
         }
     }
@@ -1878,7 +1923,7 @@
                 if (typeof vv === "string") initStr = vv;
             }
             if (window.Input && Input.form_mode) Input.form_mode = false;
-            pendingIf = { actorId: 0, varId, okSw: 0, origName: initStr, varOnly: true, val: initStr };
+            pendingIf = { actorId: 0, varId, okSw: Number(a.if_switch_id || okSw || 0), origName: initStr, varOnly: true, val: initStr };
             SceneManager.push(Scene_Name);
             SceneManager.prepareNextScene(0, maxLen);
         };
@@ -2076,12 +2121,41 @@
             return false;
         };
 
+        const HAS_ESCAPE = /\\|\x1b/;
+        const resolveRenderedDText = (pic, info) => {
+            if (pic && typeof pic.getDText === "function") {
+                try {
+                    const t = pic.getDText();
+                    if (t !== undefined && t !== null) return { text: String(t), dynamic: false };
+                } catch (_) {}
+            }
+            if (pic && typeof pic._dTextValue === "string") {
+                return { text: pic._dTextValue, dynamic: false };
+            }
+            const raw = info && info.value !== undefined && info.value !== null ? String(info.value) : "";
+            if (!HAS_ESCAPE.test(raw)) return { text: raw, dynamic: false };
+            try {
+                let hw = window.SceneManager && typeof SceneManager.getHiddenWindow === "function"
+                    ? SceneManager.getHiddenWindow() : null;
+                if (!hw && window.Window_Base && Window_Base.prototype && typeof Window_Base.prototype.convertEscapeCharacters === "function") {
+                    hw = Window_Base.prototype;
+                }
+                if (hw && typeof hw.convertEscapeCharacters === "function") {
+                    const expanded = String(hw.convertEscapeCharacters(raw));
+                    if (expanded !== raw || !/\\(?:[VNPG]\[\d+\]|G)/i.test(expanded)) {
+                        return { text: expanded, dynamic: false };
+                    }
+                }
+            } catch (_) {}
+            return { text: raw, dynamic: true };
+        };
+
         const _gpShow = Game_Picture.prototype.show;
         Game_Picture.prototype.show = function() {
             const r = _gpShow.apply(this, arguments);
             if (this.dTextInfo) {
-                const rendered = typeof this.getDText === "function" ? this.getDText() : this.dTextInfo.value;
-                this._name = dtextKey(this.dTextInfo, rendered);
+                const res = resolveRenderedDText(this, this.dTextInfo);
+                if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
             }
             return r;
         };
@@ -2089,7 +2163,10 @@
             const _gpUpdDt = Game_Picture.prototype.updateDTextVariable;
             Game_Picture.prototype.updateDTextVariable = function() {
                 const r = _gpUpdDt.apply(this, arguments);
-                if (this.dTextInfo) this._name = dtextKey(this.dTextInfo, this.dTextInfo.value);
+                if (this.dTextInfo) {
+                    const res = resolveRenderedDText(this, this.dTextInfo);
+                    if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
+                }
                 return r;
             };
         }
@@ -2098,8 +2175,8 @@
             Game_Picture.prototype.updateDText = function() {
                 const r = _gpUpdDtMz.apply(this, arguments);
                 if (this.dTextInfo) {
-                    const rendered = typeof this.getDText === "function" ? this.getDText() : this._dTextValue;
-                    this._name = dtextKey(this.dTextInfo, rendered);
+                    const res = resolveRenderedDText(this, this.dTextInfo);
+                    if (!res.dynamic) this._name = dtextKey(this.dTextInfo, res.text);
                 }
                 return r;
             };
@@ -2114,8 +2191,16 @@
             const info = this.dTextInfo;
             if (!info) return _makeDyn.apply(this, arguments);
             const pic = typeof this.picture === "function" ? this.picture() : null;
-            const rendered = (pic && typeof pic.getDText === "function") ? pic.getDText() : info.value;
-            const key = dtextKey(info, rendered);
+            const res = resolveRenderedDText(pic, info);
+            if (res.dynamic) {
+                const r = _makeDyn.apply(this, arguments);
+                if (hasCanvas(this.bitmap)) {
+                    this.bitmap._pmzDText = true;
+                    this.bitmap._pmzDTextCached = false;
+                }
+                return r;
+            }
+            const key = dtextKey(info, res.text);
             const cached = cache.get(key);
             if (cached && hasCanvas(cached)) {
                 cache.delete(key);
@@ -4179,30 +4264,72 @@
     // On-demand ImageManager.loadPicture() when a picture is actually shown still runs normally.
     const llBootPreload = typeof window !== "undefined" && window.process && process.env && process.env.POCKETMZ_LL_BOOT_PRELOAD === "1";
     if ((hasPlugin("LL_StandingPictureMV") || hasPlugin("LL_StandingPicture")) && !llBootPreload) {
-        if (window.PluginManager && PluginManager._parameters) {
-            for (const k of Object.keys(PluginManager._parameters)) {
-                if (/^ll_standingpicture(?:mv)?$/i.test(k)) {
-                    const p = PluginManager._parameters[k];
-                    if (p && typeof p === "object") p.catheBootPicture = "false";
+        const llPicSet = new Set();
+        const addLlName = v => {
+            if (typeof v !== "string") return;
+            const s = v.trim();
+            if (s) llPicSet.add(s);
+        };
+        const parseLlPictures = raw => {
+            if (!raw) return;
+            let arr = raw;
+            if (typeof arr === "string") {
+                try { arr = JSON.parse(arr); } catch (_) { return; }
+            }
+            if (!Array.isArray(arr)) return;
+            for (const item of arr) {
+                let obj = item;
+                if (typeof obj === "string") {
+                    try { obj = JSON.parse(obj); } catch (_) { addLlName(obj); continue; }
+                }
+                if (obj && typeof obj === "object") {
+                    addLlName(obj.imageName);
+                    addLlName(obj.fileName);
+                    addLlName(obj.pictureName);
+                    addLlName(obj.image);
                 }
             }
+        };
+        const inspectParams = p => {
+            if (!p || typeof p !== "object") return;
+            p.catheBootPicture = "false";
+            for (const pk of Object.keys(p)) {
+                if (/^sPictures/i.test(pk)) parseLlPictures(p[pk]);
+            }
+        };
+        if (window.PluginManager && PluginManager._parameters) {
+            for (const k of Object.keys(PluginManager._parameters)) {
+                if (/^ll_standingpicture(?:mv)?$/i.test(k)) inspectParams(PluginManager._parameters[k]);
+            }
         }
+        if (Array.isArray(window.$plugins)) {
+            for (const pl of window.$plugins) {
+                if (pl && /^ll_standingpicture(?:mv)?$/i.test(pl.name || "")) inspectParams(pl.parameters);
+            }
+        }
+        const makeEmptyBmp = () => {
+            if (window.ImageManager) {
+                if (ImageManager._emptyBitmap) return ImageManager._emptyBitmap;
+                if (typeof ImageManager.loadEmptyBitmap === "function") return ImageManager.loadEmptyBitmap();
+            }
+            if (window.Bitmap) return new Bitmap(1, 1);
+            return null;
+        };
         const wrapBootLoad = (holder, key) => {
             if (!holder || typeof holder[key] !== "function" || holder[key]._pmzLlGuarded) return;
             const orig = holder[key];
             holder[key] = function() {
-                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function") {
+                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function" || llPicSet.size === 0) {
                     return orig.apply(this, arguments);
                 }
                 const origLoadPic = ImageManager.loadPicture;
-                ImageManager.loadPicture = function() {
-                    return {
-                        isReady: () => true,
-                        isError: () => false,
-                        width: 0,
-                        height: 0,
-                        addLoadListener: fn => { if (typeof fn === "function") fn(this); },
-                    };
+                ImageManager.loadPicture = function(filename) {
+                    const keyName = typeof filename === "string" ? filename.trim() : "";
+                    if (keyName && llPicSet.has(keyName)) {
+                        const empty = makeEmptyBmp();
+                        if (empty) return empty;
+                    }
+                    return origLoadPic.apply(this, arguments);
                 };
                 try {
                     return orig.apply(this, arguments);

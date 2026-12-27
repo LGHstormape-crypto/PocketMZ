@@ -1,21 +1,6 @@
     // 2. Input
     Input._updateGamepadState = function() {};
 
-    // 3. Preload (stock MZ 1.10 Game_Interpreter.loadImages)
-    Game_Interpreter.prototype.loadImages = function() {
-        const list = this._list.slice(0, 200);
-        for (const command of list) {
-            switch (command.code) {
-                case 101: // Show Text
-                    ImageManager.loadFace(command.parameters[0]);
-                    break;
-                case 231: // Show Picture
-                    ImageManager.loadPicture(command.parameters[1]);
-                    break;
-            }
-        }
-    };
-
     // 4. Image cache budget
     const lastUse = new Map();
     let useTick = 0;
@@ -73,7 +58,13 @@
                     if (nm) set.add(imageUrl("pictures", nm));
                 }
             }
-            if (window.$gameMap) {
+            const sm = window.SceneManager;
+            const inBattle = !!(window.Scene_Battle && sm && (
+                sm._nextScene instanceof Scene_Battle ||
+                (!sm._nextScene && sm._scene instanceof Scene_Battle) ||
+                (Array.isArray(sm._stack) && sm._stack.some(sc => sc === Scene_Battle || sc instanceof Scene_Battle))
+            ));
+            if (inBattle && window.$gameMap) {
                 if (typeof $gameMap.battleback1Name === "function" && $gameMap.battleback1Name()) {
                     set.add(imageUrl("battlebacks1", $gameMap.battleback1Name()));
                 }
@@ -81,7 +72,7 @@
                     set.add(imageUrl("battlebacks2", $gameMap.battleback2Name()));
                 }
             }
-            if (window.$gameTroop && typeof $gameTroop.members === "function") {
+            if (inBattle && window.$gameTroop && typeof $gameTroop.members === "function") {
                 for (const en of $gameTroop.members()) {
                     if (en && typeof en.battlerName === "function" && en.battlerName()) {
                         set.add(imageUrl("enemies", en.battlerName()));

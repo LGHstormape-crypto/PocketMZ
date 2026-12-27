@@ -578,10 +578,20 @@ function makeNoopProxy(extra) {
 function resolvePath(u) {
   u = String(u);
   if (u.startsWith('file://')) u = u.slice(7);
-  u = u.split('?')[0].split('#')[0];
-  try { u = decodeURIComponent(u); } catch (e) { try { u = decodeURI(u); } catch (e2) {} }   // MZ ImageManager uses encodeURIComponent: '$' arrives as %24 (decodeURI keeps it)
-  if (!u.startsWith('/')) u = path.join(GAME, u);
-  return u;
+  u = u.replace(/\\/g, '/');
+  const q = u.indexOf('?');
+  if (q >= 0) u = u.slice(0, q);
+  const decodeSafe = s => {
+    try { return decodeURIComponent(s); } catch (e) { try { return decodeURI(s); } catch (e2) { return s; } }
+  };
+  const toAbs = s => s.startsWith('/') ? s : path.join(GAME, s);
+  const h = u.indexOf('#');
+  if (h >= 0) {
+    const full = toAbs(decodeSafe(u));
+    if (typeof vfs !== 'undefined' && vfs && vfs.existsSync(full)) return full;
+    u = u.slice(0, h);
+  }
+  return toAbs(decodeSafe(u));
 }
 function touch(buf) {
   if (!TOUCH) return;
@@ -635,6 +645,191 @@ function createMainGL(canvas, attrs, probe) {
   mainCanvas = canvas;
   log('WebGL context created for ' + canvas.width + 'x' + canvas.height + ' canvas, window ' + glInfo.drawableWidth + 'x' + glInfo.drawableHeight + ', attrs ' + JSON.stringify(attrs) + ', caps ' + JSON.stringify(gl.caps));
   return mainGL;
+}
+let vidGl = null;
+function vidEnsureGL(gl) {
+  if (vidGl && vidGl.prog) return vidGl;
+  if (!pmz || typeof pmz.createProgram !== 'function') return null;
+  const vsSrc = 'attribute vec2 aPos; uniform vec4 uRect; varying vec2 vUv; void main() { vUv = aPos; gl_Position = vec4(uRect.x + aPos.x * uRect.z, uRect.y + aPos.y * uRect.w, 0.0, 1.0); }';
+  const fsSrc = 'precision mediump float; varying vec2 vUv; uniform sampler2D uTex; void main() { gl_FragColor = texture2D(uTex, vUv); }';
+  const vs = pmz.createShader(0x8B31);
+  pmz.shaderSource(vs, vsSrc);
+  pmz.compileShader(vs);
+  if (!pmz.getShaderParameter(vs, 0x8B81)) { try { pmz.deleteShader(vs); } catch (_) {} return null; }
+  const fs = pmz.createShader(0x8B30);
+  pmz.shaderSource(fs, fsSrc);
+  pmz.compileShader(fs);
+  if (!pmz.getShaderParameter(fs, 0x8B81)) { try { pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {} return null; }
+  const prog = pmz.createProgram();
+  pmz.attachShader(prog, vs);
+  pmz.attachShader(prog, fs);
+  if (typeof pmz.bindAttribLocation === 'function') pmz.bindAttribLocation(prog, 0, 'aPos');
+  pmz.linkProgram(prog);
+  if (!pmz.getProgramParameter(prog, 0x8B82)) {
+    try { pmz.deleteProgram(prog); pmz.deleteShader(vs); pmz.deleteShader(fs); } catch (_) {}
+    return null;
+  }
+  const uRect = pmz.getUniformLocation(prog, 'uRect');
+  const uTex = pmz.getUniformLocation(prog, 'uTex');
+  const useVao = !!(gl && gl._hasVao && typeof pmz.createVertexArray === 'function' && typeof pmz.bindVertexArray === 'function');
+  const prevAb = gl && gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+  let prevVaoId = 0;
+  if (useVao) {
+    prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+    if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+      try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+  }
+  let vao = 0;
+  if (useVao) {
+    vao = pmz.createVertexArray();
+    pmz.bindVertexArray(vao);
+  }
+  const vbo = pmz.createBuffer();
+  pmz.bindBuffer(0x8892, vbo);
+  pmz.bufferData(0x8892, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), 0x88E4);
+  if (vao) {
+    pmz.enableVertexAttribArray(0);
+    pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+    pmz.bindVertexArray(prevVaoId);
+  }
+  pmz.bindBuffer(0x8892, prevAb);
+  const prevAct = gl ? (gl._activeUnit || 0) : 0;
+  pmz.activeTexture(0x84C0);
+  const prevTex0 = gl && gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+  const tex = pmz.createTexture();
+  pmz.bindTexture(0x0DE1, tex);
+  pmz.texParameteri(0x0DE1, 0x2801, 0x2601);
+  pmz.texParameteri(0x0DE1, 0x2800, 0x2601);
+  pmz.texParameteri(0x0DE1, 0x2802, 0x812F);
+  pmz.texParameteri(0x0DE1, 0x2803, 0x812F);
+  pmz.bindTexture(0x0DE1, prevTex0);
+  if (prevAct !== 0) pmz.activeTexture(0x84C0 + prevAct);
+  vidGl = { vs, fs, prog, uRect, uTex, vao, vbo, tex, lastVidId: 0, lastSeq: 0, lastW: 0, lastH: 0 };
+  return vidGl;
+}
+function drawFullscreenVideo(vid) {
+  if (!vid || !vid._vidId) return false;
+  const reg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+  if (!reg) {
+    if (pmz.vidDrawFullscreen && glInfo) {
+      pmz.vidDrawFullscreen(vid._vidId, glInfo.drawableWidth, glInfo.drawableHeight);
+      return true;
+    }
+    return false;
+  }
+  if (typeof pmz.vidUploadTex !== 'function' || typeof pmz.vidState !== 'function') return false;
+  const st = pmz.vidState(vid._vidId);
+  if (!st || !st.ready) return false;
+  const gl = mainGL;
+  const vg = vidEnsureGL(gl);
+  if (!vg) return false;
+  const rx = Math.round(reg.x), ry = Math.round(reg.glY), rw = Math.round(reg.width), rh = Math.round(reg.height);
+  if (rw <= 0 || rh <= 0) return false;
+
+  const prevFb = gl ? (gl._fb ? gl._fb._id : (gl._defaultFboId || 0)) : 0;
+  const prevProg = gl && gl._bound && gl._bound.prog ? gl._bound.prog._id : 0;
+  const prevAb = gl && gl._bound && gl._bound.ab ? gl._bound.ab._id : 0;
+  const canBindVao = typeof pmz.bindVertexArray === 'function';
+  const useVao = !!(gl && gl._hasVao && canBindVao && vg.vao);
+  let prevVaoId = 0;
+  if (useVao) {
+    prevVaoId = (gl._bound && gl._bound.vao) ? (gl._bound.vao._id || 0) : 0;
+    if (!prevVaoId && typeof pmz.getIntegerv === 'function') {
+      try { prevVaoId = pmz.getIntegerv(0x85B5, 1)[0] || 0; } catch (_) {}
+    }
+  }
+  const curVaoObj = gl ? ((gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao) : null;
+  const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);
+  const prevAttr0 = (curVaoObj && curVaoObj._attribState) ? curVaoObj._attribState[0] : null;
+  const prevActUnit = gl ? (gl._activeUnit || 0) : 0;
+  pmz.activeTexture(0x84C0);
+  const prevTex0 = gl && gl._bound && gl._bound.tex2d && gl._bound.tex2d[0] ? gl._bound.tex2d[0]._id : 0;
+  const hasCap = !!(gl && typeof gl.isEnabled === 'function');
+  const prevScissor = hasCap ? gl.isEnabled(0x0C11) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0C11) : false);
+  const prevBlend = hasCap ? gl.isEnabled(0x0BE2) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0BE2) : false);
+  const prevDepth = hasCap ? gl.isEnabled(0x0B71) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B71) : false);
+  const prevStencil = hasCap ? gl.isEnabled(0x0B90) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B90) : false);
+  const prevCull = hasCap ? gl.isEnabled(0x0B44) : (typeof pmz.isEnabled === 'function' ? pmz.isEnabled(0x0B44) : false);
+  const prevColorMask = gl && Array.isArray(gl._colorMask) ? gl._colorMask.slice(0, 4) : [true, true, true, true];
+  const prevClearColor = gl && Array.isArray(gl._clearColor) ? gl._clearColor.slice(0, 4) : [0, 0, 0, 1];
+
+  pmz.bindFramebuffer(0x8D40, 0);
+  pmz.bindTexture(0x0DE1, vg.tex);
+  const seq = st.frameSeq | 0;
+  const ow = st.outWidth || vid.videoWidth || 0;
+  const oh = st.outHeight || vid.videoHeight || 0;
+  if (vg.lastVidId !== vid._vidId || vg.lastSeq !== seq || vg.lastW !== ow || vg.lastH !== oh) {
+    const isSub = (vg.lastVidId === vid._vidId && vg.lastW === ow && vg.lastH === oh && vg.lastSeq > 0);
+    if (pmz.vidUploadTex(vid._vidId, 0x0DE1, 0, 0x1908, 0x1908, 0x1401, false, false, isSub, 0, 0)) {
+      vg.lastVidId = vid._vidId;
+      vg.lastSeq = seq || 1;
+      vg.lastW = ow;
+      vg.lastH = oh;
+    }
+  }
+
+  pmz.enable(0x0C11);
+  pmz.scissor(rx, ry, rw, rh);
+  pmz.disable(0x0BE2);
+  pmz.disable(0x0B71);
+  pmz.disable(0x0B90);
+  pmz.disable(0x0B44);
+  if (typeof pmz.colorMask === 'function') pmz.colorMask(true, true, true, true);
+  pmz.viewport(rx, ry, rw, rh);
+  pmz.clearColor(0, 0, 0, 1);
+  pmz.clear(0x4000);
+  pmz.clearColor(prevClearColor[0], prevClearColor[1], prevClearColor[2], prevClearColor[3]);
+
+  const sw = st.width || vid.videoWidth || rw;
+  const sh = st.height || vid.videoHeight || rh;
+  const sc = Math.min(rw / sw, rh / sh);
+  const dw = Math.max(1, Math.round(sw * sc));
+  const dh = Math.max(1, Math.round(sh * sc));
+  const dx = rx + Math.floor((rw - dw) / 2);
+  const dy = ry + Math.floor((rh - dh) / 2);
+  pmz.viewport(dx, dy, dw, dh);
+
+  pmz.useProgram(vg.prog);
+  if (vg.uTex >= 0) pmz.uniform1i(vg.uTex, 0);
+  if (vg.uRect >= 0) pmz.uniform4f(vg.uRect, -1, 1, 2, -2);
+  if (useVao) {
+    pmz.bindVertexArray(vg.vao);
+  } else {
+    if (canBindVao && prevVaoId) pmz.bindVertexArray(0);
+    pmz.bindBuffer(0x8892, vg.vbo);
+    pmz.enableVertexAttribArray(0);
+    pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
+  }
+  pmz.drawArrays(0x0005, 0, 4);
+
+  if (useVao) {
+    pmz.bindVertexArray(prevVaoId);
+  } else {
+    if (prevAttr0 && prevAttr0.buf && !prevAttr0.buf._deleted && prevAttr0.buf._id) {
+      pmz.bindBuffer(0x8892, prevAttr0.buf._id);
+      pmz.vertexAttribPointer(0, prevAttr0.size, prevAttr0.type, !!prevAttr0.normalized, prevAttr0.stride || 0, prevAttr0.offset || 0);
+    }
+    if (!prevAttr0En && typeof pmz.disableVertexAttribArray === 'function') {
+      pmz.disableVertexAttribArray(0);
+    }
+  }
+  pmz.bindBuffer(0x8892, prevAb);
+  pmz.useProgram(prevProg);
+  pmz.bindTexture(0x0DE1, prevTex0);
+  if (prevActUnit !== 0) pmz.activeTexture(0x84C0 + prevActUnit);
+  if (prevColorMask && typeof pmz.colorMask === 'function') {
+    pmz.colorMask(!!prevColorMask[0], !!prevColorMask[1], !!prevColorMask[2], !!prevColorMask[3]);
+  }
+  if (prevBlend) pmz.enable(0x0BE2);
+  if (prevDepth) pmz.enable(0x0B71);
+  if (prevStencil) pmz.enable(0x0B90);
+  if (prevCull) pmz.enable(0x0B44);
+  if (prevScissor) pmz.enable(0x0C11); else pmz.disable(0x0C11);
+  pmz.bindFramebuffer(0x8D40, prevFb);
+  if (gl && typeof gl._applyViewport === 'function') gl._applyViewport();
+  if (gl && typeof gl._applyScissor === 'function') gl._applyScissor();
+  return true;
 }
 // one frame: SDL events, requestAnimationFrame callbacks (engine tick + PIXI render), swap (blocks until vblank)
 let _spkUpdDepth = 0, _spkRenderDepth = 0, _pmzLoopInFrame = false, _pmzLastMemScene = null;
@@ -726,13 +921,14 @@ function frameLoop() {
       const cbs = [...rafPending.values()]; rafPending.clear(); const ts = performance.now();
       for (const f of cbs) { try { f(ts); } catch (e) { otherErrors.push('raf: ' + e.stack); log('RAF ERROR', e && e.stack); } }
       let drew = !!(mainGL && mainGL._defaultFbDirty);
-      if (fsVid && pmz.vidDrawFullscreen) { pmz.vidDrawFullscreen(fsVid._vidId, glInfo.drawableWidth, glInfo.drawableHeight); drew = true; }
+      const hasFsVid = !!(fsVid && (pmz.vidDrawFullscreen || pmz.vidUploadTex));
+      if (hasFsVid) drew = true;
       if (drew) lastGameDrewAt = tStart;
       let ovSwapped = false;
-      if (!ppActive) {
+      if (!ppActive && !hasFsVid) {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
-      const ovPostNeed = ppActive && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
+      const ovPostNeed = (ppActive || hasFsVid) && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
       const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
@@ -740,7 +936,8 @@ function frameLoop() {
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
         if (ppActive) pp.present();
-        if (ppActive) {
+        if (hasFsVid) drawFullscreenVideo(fsVid);
+        if (ppActive || hasFsVid) {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
@@ -1099,20 +1296,22 @@ class FakeMedia extends FakeElement {
       if (b && b._data) srcArg = b._data;
     } else {
       let p = resolvePath(raw);
-      if (!fs.existsSync(p)) {
+      if (!vfs.existsSync(p)) {
         const alt = p.replace(/\.webm$/i, '.mp4');
         const alt2 = p.replace(/\.mp4$/i, '.webm');
-        if (alt !== p && fs.existsSync(alt)) p = alt;
-        else if (alt2 !== p && fs.existsSync(alt2)) p = alt2;
+        if (alt !== p && vfs.existsSync(alt)) p = alt;
+        else if (alt2 !== p && vfs.existsSync(alt2)) p = alt2;
       }
-      if (fs.existsSync(p)) srcArg = p;
+      if (vfs.existsSync(p)) srcArg = vfs.resolvePath(p);
     }
     if (!srcArg) {
       log('VIDEO missing:', raw);
       setImmediate(() => fire(this, 'error'));
       return;
     }
-    const maxW = (glInfo && glInfo.drawableWidth) || 640, maxH = (glInfo && glInfo.drawableHeight) || 480;
+    const vReg = (typeof dualGameRegion === 'function') ? dualGameRegion() : null;
+    const maxW = (vReg && vReg.width) || (glInfo && glInfo.drawableWidth) || 640;
+    const maxH = (vReg && vReg.height) || (glInfo && glInfo.drawableHeight) || 480;
     const r = pmz.vidOpen(srcArg, maxW, maxH);
     if (!r || r.error || !r.id) {
       log('VIDEO open failed:', raw, r && r.error);
@@ -1261,17 +1460,21 @@ class FakeImage extends FakeElement {
       } else { warnOnce('unsupported image format (' + (data && data.length >= 4 ? 'magic ' + Buffer.from(data.buffer, data.byteOffset, 4).toString('hex') : 'empty') + ', only png/jpg/webp/gif): ' + String(this._src).slice(0, 60)); pix = { width: 1, height: 1, data: new Uint8Array(4) }; }
       this._pix = pix; this.width = this.naturalWidth = pix.width; this.height = this.naturalHeight = pix.height;
       if (pix.frames && pix.frames.length > 1) {
+        const selfRef = new WeakRef(this);
+        const frames = pix.frames;
+        const w = pix.width, h = pix.height;
         let fi = 0;
         const step = () => {
-          if (!this._pix || this._pix.frames !== pix.frames) return;
-          fi = (fi + 1) % pix.frames.length;
-          c2d.dropImageSurface(this);
-          this._pix = { width: pix.width, height: pix.height, data: pix.frames[fi].data, frames: pix.frames };
-          const t = setTimeout(step, Math.max(16, pix.frames[fi].delayMs || 100));
+          const self = selfRef.deref();
+          if (!self || !self._pix || self._pix.frames !== frames) return;
+          fi = (fi + 1) % frames.length;
+          c2d.dropImageSurface(self);
+          self._pix = { width: w, height: h, data: frames[fi].data, frames };
+          const t = setTimeout(step, Math.max(16, frames[fi].delayMs || 100));
           if (t.unref) t.unref();
-          this._animTimer = t;
+          self._animTimer = t;
         };
-        const t = setTimeout(step, Math.max(16, pix.frames[0].delayMs || 100));
+        const t = setTimeout(step, Math.max(16, frames[0].delayMs || 100));
         if (t.unref) t.unref();
         this._animTimer = t;
       }
@@ -1325,9 +1528,11 @@ function readFileWithAudioFallback(p, cb) {
     if (!e || e.code !== 'ENOENT') return cb(e, d);
     let alts = null;
     if (/\.ogg$/i.test(p)) alts = [p.slice(0, -4) + '.m4a', p.slice(0, -4) + '.mp3', p.slice(0, -4) + '.wav'];
-    else if (/\.rpgmvo$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvm'];
+    else if (/\.ogg_$/i.test(p)) alts = [p.slice(0, -5) + '.m4a_', p.slice(0, -5) + '.ogg', p.slice(0, -5) + '.m4a'];
+    else if (/\.m4a_$/i.test(p)) alts = [p.slice(0, -5) + '.ogg_', p.slice(0, -5) + '.ogg', p.slice(0, -5) + '.m4a'];
+    else if (/\.rpgmvo$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvm', p.slice(0, -7) + '.ogg'];
     else if (/\.m4a$/i.test(p)) alts = [p.slice(0, -4) + '.ogg'];
-    else if (/\.rpgmvm$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvo'];
+    else if (/\.rpgmvm$/i.test(p)) alts = [p.slice(0, -7) + '.rpgmvo', p.slice(0, -7) + '.ogg'];
     if (alts) {
       for (const a of alts) { if (vfs.existsSync(a)) return vfsReadQueued(a, cb); }
     }
@@ -1342,7 +1547,14 @@ class FakeXHR {
   send() {
     if (MEDIA_UNSUPPORTED.test(String(this._url))) compat('media-file', String(this._url).slice(0, 80));
     readFileWithAudioFallback(resolvePath(this._url), (e, d) => {
-      if (e) { if (/(^|\/)(audio|movies)\//.test(String(this._url))) warnOnce('missing ' + (/(^|\/)movies\//.test(String(this._url)) ? 'movie' : 'audio') + ' file: ' + decodeURI(String(this._url)).slice(-70)); this.status = 404; this.readyState = 4; fire(this, 'readystatechange'); fire(this, 'error'); return; }
+      if (e) {
+        if (/(^|\/)(audio|movies)\//.test(String(this._url))) {
+          let disp = String(this._url);
+          try { disp = decodeURI(disp); } catch (_) {}
+          warnOnce('missing ' + (/(^|\/)movies\//.test(String(this._url)) ? 'movie' : 'audio') + ' file: ' + disp.slice(-70));
+        }
+        this.status = 404; this.readyState = 4; fire(this, 'readystatechange'); fire(this, 'error'); return;
+      }
       this.status = 200; this.readyState = 4;
       if (this.responseType === 'arraybuffer') this.response = d.buffer.slice(d.byteOffset, d.byteOffset + d.length);
       else {
@@ -1550,7 +1762,14 @@ function wrapStringTimer(origFn) {
 def('setTimeout', wrapStringTimer(_origSetTimeout));
 def('setInterval', wrapStringTimer(_origSetInterval));
 const webcompat = require(path.join(PMZRT_DIR, 'webcompat.js'));
-const PMZWorker = webcompat.createWorkerClass({ baseDir: GAME, blobUrls: blobs, maxWorkers: Number(proc.env.PMZ_MAX_WORKERS) || 2 });
+const PMZWorker = webcompat.createWorkerClass({
+  baseDir: GAME,
+  srcDir: GAMESRC,
+  blobUrls: blobs,
+  maxWorkers: Number(proc.env.PMZ_MAX_WORKERS) || 2,
+  resolveFilePath: u => vfs.resolvePath(resolvePath(u)),
+  readFileSync: (p, enc) => vfs.readFileSync(p, enc || 'utf8'),
+});
 def('HTMLElement', FakeElement); def('HTMLCanvasElement', c2d.HTMLCanvasElement); def('CanvasRenderingContext2D', c2d.CanvasRenderingContext2D); def('ImageData', c2d.ImageData); def('CanvasGradient', c2d.CanvasGradient); def('CanvasPattern', c2d.CanvasPattern); def('HTMLImageElement', FakeImage); def('Image', FakeImage); def('XMLDocument', webcompat.XMLDocument); def('DOMParser', webcompat.DOMParser); def('Worker', PMZWorker);
 def('HTMLVideoElement', FakeMedia); def('HTMLAudioElement', FakeMedia); def('Audio', FakeMedia);
 def('Blob', FakeBlob); def('XMLHttpRequest', FakeXHR); def('fetch', fakeFetch); def('FontFace', FakeFontFace);
@@ -1628,12 +1847,19 @@ const doc = Object.assign(new FakeElement('#document'), {
           this.cssRules.splice(idx || 0, 0, { cssText: r });
           if (/@font-face\b/i.test(r)) {
             const fam = /font-family\s*:\s*([^;}\n]+)/i.exec(r);
-            const src = /url\(\s*(['"]?)([^'")]+)\1\s*\)/i.exec(r);
+            const src = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/i.exec(r);
             if (fam && src) {
-              const rawUrl = decodeURI(src[2].split('?')[0]);
-              const file = path.isAbsolute(rawUrl) ? rawUrl : resolvePath(rawUrl);
+              const rawPart = (src[1] !== undefined ? src[1] : (src[2] !== undefined ? src[2] : (src[3] || '').trim())).replace(/\\/g, '/').split('?')[0];
+              let absFile;
+              if (path.isAbsolute(rawPart)) {
+                absFile = rawPart;
+                try { absFile = decodeURIComponent(rawPart); } catch (_) { try { absFile = decodeURI(rawPart); } catch (_2) {} }
+              } else {
+                absFile = resolvePath(rawPart);
+              }
+              const file = vfs.resolvePath(absFile);
               try {
-                const f = new FakeFontFace(fam[1], 'url(' + file + ')');
+                const f = new FakeFontFace(fam[1], 'url("' + file.replace(/"/g, '\\"') + '")', { _resolvedPath: file });
                 c2d.fontSet.add(f);
                 f.load().then(() => log('font ' + f.family + ' <- ' + path.basename(file)))
                   .catch(e => log('font ' + fam[1].trim() + ' failed: ' + (e && e.message)));
@@ -1796,14 +2022,13 @@ function ovDrawDirect(gl, layout) {
 
     pmz.useProgram(og.prog);
     if (og.uTex >= 0) pmz.uniform1i(og.uTex, 0);
+    const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
+    const prevAttr0En = !!(curVaoObj && curVaoObj._attribEnabled && curVaoObj._attribEnabled[0]);
+    const prevAttr0 = (curVaoObj && curVaoObj._attribState) ? curVaoObj._attribState[0] : null;
     if (og.vao && useVao) {
       pmz.bindVertexArray(og.vao);
     } else {
-      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
-      if (curVaoObj && curVaoObj._attribs) {
-        curVaoObj._attribs[0] = null;
-        if (curVaoObj._en) curVaoObj._en[0] = 1;
-      }
+      if (canBindVao && (useVao || prevVaoId)) pmz.bindVertexArray(0);
       pmz.bindBuffer(0x8892, og.vbo);
       pmz.enableVertexAttribArray(0);
       pmz.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
@@ -1841,12 +2066,11 @@ function ovDrawDirect(gl, layout) {
     if (useVao && og.vao) {
       pmz.bindVertexArray(prevVaoId);
     } else {
-      const curVaoObj = (gl._bound && gl._bound.vao) ? gl._bound.vao : gl._defVao;
-      if (curVaoObj && curVaoObj._attribs && curVaoObj._attribs[0]) {
-        const a0 = curVaoObj._attribs[0];
-        pmz.bindBuffer(0x8892, a0.bufId || 0);
-        pmz.vertexAttribPointer(0, a0.size, a0.type, !!a0.norm, a0.stride || 0, a0.offset || 0);
-      } else if (!curVaoObj || !curVaoObj._en || !curVaoObj._en[0]) {
+      if (prevAttr0 && prevAttr0.buf && !prevAttr0.buf._deleted && prevAttr0.buf._id) {
+        pmz.bindBuffer(0x8892, prevAttr0.buf._id);
+        pmz.vertexAttribPointer(0, prevAttr0.size, prevAttr0.type, !!prevAttr0.normalized, prevAttr0.stride || 0, prevAttr0.offset || 0);
+      }
+      if (!prevAttr0En && typeof pmz.disableVertexAttribArray === 'function') {
         pmz.disableVertexAttribArray(0);
       }
     }
@@ -2690,10 +2914,14 @@ async function bootIndexHtml() {
     let css = ''; try { css = vfs.readFileSync(resolvePath(href), 'utf8'); } catch (e) { log('index.html: stylesheet ' + href + ' not readable'); continue; }
     const dir = path.dirname(resolvePath(href));
     for (const m of css.matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
-      const fam = /font-family\s*:\s*([^;]+)/i.exec(m[1]), src = /url\(\s*(['"]?)(.*?)\1\s*\)/i.exec(m[1]);
+      const fam = /font-family\s*:\s*([^;]+)/i.exec(m[1]), src = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/i.exec(m[1]);
       if (!fam || !src) continue;
-      const file = path.isAbsolute(src[2]) ? src[2] : path.join(dir, decodeURI(src[2].split('?')[0]));
-      try { const f = new FakeFontFace(fam[1], 'url(' + file + ')'); document.fonts.add(f); await f.load(); log('font ' + f.family + ' <- ' + path.basename(file)); }
+      const rawPart = (src[1] !== undefined ? src[1] : (src[2] !== undefined ? src[2] : (src[3] || '').trim())).replace(/\\/g, '/').split('?')[0];
+      let dec = rawPart;
+      try { dec = decodeURIComponent(rawPart); } catch (_) { try { dec = decodeURI(rawPart); } catch (_2) {} }
+      const absFile = path.isAbsolute(dec) ? dec : path.join(dir, dec);
+      const file = vfs.resolvePath(absFile);
+      try { const f = new FakeFontFace(fam[1], 'url("' + file.replace(/"/g, '\\"') + '")', { _resolvedPath: file }); document.fonts.add(f); await f.load(); log('font ' + f.family + ' <- ' + path.basename(file)); }
       catch (e) { log('font ' + fam[1].trim() + ' failed: ' + (e && e.message)); }
     }
   }
@@ -2821,7 +3049,6 @@ const dualState = {
   d2MaskTopUntilReady: false,
   d2TopReadyForPresent: false,
   lastSceneName: '',
-  speedHooked: false,
   sysKeyDown: { back: false, menu: false },
 };
 
@@ -2893,24 +3120,22 @@ if (DUAL_ENABLED) {
   dualSetTopBacklight(true, true);
 }
 
-function dualHookSpeed() {
-  if (!dualState.active || dualState.speedHooked) return;
-  if (typeof SceneManager !== 'undefined' && typeof SceneManager.updateMain === 'function') {
-    const orig = SceneManager.updateMain;
-    if (!orig._pmzDualSpeed) {
-      SceneManager.updateMain = function () {
-        const res = orig.apply(this, arguments);
-        if (dualState.speed > 1 && !isMenuOpen() && dualState.mode !== 'D1') {
-          for (let i = 1; i < dualState.speed; i++) {
-            try { orig.apply(this, arguments); } catch (e) { break; }
-          }
-        }
-        return res;
-      };
-      SceneManager.updateMain._pmzDualSpeed = true;
-    }
-    dualState.speedHooked = true;
+function dualGetSpeed() {
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  if (cheatsApi && typeof cheatsApi.getSpeed === 'function') return cheatsApi.getSpeed();
+  return dualState.speed || 1;
+}
+
+function dualSetSpeed(next) {
+  const v = Math.max(1, Math.min(4, Number(next) || 1));
+  const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
+  if (cheatsApi && typeof cheatsApi.setSpeed === 'function') {
+    cheatsApi.setSpeed(v);
+    dualState.speed = typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : v;
+    return dualState.speed;
   }
+  dualState.speed = v;
+  return v;
 }
 
 function dualCanOpenGameMenu() {
@@ -3440,10 +3665,9 @@ function dualTriggerQuickA(idx) {
   const cheatsApi = globalThis.PMZ_CHEATS || (globalThis.window && globalThis.window.PMZ_CHEATS);
   if (!cheatsApi) return;
   if (idx === 0) {
-    const cur = typeof cheatsApi.getSpeed === 'function' ? cheatsApi.getSpeed() : 1;
+    const cur = dualGetSpeed();
     const next = cur >= 4 ? 1 : cur + 1;
-    if (typeof cheatsApi.setSpeed === 'function') cheatsApi.setSpeed(next);
-    dualState.speed = next;
+    dualSetSpeed(next);
   } else if (idx === 1) {
     const msgApi = globalThis.PMZ_MSG_ASSIST || (globalThis.window && globalThis.window.PMZ_MSG_ASSIST);
     if (msgApi && typeof msgApi.cycleMode === 'function') {
@@ -3477,8 +3701,9 @@ function dualTriggerButtonA(idx) {
   } else if (idx === 2) {
     dualSetMode('B');
   } else if (idx === 3) {
-    dualHookSpeed();
-    dualState.speed = dualState.speed === 1 ? 2 : (dualState.speed === 2 ? 3 : 1);
+    const cur = dualGetSpeed();
+    const next = cur === 1 ? 2 : (cur === 2 ? 3 : 1);
+    dualSetSpeed(next);
     dualState.dirty = true;
     dualState.forceFrames = 3;
   } else if (idx === 4) {
@@ -4481,16 +4706,17 @@ function dualRedrawCanvas() {
     ctx.textAlign = 'left';
   }
 
+  const curSpd = dualGetSpeed();
   const labels = [
     '菜单',
     '游戏菜单',
     '切下屏',
-    '加速: ' + dualState.speed + 'x',
+    '加速: ' + curSpd + 'x',
     '息屏',
   ];
   for (let i = 0; i < DUAL_BTN_COUNT; i++) {
     const bx = DUAL_BTN_PAD + i * (DUAL_BTN_W + DUAL_BTN_GAP);
-    const active = (dualState.btnHover === i) || (i === 3 && dualState.speed > 1) || (i === 1 && dualState.hasBotFreeze);
+    const active = (dualState.btnHover === i) || (i === 3 && curSpd > 1) || (i === 1 && dualState.hasBotFreeze);
     ctx.fillStyle = active ? '#284574' : '#1b2433';
     ctx.fillRect(bx, DUAL_BAR_Y, DUAL_BTN_W, DUAL_BAR_H);
     ctx.strokeStyle = active ? '#5c9eff' : '#334157';
@@ -4630,7 +4856,6 @@ function dualPresent(frameDrew) {
   if (!gl) return;
   const canCapture = (frameDrew === undefined) ? true : !!frameDrew;
   try {
-    dualHookSpeed();
     if (!dualEnsureGL()) return;
 
     const st = dualSaveGLState(gl);
@@ -5381,6 +5606,7 @@ function finish(code) {
   if (finish.done) return; finish.done = true;
   try { if (globalThis.localStorage && globalThis.localStorage.flush) globalThis.localStorage.flush(); } catch (_) {}
   try { if (globalThis.Worker && globalThis.Worker.terminateAll) globalThis.Worker.terminateAll(); } catch (_) {}
+  try { if (typeof c2d !== 'undefined' && c2d && typeof c2d.cleanupTmpFonts === 'function') c2d.cleanupTmpFonts(); } catch (_) {}
   if (_spk) { const ss = _spk.summary(); if (ss) console.log('SPIKE_SUMMARY ' + JSON.stringify(ss)); }
   if (_bench && !_bench.emitted) _emitBenchMetrics();
   if (PLAY) { console.log('play mode ended, code ' + code + ', input ' + JSON.stringify(inputStats) + ', otherErrors ' + otherErrors.length + (otherErrors.length ? '\n  ' + otherErrors.slice(0, 5).map(x => String(x).split('\n').slice(0, 2).join(' | ').slice(0, 300)).join('\n  ') : '')); try { pmz.shutdown(); } catch (e) {} proc.exit(code); }

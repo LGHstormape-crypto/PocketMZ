@@ -312,32 +312,64 @@ function create(o) {
 
   // ---------- fonts ----------
   const faces = new Set();
+  const tmpFontFiles = new Set();
+  function cleanupTmpFonts() {
+    if (!tmpFontFiles.size) return;
+    const fs = require('fs');
+    for (const p of tmpFontFiles) {
+      try { fs.unlinkSync(p); } catch (_) {}
+    }
+    tmpFontFiles.clear();
+  }
+  if (typeof process !== 'undefined' && process && typeof process.once === 'function') {
+    process.once('exit', cleanupTmpFonts);
+  }
   const stripQ = s => String(s).trim().replace(/^["']|["']$/g, '');
   class FontFace {
     constructor(family, source, desc) {
       this.family = stripQ(family); this.style = (desc && desc.style) || 'normal'; this.weight = (desc && desc.weight) || 'normal'; this.stretch = 'normal';
-      this.unicodeRange = 'U+0-10FFFF'; this.display = 'auto'; this.status = 'unloaded'; this._source = source; this._p = null; this.real = null;
+      this.unicodeRange = 'U+0-10FFFF'; this.display = 'auto'; this.status = 'unloaded'; this._source = source; this._resolvedPath = (desc && desc._resolvedPath) || null; this._p = null; this.real = null;
       this.loaded = new Promise((res, rej) => { this._res = res; this._rej = rej; }); this.loaded.catch(() => {});
     }
     load() {
       if (this._p) return this._p;
       this.status = 'loading';
       this._p = (async () => {
+        let tmpPath = null;
         try {
           await new Promise(r => setImmediate(r));
           let file = null;
           const src = this._source;
-          if (typeof src === 'string') {
-            const m = /url\(\s*(['"]?)(.*?)\1\s*\)/.exec(src); file = o.resolvePath(m ? m[2] : src);
+          if (this._resolvedPath) {
+            file = this._resolvedPath;
+          } else if (typeof src === 'string') {
+            const m = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)]+))\s*\)/i.exec(src);
+            const raw = m ? (m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : (m[3] || '').trim())) : src;
+            file = o.resolvePath(raw);
           } else if (src && (src instanceof ArrayBuffer || ArrayBuffer.isView(src))) {
             const fs = require('fs'), os = require('os'), p = os.tmpdir() + '/pmzfont-' + process_pid() + '-' + (++tmpSeq) + '.font';
-            fs.writeFileSync(p, Buffer.from(src instanceof ArrayBuffer ? src : src.buffer, src.byteOffset || 0, src.byteLength)); file = p;
+            fs.writeFileSync(p, Buffer.from(src instanceof ArrayBuffer ? src : src.buffer, src.byteOffset || 0, src.byteLength));
+            tmpPath = p;
+            tmpFontFiles.add(p);
+            file = p;
           }
           const real = file && pmz.fontAdd(file);
-          if (!real) throw new Error('NetworkError: cannot load font ' + file);
+          if (!real) {
+            if (tmpPath) {
+              tmpFontFiles.delete(tmpPath);
+              try { require('fs').unlinkSync(tmpPath); } catch (_) {}
+            }
+            throw new Error('NetworkError: cannot load font ' + file);
+          }
           pmz.fontMap(this.family, real); this.real = real;
           this.status = 'loaded'; this._res(this); return this;
-        } catch (e) { this.status = 'error'; this._rej(e); throw e; }
+        } catch (e) {
+          if (tmpPath && tmpFontFiles.has(tmpPath)) {
+            tmpFontFiles.delete(tmpPath);
+            try { require('fs').unlinkSync(tmpPath); } catch (_) {}
+          }
+          this.status = 'error'; this._rej(e); throw e;
+        }
       })();
       return this._p;
     }
@@ -358,7 +390,7 @@ function create(o) {
     addEventListener() {}, removeEventListener() {},
   };
 
-  return { HTMLCanvasElement, CanvasRenderingContext2D, ImageData, CanvasGradient, CanvasPattern, FontFace, fontSet, nativeOf, dropImageSurface, trimImageSurfaces, getImageSurfaceStats };
+  return { HTMLCanvasElement, CanvasRenderingContext2D, ImageData, CanvasGradient, CanvasPattern, FontFace, fontSet, nativeOf, dropImageSurface, trimImageSurfaces, getImageSurfaceStats, cleanupTmpFonts };
 }
 
 module.exports = { create };

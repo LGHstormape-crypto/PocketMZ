@@ -47,9 +47,11 @@
                 return _battleTerm.apply(this, arguments);
             } finally {
                 try {
+                    const sm = window.SceneManager;
+                    const stillInBattle = !!(sm && Array.isArray(sm._stack) && sm._stack.some(sc => sc === Scene_Battle || sc instanceof Scene_Battle));
                     const pre = this._pmzPreBattleUrls;
                     const cache = ImageManager._cache;
-                    if (pre && cache) {
+                    if (!stillInBattle && pre && cache) {
                         const keep = protectedUrls();
                         let freed = 0;
                         for (const url of Object.keys(cache)) {

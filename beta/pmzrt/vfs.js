@@ -110,7 +110,7 @@ function createVfs(opts) {
     return idx;
   }
 
-  function resolveInDirCaseInsensitive(baseDir, relPath) {
+  function resolveInDirCaseInsensitive(baseDir, relPath, useCache = true) {
     if (!baseDir) return null;
     const direct = relPath ? path.join(baseDir, relPath) : baseDir;
     if (fsMod.existsSync(direct)) return direct;
@@ -123,9 +123,21 @@ function createVfs(opts) {
         cur = exact;
         continue;
       }
-      const idx = getDirIndex(cur);
-      if (!idx) return null;
-      const hit = idx.get(seg.toLowerCase());
+      let hit = null;
+      if (useCache) {
+        const idx = getDirIndex(cur);
+        if (!idx) return null;
+        hit = idx.get(seg.toLowerCase()) || null;
+      } else {
+        try {
+          const low = seg.toLowerCase();
+          for (const name of fsMod.readdirSync(cur)) {
+            if (name.toLowerCase() === low) { hit = name; break; }
+          }
+        } catch (_) {
+          return null;
+        }
+      }
       if (!hit) return null;
       cur = path.join(cur, hit);
     }
@@ -177,13 +189,17 @@ function createVfs(opts) {
     const patchFile = resolveVirtualPatch(rel);
     if (patchFile) return { kind: 'file', path: patchFile };
 
-    // Layer 1: Writable state/cache dir (gameDir)
+    // Layer 1: Writable state/cache dir (gameDir, exact first then uncached case-insensitive fallback)
     const inGame = rel ? path.join(gameDir, rel) : gameDir;
     if (fsMod.existsSync(inGame)) return { kind: 'file', path: inGame };
+    if (rel) {
+      const inGameCi = resolveInDirCaseInsensitive(gameDir, rel, false);
+      if (inGameCi) return { kind: 'file', path: inGameCi };
+    }
 
     // Layer 2: Read-only original game dir (srcDir, case-insensitive)
     if (srcDir) {
-      const inSrc = resolveInDirCaseInsensitive(srcDir, rel);
+      const inSrc = resolveInDirCaseInsensitive(srcDir, rel, true);
       if (inSrc) return { kind: 'file', path: inSrc };
     }
     return null;
@@ -261,9 +277,12 @@ function createVfs(opts) {
       } catch (_) {}
     };
 
-    addFrom(rel ? path.join(gameDir, rel) : gameDir);
+    const gameSub = rel
+      ? (fsMod.existsSync(path.join(gameDir, rel)) ? path.join(gameDir, rel) : resolveInDirCaseInsensitive(gameDir, rel, false))
+      : gameDir;
+    addFrom(gameSub);
     if (srcDir) {
-      const srcSub = resolveInDirCaseInsensitive(srcDir, rel);
+      const srcSub = resolveInDirCaseInsensitive(srcDir, rel, true);
       addFrom(srcSub);
     }
     if (patchesDir && rel.toLowerCase() === 'js/plugins') {
@@ -283,6 +302,55 @@ function createVfs(opts) {
     return [...merged.values()];
   }
 
+  function lstatSync(p, opts2) {
+    const r = resolveRead(p);
+    if (!r) throw makeEnoent(p);
+    if (r.kind === 'virtual') return statSync(p, opts2);
+    return fsMod.lstatSync(r.path, opts2);
+  }
+
+  function accessSync(p, mode) {
+    const r = resolveRead(p);
+    if (!r) throw makeEnoent(p);
+    if (r.kind === 'virtual') return;
+    return fsMod.accessSync(r.path, mode);
+  }
+
+  function realpathSync(p, opts2) {
+    const r = resolveRead(p);
+    if (!r) throw makeEnoent(p);
+    if (r.kind === 'virtual') return r.path;
+    return fsMod.realpathSync(r.path, opts2);
+  }
+
+  function readdir(p, opts2, cb) {
+    if (typeof opts2 === 'function') { cb = opts2; opts2 = undefined; }
+    process.nextTick(() => {
+      try { cb(null, readdirSync(p, opts2)); } catch (e) { cb(e); }
+    });
+  }
+
+  function stat(p, opts2, cb) {
+    if (typeof opts2 === 'function') { cb = opts2; opts2 = undefined; }
+    process.nextTick(() => {
+      try { cb(null, statSync(p, opts2)); } catch (e) { cb(e); }
+    });
+  }
+
+  function lstat(p, opts2, cb) {
+    if (typeof opts2 === 'function') { cb = opts2; opts2 = undefined; }
+    process.nextTick(() => {
+      try { cb(null, lstatSync(p, opts2)); } catch (e) { cb(e); }
+    });
+  }
+
+  function access(p, mode, cb) {
+    if (typeof mode === 'function') { cb = mode; mode = undefined; }
+    process.nextTick(() => {
+      try { accessSync(p, mode); cb(null); } catch (e) { cb(e); }
+    });
+  }
+
   function assertNotSrcWrite(p) {
     if (!srcNorm) return;
     const absNorm = stripTrailingSlash(normalizeSlashes(path.resolve(gameDir, String(p || ''))));
@@ -294,6 +362,20 @@ function createVfs(opts) {
       get(t, k) {
         if (k === 'readFile') return readFilePromises;
         if (k === 'stat') return async (p, o) => statSync(p, o);
+        if (k === 'lstat') return async (p, o) => lstatSync(p, o);
+        if (k === 'readdir') return async (p, o) => readdirSync(p, o);
+        if (k === 'access') return async (p, m) => accessSync(p, m);
+        if (k === 'realpath') return async (p, o) => realpathSync(p, o);
+        if (k === 'writeFile' || k === 'appendFile' || k === 'mkdir' || k === 'unlink' || k === 'rm' || k === 'rmdir') {
+          return async (p, ...rest) => { assertNotSrcWrite(p); return t[k](p, ...rest); };
+        }
+        if (k === 'rename' || k === 'copyFile') {
+          return async (a, b, ...rest) => {
+            if (k === 'rename') assertNotSrcWrite(a);
+            assertNotSrcWrite(b);
+            return t[k](a, b, ...rest);
+          };
+        }
         const v = t[k];
         return typeof v === 'function' ? v.bind(t) : v;
       },
@@ -303,16 +385,28 @@ function createVfs(opts) {
         if (k === 'promises') return promisesProxy;
         if (k === 'existsSync') return existsSync;
         if (k === 'statSync') return statSync;
-        if (k === 'lstatSync') {
-          return (p, o) => {
-            const abs = path.resolve(gameDir, String(p || ''));
-            if (fsMod.existsSync(abs)) return fsMod.lstatSync(abs, o);
-            return statSync(p, o);
-          };
-        }
+        if (k === 'lstatSync') return lstatSync;
+        if (k === 'accessSync') return accessSync;
+        if (k === 'realpathSync') return realpathSync;
         if (k === 'readFileSync') return readFileSync;
         if (k === 'readFile') return readFile;
         if (k === 'readdirSync') return readdirSync;
+        if (k === 'readdir') return readdir;
+        if (k === 'stat') return stat;
+        if (k === 'lstat') return lstat;
+        if (k === 'access') return access;
+        if (k === 'openSync') {
+          return (p, flags, mode) => {
+            const isReadOnly = flags === undefined || flags === 'r' || flags === 'rs' || flags === 'sr' || flags === 0;
+            if (isReadOnly) {
+              const r = resolveRead(p);
+              if (!r) throw makeEnoent(p);
+              return t.openSync(r.path, flags, mode);
+            }
+            assertNotSrcWrite(p);
+            return t.openSync(p, flags, mode);
+          };
+        }
         if (k === 'createReadStream') {
           return (p, o) => {
             const r = resolveRead(p);
@@ -324,10 +418,21 @@ function createVfs(opts) {
           return (p, ...rest) => { assertNotSrcWrite(p); return t[k](p, ...rest); };
         }
         if (k === 'renameSync' || k === 'copyFileSync') {
-          return (a, b, ...rest) => { assertNotSrcWrite(b); return t[k](a, b, ...rest); };
+          return (a, b, ...rest) => {
+            if (k === 'renameSync') assertNotSrcWrite(a);
+            assertNotSrcWrite(b);
+            return t[k](a, b, ...rest);
+          };
         }
-        if (k === 'writeFile') {
-          return (p, ...rest) => { assertNotSrcWrite(p); return t.writeFile(p, ...rest); };
+        if (k === 'writeFile' || k === 'appendFile' || k === 'mkdir' || k === 'unlink' || k === 'rm' || k === 'rmdir') {
+          return (p, ...rest) => { assertNotSrcWrite(p); return t[k](p, ...rest); };
+        }
+        if (k === 'rename' || k === 'copyFile') {
+          return (a, b, ...rest) => {
+            if (k === 'rename') assertNotSrcWrite(a);
+            assertNotSrcWrite(b);
+            return t[k](a, b, ...rest);
+          };
         }
         const v = t[k];
         return typeof v === 'function' ? v.bind(t) : v;
@@ -344,10 +449,17 @@ function createVfs(opts) {
     resolvePath,
     existsSync,
     statSync,
+    lstatSync,
+    accessSync,
+    realpathSync,
     readFileSync,
     readFile,
     readFilePromises,
     readdirSync,
+    readdir,
+    stat,
+    lstat,
+    access,
     createFsProxy,
   };
 }

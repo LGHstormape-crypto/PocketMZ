@@ -178,10 +178,41 @@
         this._canvas.style.zIndex = 1;
         this._centerElement(this._canvas);
     };
+    const rebuildActiveWindows = () => {
+        try {
+            const sm = window.SceneManager;
+            const sc = sm && sm._scene;
+            if (!sc || !window.Window) return;
+            const want = typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0;
+            const seen = new Set();
+            const walk = (node, depth) => {
+                if (!node || typeof node !== "object" || seen.has(node) || depth > 12) return;
+                seen.add(node);
+                if (node instanceof Window) {
+                    const ccs = node.contents ? (node.contents._pmzCS || 0) : want;
+                    const bcs = node._windowBackSprite && node._windowBackSprite.bitmap ? (node._windowBackSprite.bitmap._pmzCS || 0) : want;
+                    const fcs = node._windowFrameSprite && node._windowFrameSprite.bitmap ? (node._windowFrameSprite.bitmap._pmzCS || 0) : want;
+                    if (ccs !== want && typeof node.createContents === "function") {
+                        try {
+                            node.createContents();
+                            if (typeof node.refresh === "function") node.refresh();
+                        } catch (_) {}
+                    }
+                    if ((ccs !== want || bcs !== want || fcs !== want) && typeof node._refreshAllParts === "function") {
+                        try { node._refreshAllParts(); } catch (_) {}
+                    }
+                }
+                const ch = node.children;
+                if (Array.isArray(ch)) for (let i = 0; i < ch.length; i++) walk(ch[i], depth + 1);
+            };
+            walk(sc, 0);
+        } catch (_) {}
+    };
     window.PMZ_applyRenderScale = mode => {
         globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
         if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(globalThis.__pmzRenderScaleMode);
         try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+        rebuildActiveWindows();
     };
     const _render = Graphics.render;
     let rsTick = 0;

@@ -409,9 +409,65 @@ globalThis.addEventListener = (type, fn) => {
 globalThis.removeEventListener = (type, fn) => {
   const s = listeners.get(type); if (s) s.delete(fn);
 };
+function resolveInDirCi(baseDir, relPath) {
+  if (!baseDir) return null;
+  const direct = relPath ? path.join(baseDir, relPath) : baseDir;
+  if (fs.existsSync(direct)) return direct;
+  if (!relPath) return null;
+  const segs = String(relPath).replace(/\\\\/g, '/').split('/').filter(Boolean);
+  let cur = baseDir;
+  for (const seg of segs) {
+    const exact = path.join(cur, seg);
+    if (fs.existsSync(exact)) { cur = exact; continue; }
+    let hit = null;
+    try {
+      const low = seg.toLowerCase();
+      for (const name of fs.readdirSync(cur)) {
+        if (name.toLowerCase() === low) { hit = name; break; }
+      }
+    } catch (_) { return null; }
+    if (!hit) return null;
+    cur = path.join(cur, hit);
+  }
+  return fs.existsSync(cur) ? cur : null;
+}
+function resolveImportPath(u) {
+  let clean = String(u || '').replace(/\\\\/g, '/');
+  if (clean.startsWith('file://')) clean = clean.slice(7);
+  const q = clean.indexOf('?'); if (q >= 0) clean = clean.slice(0, q);
+  const h = clean.indexOf('#'); if (h >= 0) clean = clean.slice(0, h);
+  try { clean = decodeURIComponent(clean); } catch (_) { try { clean = decodeURI(clean); } catch (_2) {} }
+  const cands = [];
+  if (path.isAbsolute(clean)) {
+    cands.push(clean);
+    if (workerData.baseDir && workerData.srcDir) {
+      const rel = path.relative(workerData.baseDir, clean);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        const hit = resolveInDirCi(workerData.srcDir, rel);
+        if (hit) cands.push(hit);
+      }
+    }
+  } else {
+    cands.push(path.resolve(workerData.scriptDir, clean));
+    if (workerData.baseDir) cands.push(path.resolve(workerData.baseDir, clean));
+    if (workerData.srcDir) {
+      if (workerData.baseDir && workerData.scriptDir) {
+        const relDir = path.relative(workerData.baseDir, workerData.scriptDir);
+        if (relDir !== undefined && !relDir.startsWith('..') && !path.isAbsolute(relDir)) {
+          const hit = resolveInDirCi(workerData.srcDir, path.join(relDir, clean));
+          if (hit) cands.push(hit);
+        }
+      }
+      const hitRoot = resolveInDirCi(workerData.srcDir, clean);
+      if (hitRoot) cands.push(hitRoot);
+    }
+  }
+  for (const c of cands) { if (c && fs.existsSync(c)) return c; }
+  return cands[0] || clean;
+}
 globalThis.importScripts = (...urls) => {
   for (const u of urls) {
-    const p = path.isAbsolute(u) ? u : path.resolve(workerData.scriptDir, u);
+    const p = resolveImportPath(u);
     const code = fs.readFileSync(p, 'utf8');
     vm.runInThisContext(code, { filename: p });
   }
@@ -432,6 +488,9 @@ try {
 
 function createWorkerClass(opts = {}) {
   const baseDir = opts.baseDir || process.cwd();
+  const srcDir = opts.srcDir || '';
+  const resolveFilePath = typeof opts.resolveFilePath === 'function' ? opts.resolveFilePath : null;
+  const readFileSyncHook = typeof opts.readFileSync === 'function' ? opts.readFileSync : null;
   const maxWorkers = Math.max(1, Number(opts.maxWorkers || (typeof process !== 'undefined' && process && process.env && process.env.PMZ_MAX_WORKERS) || 2) || 2);
   const blobUrls = opts.blobUrls || null;
   const active = new Set();
@@ -442,23 +501,26 @@ function createWorkerClass(opts = {}) {
     if (s.startsWith('blob:') && blobUrls && blobUrls.has(s)) {
       const b = blobUrls.get(s);
       const buf = b && (b._data || b._buf);
-      return { code: buf ? Buffer.from(buf).toString('utf8') : String(b || ''), filename: s, scriptDir: baseDir };
+      return { code: buf ? Buffer.from(buf).toString('utf8') : String(b || ''), filename: s, scriptDir: baseDir, baseDir, srcDir };
     }
     if (s.startsWith('data:')) {
       const comma = s.indexOf(',');
       const meta = s.slice(5, comma);
       const body = s.slice(comma + 1);
       const code = meta.includes(';base64') ? Buffer.from(body, 'base64').toString('utf8') : decodeURIComponent(body);
-      return { code, filename: 'data-worker.js', scriptDir: baseDir };
+      return { code, filename: 'data-worker.js', scriptDir: baseDir, baseDir, srcDir };
     }
     let filePath = s;
-    if (s.startsWith('file://')) {
+    if (resolveFilePath) {
+      filePath = resolveFilePath(s);
+    } else if (s.startsWith('file://')) {
       try { filePath = new URL(s).pathname; } catch (_) {}
       if (typeof process !== 'undefined' && process && process.platform === 'win32' && /^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
     } else if (!path.isAbsolute(s)) {
       filePath = path.resolve(baseDir, s);
     }
-    return { code: fs.readFileSync(filePath, 'utf8'), filename: filePath, scriptDir: path.dirname(filePath) };
+    const code = readFileSyncHook ? readFileSyncHook(filePath, 'utf8') : fs.readFileSync(filePath, 'utf8');
+    return { code, filename: filePath, scriptDir: path.dirname(filePath), baseDir, srcDir };
   }
 
   function pump() {

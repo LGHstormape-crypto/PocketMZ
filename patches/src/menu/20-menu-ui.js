@@ -74,8 +74,8 @@
         return out.join("\n") + "\n";
     };
     const writeGptk = () => {
-        if (!GPTK) return;
-        try { fs.writeFileSync(GPTK + ".tmp", serializeGptk()); fs.renameSync(GPTK + ".tmp", GPTK); } catch (e) {}
+        if (!GPTK || !fs || !path) return;
+        try { writeFileAtomic(GPTK, serializeGptk(), false); } catch (e) {}
     };
     loadGptk();
     applyKeyMapToGmap();
@@ -979,7 +979,9 @@
         liveSplitFocus = f === "game" ? "game" : "cheat";
         if (liveSplitFocus === "game") stopPageRepeat();
         syncLiveSplit();
-        if (window.Input) Input.clear();
+        try { if (typeof globalThis.__pmzReleaseInputKeys === "function") globalThis.__pmzReleaseInputKeys(); } catch (_) {}
+        if (window.Input && typeof Input.clear === "function") Input.clear();
+        if (window.TouchInput && typeof TouchInput.clear === "function") TouchInput.clear();
         draw();
         return true;
     };
@@ -1038,6 +1040,16 @@
         open = true; sel = 0; page = "main"; liveSplitActive = false; liveSplitFocus = "cheat"; layer.hidden = false; r1Held = false; syncLiveSplit(); syncMsgBadge(); draw();
         if (window.Input) Input.clear();
     };
+    let hinted = false, autoLoaded = false, autoTries = 0;
+    const jumpToCleanTitle = () => {
+        autoLoaded = true;
+        paused = false;
+        try { if (window.AudioManager && typeof AudioManager.stopAll === "function") AudioManager.stopAll(); } catch (_) {}
+        if (window.SceneManager && Array.isArray(SceneManager._stack)) SceneManager._stack.length = 0;
+        if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
+            SceneManager.goto(Scene_Title);
+        }
+    };
     let pendingTitleAfterRestore = false;
     const hide = () => {
         stopPageRepeat();
@@ -1050,9 +1062,7 @@
         if (window.Input) Input.clear();
         if (pendingTitleAfterRestore) {
             pendingTitleAfterRestore = false;
-            if (window.SceneManager && window.Scene_Title && typeof SceneManager.goto === "function") {
-                SceneManager.goto(Scene_Title);
-            }
+            jumpToCleanTitle();
         }
     };
     const cycleOpt = (arr, cur, d) => {
@@ -1270,7 +1280,7 @@
                 }
             }
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k) && curRow) {
@@ -1391,7 +1401,7 @@
                 if (it && !it.act) cheatChange(it.k, k === "ArrowLeft" ? -1 : 1, false);
             }
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k)) {
@@ -1443,7 +1453,7 @@
             else if (k === "ArrowLeft") act(-1);
             else if (k === "ArrowRight") act(1);
             else if (k === "Escape") {
-                if (isLiveSplitActive()) { liveSplitFocus = "game"; syncLiveSplit(); draw(); return; }
+                if (isLiveSplitActive()) { setLiveSplitFocus("game"); return; }
                 page = "main";
             }
             else if (isOk(k) && cur) {
@@ -1495,7 +1505,6 @@
     window.addEventListener("blur", () => { r1Held = false; stopPageRepeat(); });
 
     // one hint on the title screen + auto-load latest save when autosave is enabled
-    let hinted = false, autoLoaded = false, autoTries = 0;
     const startAutoLoad = () => {
         if (!set.autosave || autoLoaded || !fs || !window.DataManager || !window.JsonEx) return;
         if (IS_MZ && DataManager.isGlobalInfoLoaded && !DataManager.isGlobalInfoLoaded()) {
@@ -1585,7 +1594,7 @@
             return;
         }
         if (cmd === "quit") { quitGame(); return; }
-        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) { paused = false; SceneManager.goto(Scene_Title); } return; }
+        if (cmd === "title") { if (!open && canPush() && !sceneIs("Scene_Title")) jumpToCleanTitle(); return; }
         if (!HANDHELD_HOTKEYS) return;
         if (cmd === "ff0") { ff = false; return; }
         if (cmd === "shot") { toast(arg ? HK.shot : HK.shotFail); return; }
@@ -1687,14 +1696,13 @@
             const it = list[idx];
             if (!it) return false;
             csel = idx;
-            const instantKeys = new Set(["speed", "fastForward", "fullHeal", "godMode", "infMp", "dmgMult", "expMult", "goldMult", "noclip", "moveBoost", "noEncounter", "gold10k", "gold100k", "goldMax", "lv1", "lv5", "items10", "equips1"]);
+            const instantKeys = new Set(["speed", "msgMode", "fullHeal", "godMode", "infMp", "dmgMult", "expMult", "goldMult", "noclip", "moveBoost", "noEncounter", "gold10k", "gold100k", "goldMax", "lv1", "lv5", "items10", "equips1"]);
             if (instantKeys.has(it.k)) {
                 cheatChange(it.k, 1, !!it.act);
                 draw();
                 return true;
             }
-            liveSplitFocus = "cheat";
-            syncLiveSplit();
+            setLiveSplitFocus("cheat");
             cheatChange(it.k, 1, !!it.act);
             draw();
             return true;
@@ -1710,8 +1718,7 @@
                 return true;
             }
         }
-        liveSplitFocus = "cheat";
-        syncLiveSplit();
+        setLiveSplitFocus("cheat");
         if (page === "vars" || page === "switches" || page === "items" || page === "favs" || page === "actors" || page === "actorParams") esel = idx;
         onKey({ key: "Enter", type: "keydown", preventDefault() {}, stopImmediatePropagation() {} });
         return true;

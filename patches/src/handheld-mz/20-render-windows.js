@@ -314,10 +314,39 @@
         this._canvas.style.zIndex = 1;
         this._centerElement(this._canvas);
     };
+    const rebuildActiveWindows = () => {
+        try {
+            const sm = window.SceneManager;
+            const sc = sm && sm._scene;
+            if (!sc || !window.Window) return;
+            const want = typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0;
+            const seen = new Set();
+            const walk = (node, depth) => {
+                if (!node || typeof node !== "object" || seen.has(node) || depth > 12) return;
+                seen.add(node);
+                if (node instanceof Window) {
+                    const ccs = node.contents ? (node.contents._pmzCS || 0) : want;
+                    if (ccs !== want && typeof node.createContents === "function") {
+                        try {
+                            node.createContents();
+                            if (typeof node.refresh === "function") node.refresh();
+                        } catch (_) {}
+                    }
+                    if (typeof node._refreshAllParts === "function" && ccs !== want) {
+                        try { node._refreshAllParts(); } catch (_) {}
+                    }
+                }
+                const ch = node.children;
+                if (Array.isArray(ch)) for (let i = 0; i < ch.length; i++) walk(ch[i], depth + 1);
+            };
+            walk(sc, 0);
+        } catch (_) {}
+    };
     window.PMZ_applyRenderScale = mode => {
         globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
         if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(globalThis.__pmzRenderScaleMode);
         try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+        rebuildActiveWindows();
     };
     const FS = PIXI.systems && PIXI.systems.FilterSystem && PIXI.systems.FilterSystem.prototype;
     if (FS && FS.push) {
@@ -413,6 +442,7 @@
     if (window.Window && Window.prototype._createClientArea && PIXI.filters && PIXI.filters.AlphaFilter) {
         const NORMAL = PIXI.BLEND_MODES.NORMAL;
         const plainBlend = c => {
+            if (c._mask || (c.filters && c.filters.length && c.filters.some(fl => fl && fl.enabled !== false))) return false;
             if (c.blendMode !== undefined && c.blendMode !== NORMAL) return false;
             const ch = c.children;
             if (ch) for (let i = 0; i < ch.length; i++) if (ch[i].visible && !plainBlend(ch[i])) return false;

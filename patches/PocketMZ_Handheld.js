@@ -191,21 +191,6 @@
     // 2. Input
     Input._updateGamepadState = function() {};
 
-    // 3. Preload (stock MZ 1.10 Game_Interpreter.loadImages)
-    Game_Interpreter.prototype.loadImages = function() {
-        const list = this._list.slice(0, 200);
-        for (const command of list) {
-            switch (command.code) {
-                case 101: // Show Text
-                    ImageManager.loadFace(command.parameters[0]);
-                    break;
-                case 231: // Show Picture
-                    ImageManager.loadPicture(command.parameters[1]);
-                    break;
-            }
-        }
-    };
-
     // 4. Image cache budget
     const lastUse = new Map();
     let useTick = 0;
@@ -263,7 +248,13 @@
                     if (nm) set.add(imageUrl("pictures", nm));
                 }
             }
-            if (window.$gameMap) {
+            const sm = window.SceneManager;
+            const inBattle = !!(window.Scene_Battle && sm && (
+                sm._nextScene instanceof Scene_Battle ||
+                (!sm._nextScene && sm._scene instanceof Scene_Battle) ||
+                (Array.isArray(sm._stack) && sm._stack.some(sc => sc === Scene_Battle || sc instanceof Scene_Battle))
+            ));
+            if (inBattle && window.$gameMap) {
                 if (typeof $gameMap.battleback1Name === "function" && $gameMap.battleback1Name()) {
                     set.add(imageUrl("battlebacks1", $gameMap.battleback1Name()));
                 }
@@ -271,7 +262,7 @@
                     set.add(imageUrl("battlebacks2", $gameMap.battleback2Name()));
                 }
             }
-            if (window.$gameTroop && typeof $gameTroop.members === "function") {
+            if (inBattle && window.$gameTroop && typeof $gameTroop.members === "function") {
                 for (const en of $gameTroop.members()) {
                     if (en && typeof en.battlerName === "function" && en.battlerName()) {
                         set.add(imageUrl("enemies", en.battlerName()));
@@ -683,10 +674,39 @@
         this._canvas.style.zIndex = 1;
         this._centerElement(this._canvas);
     };
+    const rebuildActiveWindows = () => {
+        try {
+            const sm = window.SceneManager;
+            const sc = sm && sm._scene;
+            if (!sc || !window.Window) return;
+            const want = typeof window._pmzWinScale === "function" ? window._pmzWinScale() : 0;
+            const seen = new Set();
+            const walk = (node, depth) => {
+                if (!node || typeof node !== "object" || seen.has(node) || depth > 12) return;
+                seen.add(node);
+                if (node instanceof Window) {
+                    const ccs = node.contents ? (node.contents._pmzCS || 0) : want;
+                    if (ccs !== want && typeof node.createContents === "function") {
+                        try {
+                            node.createContents();
+                            if (typeof node.refresh === "function") node.refresh();
+                        } catch (_) {}
+                    }
+                    if (typeof node._refreshAllParts === "function" && ccs !== want) {
+                        try { node._refreshAllParts(); } catch (_) {}
+                    }
+                }
+                const ch = node.children;
+                if (Array.isArray(ch)) for (let i = 0; i < ch.length; i++) walk(ch[i], depth + 1);
+            };
+            walk(sc, 0);
+        } catch (_) {}
+    };
     window.PMZ_applyRenderScale = mode => {
         globalThis.__pmzRenderScaleMode = (mode === "native" || mode === "0.75") ? mode : "screen";
         if (typeof window.PMZ_applyRenderScaleHost === "function") window.PMZ_applyRenderScaleHost(globalThis.__pmzRenderScaleMode);
         try { if (typeof Graphics._updateAllElements === "function") Graphics._updateAllElements(); } catch (e) {}
+        rebuildActiveWindows();
     };
     const FS = PIXI.systems && PIXI.systems.FilterSystem && PIXI.systems.FilterSystem.prototype;
     if (FS && FS.push) {
@@ -782,6 +802,7 @@
     if (window.Window && Window.prototype._createClientArea && PIXI.filters && PIXI.filters.AlphaFilter) {
         const NORMAL = PIXI.BLEND_MODES.NORMAL;
         const plainBlend = c => {
+            if (c._mask || (c.filters && c.filters.length && c.filters.some(fl => fl && fl.enabled !== false))) return false;
             if (c.blendMode !== undefined && c.blendMode !== NORMAL) return false;
             const ch = c.children;
             if (ch) for (let i = 0; i < ch.length; i++) if (ch[i].visible && !plainBlend(ch[i])) return false;
@@ -1059,10 +1080,12 @@
                     return C;
                 }
                 C.fs = require("fs"); C.path = require("path");
+                C.rfs = (window.require && window.require("fs")) || C.fs;
                 C.pageDir = C.path.dirname(process.mainModule.filename);
                 C.root = C.path.join(C.pageDir, "pmz-cache");
                 C.read = C.write = true;
             } catch (e) { PMZ_IMG.cacheOff = "no node fs: " + (e && e.message); return C; }
+            const rfs = C.rfs || C.fs;
 
             const inside = (p, base) => p.startsWith(base + C.path.sep);
             const srcFile = full => ENG.isEnc(full) ? ENG.encFile(full) : full;
@@ -1078,7 +1101,7 @@
                 if (C.stats.has(rel.full)) return C.stats.get(rel.full);
                 let r = null;
                 try {
-                    const st = C.fs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
+                    const st = rfs.statSync(C.path.join(C.pageDir, srcFile(rel.full)));
                     if (st.isFile()) r = { size: st.size, mtime: Math.round(st.mtimeMs) };
                 } catch (e) { /* source missing */ }
                 C.stats.set(rel.full, r);
@@ -1102,7 +1125,10 @@
                 C.checked = true;
                 try {
                     const fs = C.fs;
-                    if (fs.lstatSync(C.pageDir).isSymbolicLink()) throw new Error("page dir is a symlink");
+                    let pageSt = null;
+                    try { pageSt = fs.lstatSync(C.pageDir); } catch (e) {}
+                    if (!pageSt) { fs.mkdirSync(C.pageDir, { recursive: true }); pageSt = fs.lstatSync(C.pageDir); }
+                    if (pageSt.isSymbolicLink()) throw new Error("page dir is a symlink");
                     const pageReal = fs.realpathSync(C.pageDir);
                     if (typeof nw === "undefined" || !nw.__dirname) throw new Error("no nw.__dirname");
                     const nwReal = fs.realpathSync(nw.__dirname);
@@ -1210,13 +1236,17 @@
                 const rel = relOf(url);
                 if (!rel) return null;
                 const enc = ENG.isEnc(rel.full);
-                const fd = C.fs.openSync(C.path.join(C.pageDir, srcFile(rel.full)), "r");
+                let fp = C.path.join(C.pageDir, srcFile(rel.full));
+                if (rfs !== C.fs && typeof rfs.realpathSync === "function") {
+                    try { fp = rfs.realpathSync(fp); } catch (e) {}
+                }
+                const fd = rfs.openSync(fp, "r");
                 try {
                     const b = Buffer.alloc(40), o = enc ? 32 : 16;
-                    if (C.fs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
+                    if (rfs.readSync(fd, b, 0, 40, 0) < o + 8) return null;
                     const w = b.readUInt32BE(o), h = b.readUInt32BE(o + 4);
                     return w > 0 && h > 0 && w < 65536 && h < 65536 ? { w, h } : null;
-                } finally { C.fs.closeSync(fd); }
+                } finally { rfs.closeSync(fd); }
             };
             return C;
         })();
@@ -1240,7 +1270,7 @@
                     d = String(d).replace(/^img\//, "").replace(/\/+$/, "");
                     if (!/^[\w-]+$/.test(d)) continue;
                     let names = [];
-                    try { names = IMG_CACHE.fs.readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
+                    try { names = (IMG_CACHE.rfs || IMG_CACHE.fs).readdirSync(IMG_CACHE.path.join(IMG_CACHE.pageDir, "img", d)); } catch (e) { continue; }
                     for (const n of names.sort()) {
                         const ext = ENG.isEnc("img/" + d + "/" + n.replace(/\.[^.]*$/, ".png")) ? ENG.encExt : ".png";
                         if (!n.toLowerCase().endsWith(ext.toLowerCase())) continue;
@@ -1461,6 +1491,7 @@
                 const R = Graphics.app && Graphics.app.renderer, r = R && R.resolution;
                 return r && r <= 0.9 && !window.PMZ_WIN_OFF ? r : 0;
             };
+            window._pmzWinScale = winScale;
             const pin = (b) => {   // texture size in game units = _pmzW x _pmzH whatever PIXI recomputes
                 const bt = b._baseTexture;
                 if (!bt || bt._pmzPinned) return;
@@ -1699,9 +1730,24 @@
         String((window.process && process.env && process.env.POCKETMZ_MAP_CACHE) || "on") !== "off") {
         const MAP_TEXT = window.PMZ_MAP_TEXT = { src: "", text: "", hits: 0 };
         const _loadDataFile = DataManager.loadDataFile;
+        const stripC = fn => String(fn || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const isVanillaLoadDataFile = fn => {
+            if (typeof fn !== "function") return false;
+            const s = stripC(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 900) return false;
+            return s.includes("XMLHttpRequest") && s.includes("data/") && s.includes(".open(") && s.includes(".send(");
+        };
+        const isVanillaOnXhrLoad = fn => {
+            if (typeof fn !== "function") return true;
+            const s = stripC(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 500) return false;
+            return s.includes("JSON.parse") && s.includes("onLoad");
+        };
+        const _vanillaLoad = isVanillaLoadDataFile(_loadDataFile);
+        const canFastHit = () => !MAP_TEXT.off && _vanillaLoad && isVanillaOnXhrLoad(DataManager.onXhrLoad);
         DataManager.loadDataFile = function(name, src) {
             if (name !== "$dataMap") return _loadDataFile.apply(this, arguments);
-            if (MAP_TEXT.src === src && MAP_TEXT.text) {
+            if (canFastHit() && MAP_TEXT.src === src && MAP_TEXT.text) {
                 const text = MAP_TEXT.text;
                 window[name] = null;
                 MAP_TEXT.hits++;
@@ -1717,15 +1763,30 @@
                 }, 0);
                 return;
             }
-            // read through the engine; keep the text the request returns
+            if (!canFastHit()) return _loadDataFile.apply(this, arguments);
+            // read through the engine; keep only the matching text response for "data/" + src
+            const _open = XMLHttpRequest.prototype.open;
             const _send = XMLHttpRequest.prototype.send;
+            const expectSuffix = "data/" + String(src || "");
+            XMLHttpRequest.prototype.open = function(method, url) {
+                this._pmzReqUrl = String(url || "");
+                return _open.apply(this, arguments);
+            };
             XMLHttpRequest.prototype.send = function() {
                 this.addEventListener("load", () => {
-                    if (this.status < 400 && !MAP_TEXT.off && typeof this.responseText === "string") { MAP_TEXT.src = src; MAP_TEXT.text = this.responseText; }
+                    if (this.status < 400 && !MAP_TEXT.off &&
+                        (!this.responseType || this.responseType === "text") &&
+                        typeof this._pmzReqUrl === "string" &&
+                        this._pmzReqUrl.replace(/\\/g, "/").split("?")[0].endsWith(expectSuffix) &&
+                        typeof this.responseText === "string") {
+                        MAP_TEXT.src = src;
+                        MAP_TEXT.text = this.responseText;
+                    }
                 });
                 return _send.apply(this, arguments);
             };
-            try { return _loadDataFile.apply(this, arguments); } finally { XMLHttpRequest.prototype.send = _send; }
+            try { return _loadDataFile.apply(this, arguments); }
+            finally { XMLHttpRequest.prototype.open = _open; XMLHttpRequest.prototype.send = _send; }
         };
     }
 // --- module: patches/src/common/map-events-cache.js ---
@@ -1774,17 +1835,32 @@
         window.Game_Variables && Game_Variables.prototype.setValue &&
         !Game_Map.prototype.requestRefresh._pmzDepIndex) {
 
-        const _origMeets = Game_Event.prototype.meetsConditions;
+        const stripComments = fn => String(fn || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
         const isStandardMeets = fn => {
-            if (fn === _origMeets) return true;
-            const s = String(fn);
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
             return s.includes("switch1Valid") && s.includes("switch2Valid") &&
                 s.includes("variableValid") && s.includes("selfSwitchValid") &&
                 s.includes("itemValid") && s.includes("actorValid") && s.length <= 1600;
         };
+        const isStandardEventRefresh = fn => {
+            if (fn === undefined) return true;
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s)) return false;
+            return s.includes("findProperPageIndex") && s.includes("setupPage") && s.length <= 600;
+        };
+        const isVanillaVarSet = fn => {
+            if (typeof fn !== "function") return false;
+            const s = stripComments(fn);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > 450) return false;
+            return s.includes("this._data") && s.includes("onChange");
+        };
 
         let _depKind = 0; // 0: none, 1: switch, 2: variable
         let _depId = 0;
+        let _depNoop = false;
 
         // Index state lives in a module-level WeakMap (Game_Map -> { ok, sw, vr, evLen }): nothing is attached to
         // $gameMap, so JsonEx never saves it and a save written by an older patch version cannot revive a stale {}.
@@ -1793,7 +1869,8 @@
         const rebuildIndex = map => {
             depState.set(map, { ok: false, sw: null, vr: null, evLen: 0 });
             try {
-                if (!isStandardMeets(Game_Event.prototype.meetsConditions)) return false;
+                if (!isStandardMeets(Game_Event.prototype.meetsConditions) ||
+                    !isStandardEventRefresh(Game_Event.prototype.refresh)) return false;
                 const sw = new Set();
                 const vr = new Set();
                 const evs = map._events;
@@ -1838,6 +1915,7 @@
 
         const _origReqRefresh = GM.requestRefresh;
         const wrappedReqRefresh = function() {
+            if (_depNoop) return;
             if (_depKind !== 0 && this._events) {
                 // a map restored from a save has no index yet (setupEvents did not run): build it on first use
                 let st = depState.get(this);
@@ -1858,28 +1936,33 @@
 
         const _origSwSet = Game_Switches.prototype.setValue;
         Game_Switches.prototype.setValue = function(switchId, value) {
-            const pk = _depKind, pid = _depId;
-            _depKind = 1; _depId = switchId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 1; _depId = switchId; _depNoop = false;
             try {
                 return _origSwSet.call(this, switchId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
 
         const _origVarSet = Game_Variables.prototype.setValue;
+        const _vanillaVarSet = isVanillaVarSet(_origVarSet);
         const _floorsNum = String(_origVarSet).includes("Math.floor");
         Game_Variables.prototype.setValue = function(variableId, value) {
+            let unchanged = false;
             if (variableId > 0 && window.$dataSystem && variableId < $dataSystem.variables.length) {
                 const nv = (_floorsNum && typeof value === "number") ? Math.floor(value) : value;
-                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) return;
+                if (this._data && this._data[variableId] === nv && !(typeof nv === "number" && nv !== nv)) {
+                    if (_vanillaVarSet) return;
+                    unchanged = true;
+                }
             }
-            const pk = _depKind, pid = _depId;
-            _depKind = 2; _depId = variableId;
+            const pk = _depKind, pid = _depId, pn = _depNoop;
+            _depKind = 2; _depId = variableId; _depNoop = unchanged;
             try {
                 return _origVarSet.call(this, variableId, value);
             } finally {
-                _depKind = pk; _depId = pid;
+                _depKind = pk; _depId = pid; _depNoop = pn;
             }
         };
     }
@@ -2499,9 +2582,11 @@
                 return _battleTerm.apply(this, arguments);
             } finally {
                 try {
+                    const sm = window.SceneManager;
+                    const stillInBattle = !!(sm && Array.isArray(sm._stack) && sm._stack.some(sc => sc === Scene_Battle || sc instanceof Scene_Battle));
                     const pre = this._pmzPreBattleUrls;
                     const cache = ImageManager._cache;
-                    if (pre && cache) {
+                    if (!stillInBattle && pre && cache) {
                         const keep = protectedUrls();
                         let freed = 0;
                         for (const url of Object.keys(cache)) {

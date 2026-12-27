@@ -1,3 +1,20 @@
+    // Record whether MV Window#_refresh* methods are vanilla before any PocketMZ wrapper touches them.
+    const _mvWinVanilla = {};
+    if (window.Window && Window.prototype) {
+        const _stripC = f => String(f || "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        const _chkMvWin = (f, sprKey, reqs, maxLen) => {
+            if (typeof f !== "function") return false;
+            const s = _stripC(f);
+            if (/\.(?:call|apply)\s*\(/.test(s) || s.length > maxLen) return false;
+            if (!s.includes(sprKey) || !s.includes("new Bitmap") || !s.includes("setFrame")) return false;
+            if (s.includes(".blt(")) return reqs.every(k => s.includes(k));
+            return s.length <= 350 && !s.includes("ImageManager");
+        };
+        _mvWinVanilla._refreshBack = _chkMvWin(Window.prototype._refreshBack, "_windowBackSprite", ["_margin", "96"], 1100);
+        _mvWinVanilla._refreshFrame = _chkMvWin(Window.prototype._refreshFrame, "_windowFrameSprite", ["24", "96"], 1400);
+        _mvWinVanilla._refreshCursor = _chkMvWin(Window.prototype._refreshCursor, "_windowCursorSprite", ["_cursorRect", "96", "48"], 1700);
+    }
+
     // 7. Window contents freed when replaced. MV's Window_Base#createContents makes a new Bitmap
     //    (a canvas the size of the window) and drops the old one without freeing it; MZ destroys
     //    it first. Message / name-box plugins recreate contents for every message, and the old
@@ -79,7 +96,8 @@
                         for (const w of windowsIn(old, new Set())) {
                             if (keep.has(w)) continue;
                             for (const b of [w.contents, w._windowBackSprite && w._windowBackSprite.bitmap,
-                                             w._windowFrameSprite && w._windowFrameSprite.bitmap]) {
+                                             w._windowFrameSprite && w._windowFrameSprite.bitmap,
+                                             w._windowCursorSprite && w._windowCursorSprite.bitmap]) {
                                 if (own(b)) release(b);
                             }
                         }
