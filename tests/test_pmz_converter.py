@@ -245,7 +245,7 @@ def test_se_routing_parent_dir_case_and_rollback():
 
         orig_rename = os.rename
         def flaky_rename(a, b):
-            if str(a).endswith(".__pmz_case_tmp__") and str(b).endswith("Hero.png"):
+            if str(a).endswith(".~pmzc") and str(b).endswith("Hero.png"):
                 raise OSError("simulated step-2 lock")
             return orig_rename(a, b)
 
@@ -255,7 +255,7 @@ def test_se_routing_parent_dir_case_and_rollback():
         assert any("case_rename_failed" in w for w in r2["warnings"])
         files = os.listdir(os.path.join(d2, "img", "pictures"))
         assert "hero.png" in files, f"original file lost: {files}"
-        assert not any(".__pmz_case_tmp__" in fn for fn in files), f"temp left behind: {files}"
+        assert not any(".~pmzc" in fn for fn in files), f"temp left behind: {files}"
     finally:
         shutil.rmtree(d2, ignore_errors=True)
 

@@ -1,5 +1,6 @@
 """PocketMZ PC Converter offline preprocessing & health-check package."""
 
+from .winpath import win_long_path
 from .decrypt import decrypt_game_assets
 from .case_check import check_and_fix_case
 from .image_scale import scale_safe_images
@@ -17,6 +18,7 @@ from .transfer import (
 )
 
 __all__ = [
+    "win_long_path",
     "decrypt_game_assets",
     "check_and_fix_case",
     "scale_safe_images",

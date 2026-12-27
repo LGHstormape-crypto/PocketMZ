@@ -22,6 +22,7 @@ import subprocess
 import tarfile
 import sys
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -45,12 +46,13 @@ RUNTIME_FILES = {
     "credits.html",
     "vk_swiftshader_icd.json",
 }
-RUNTIME_DIRS = {"locales", "swiftshader"}
+RUNTIME_DIRS = {"swiftshader"}
 
 _TOOLS_DIR = os.path.dirname(os.path.realpath(__file__))
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 from pmz_converter import (
+    win_long_path,
     decrypt_game_assets as pmz_decrypt_assets,
     check_and_fix_case as pmz_check_case,
     scale_safe_images as pmz_scale_images,
@@ -58,9 +60,8 @@ from pmz_converter import (
     write_manifest as pmz_write_manifest,
 )
 MB = 1024 * 1024
-REMOTE_ROOT = "/storage/roms/rpgmaker"
-REMOTE_SCAN = "/storage/pocketmz/pocketmz-scan.sh"
 DLSITE_RE = re.compile(r"(?<![A-Za-z0-9])[RVB]J\d{6,8}(?!\d)")
+DEFAULT_TITLES = frozenset({"project1", "project2", "untitled", "無題"})
 
 
 class ToolError(Exception):
@@ -162,16 +163,17 @@ def find_7z():
 def rmtree(path):
     def onexc(func, p, exc):
         try:
-            os.chmod(p, stat.S_IWRITE)
-            func(p)
+            lp = win_long_path(p)
+            os.chmod(lp, stat.S_IWRITE)
+            func(lp)
         except OSError:
             pass
-    shutil.rmtree(path, onexc=onexc)
+    shutil.rmtree(win_long_path(path), onexc=onexc)
 
 
 def dir_size(path):
     total = 0
-    for dp, _dn, fn in os.walk(path):
+    for dp, _dn, fn in os.walk(win_long_path(path)):
         for f in fn:
             try:
                 total += os.lstat(os.path.join(dp, f)).st_size
@@ -318,11 +320,82 @@ def classify(entries):
 
 # ---------------------------------------------------------------- sources
 
+def _score_decoded_names(raw_list, encoding):
+    """Score strict decode quality for CP932 vs CP936 on non-UTF8 ZIP entries."""
+    score = 0
+    kana_cnt = 0
+    hw_kata_cnt = 0
+    for raw in raw_list:
+        try:
+            s = raw.decode(encoding, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        for ch in s:
+            cp = ord(ch)
+            if 0x3040 <= cp <= 0x30FF:
+                kana_cnt += 1
+                score += 6
+            elif 0xFF61 <= cp <= 0xFF9F:
+                hw_kata_cnt += 1
+                score -= 5
+            elif 0x4E00 <= cp <= 0x9FFF:
+                score += 2
+            elif cp < 0x20 or cp == 0xFFFD:
+                score -= 20
+    # Half-width katakana without full-width kana is a classic GBK-as-SJIS garble signal
+    if hw_kata_cnt > 0 and kana_cnt == 0:
+        score -= hw_kata_cnt * 6
+    return score
+
+
+def detect_zip_mcp(zip_path):
+    """Inspect ZIP header UTF-8 flags, System.json locale, and CP932/CP936 candidates."""
+    try:
+        with zipfile.ZipFile(win_long_path(zip_path), "r") as zf:
+            infos = zf.infolist()
+            raw_non_ascii = []
+            sys_info = None
+            for info in infos:
+                norm_low = info.filename.replace("\\", "/").lower()
+                if norm_low == "data/system.json" or norm_low.endswith("/data/system.json"):
+                    if sys_info is None or norm_low.count("/") < sys_info.filename.replace("\\", "/").count("/"):
+                        sys_info = info
+                if (info.flag_bits & 0x800) == 0:
+                    raw = info.filename.encode("cp437", errors="ignore")
+                    if any(b >= 0x80 for b in raw):
+                        raw_non_ascii.append(raw)
+            if not raw_non_ascii:
+                return []
+            if sys_info is not None:
+                try:
+                    sys_raw = zf.read(sys_info)
+                    sys_obj = json.loads(sys_raw.decode("utf-8-sig", errors="replace"))
+                    loc = str((sys_obj or {}).get("locale") or "").strip().lower()
+                    if loc.startswith("zh"):
+                        return ["-mcp=936"]
+                    if loc.startswith("ja"):
+                        return ["-mcp=932"]
+                except Exception:
+                    pass
+    except (zipfile.BadZipFile, OSError):
+        return []
+
+    s932 = _score_decoded_names(raw_non_ascii, "cp932")
+    s936 = _score_decoded_names(raw_non_ascii, "cp936")
+    if s936 is not None and s932 is None:
+        return ["-mcp=936"]
+    if s932 is not None and s936 is None:
+        return ["-mcp=932"]
+    if s936 is not None and s932 is not None and s936 > s932:
+        return ["-mcp=936"]
+    return ["-mcp=932"]
+
+
 class ArchiveSource:
     def __init__(self, seven, path):
         self.seven = seven
         self.path = Path(path)
-        self.extra = ["-mcp=932"] if self.path.suffix.lower() == ".zip" else []
+        self.extra = detect_zip_mcp(self.path) if self.path.suffix.lower() == ".zip" else []
 
     def _run(self, args):
         # cwd = archive folder + relative name: absolute non-ASCII paths failed before
@@ -427,16 +500,16 @@ class Work:
     def __init__(self, out, id_):
         self.parent = out / "_work"
         self.id = id_
-        self.base = self.parent / f"{id_}-{secrets.token_hex(4)}"
+        self.base = self.parent / f"w-{secrets.token_hex(4)}"
 
     def new(self, label):
         p = self.base / label
-        p.mkdir(parents=True)
+        os.makedirs(win_long_path(p), exist_ok=True)
         return p
 
     def cleanup(self):
         # only ever delete the dir this run created
-        if self.base.exists() and self.base.parent == self.parent and self.base.name.startswith(self.id + "-"):
+        if os.path.exists(win_long_path(self.base)) and self.base.parent == self.parent and self.base.name.startswith("w-"):
             rmtree(self.base)
             try:
                 self.parent.rmdir()
@@ -501,9 +574,26 @@ def strip_runtime(final):
         if p.is_symlink():
             continue
         if p.is_file() and (p.suffix.lower() in RUNTIME_EXTS or low in RUNTIME_FILES):
-            freed += p.stat().st_size
-            p.unlink()
+            lp = win_long_path(p)
+            freed += os.stat(lp).st_size
+            os.unlink(lp)
             n += 1
+        elif p.is_dir() and low == "locales":
+            # CV-5: Only remove Chromium .pak/.pak.info files; preserve game localization JSON/files
+            for child in list(p.iterdir()):
+                if child.is_symlink() or not child.is_file():
+                    continue
+                clow = child.name.lower()
+                if clow.endswith(".pak") or clow.endswith(".pak.info"):
+                    lp = win_long_path(child)
+                    freed += os.stat(lp).st_size
+                    os.unlink(lp)
+                    n += 1
+            try:
+                if not any(p.iterdir()):
+                    os.rmdir(win_long_path(p))
+            except OSError:
+                pass
         elif p.is_dir() and low in RUNTIME_DIRS:
             freed += dir_size(p)
             rmtree(p)
@@ -528,6 +618,8 @@ def transcode_videos(final, kind, height_max=480):
         print("    未找到 ffmpeg/ffprobe，跳过 --video")
         return
     mdir = final / ("www/movies" if kind == "mv" else "movies")
+    if kind == "mv" and not mdir.is_dir():
+        mdir = final / "movies"
     if not mdir.is_dir():
         return
     for f in sorted(mdir.iterdir()):
@@ -536,7 +628,7 @@ def transcode_videos(final, kind, height_max=480):
         # RPG Maker loads movies/*.webm, but some games ship MP4 (H.264) under that name; the
         # browser sniffs the content and plays both. MP4 stays MP4 (H.264 decodes cheaper on the
         # handheld's CPU than VP9), WebM stays WebM.
-        with open(f, "rb") as fh:
+        with open(win_long_path(f), "rb") as fh:
             head = fh.read(12)
         if head[:4] == b"\x1a\x45\xdf\xa3":
             container = "webm"
@@ -544,17 +636,28 @@ def transcode_videos(final, kind, height_max=480):
             container = "mp4"
         else:
             continue
-        pr = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                             "stream=height", "-of", "csv=p=0", str(f)],
-                            capture_output=True, stdin=subprocess.DEVNULL)
+        pr = subprocess.run(
+            [ffprobe, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=height,codec_name,pix_fmt:stream_tags=alpha_mode",
+             "-of", "json", str(f)],
+            capture_output=True, stdin=subprocess.DEVNULL,
+        )
         try:
-            height = int(pr.stdout.decode().strip().split(",")[0])
-        except (ValueError, IndexError):
+            probe_data = json.loads(pr.stdout.decode("utf-8", "replace"))
+            stream = (probe_data.get("streams") or [{}])[0]
+            height = int(stream.get("height") or 0)
+            pix_fmt = str(stream.get("pix_fmt") or "").lower()
+            tags = stream.get("tags") or {}
+            alpha_mode = str(tags.get("alpha_mode") or tags.get("ALPHA_MODE") or "").strip()
+        except (ValueError, IndexError, TypeError, AttributeError):
+            continue
+        if alpha_mode == "1" or pix_fmt.startswith("yuva"):
+            print(f"    跳过透明视频（保留 Alpha 通道）: {f.name}")
             continue
         if height <= height_max:
             continue
         tmp = f.with_name(f"{f.stem}.__tmp__{f.suffix}")
-        before = f.stat().st_size
+        before = os.stat(win_long_path(f)).st_size
         print(f"    转码视频 {f.name} ({height}p) ...")
         if container == "webm":
             enc = ["-c:v", "libvpx-vp9", "-crf", "36", "-b:v", "0", "-row-mt", "1",
@@ -565,57 +668,40 @@ def transcode_videos(final, kind, height_max=480):
         r = subprocess.run([ffmpeg, "-y", "-nostdin", "-v", "error", "-i", str(f), "-vf", f"scale=-2:{height_max}",
                             *enc, str(tmp)],
                            capture_output=True, stdin=subprocess.DEVNULL)
-        if r.returncode != 0:
-            tmp.unlink(missing_ok=True)
+        if r.returncode != 0 or not os.path.isfile(win_long_path(tmp)):
+            try:
+                if os.path.exists(win_long_path(tmp)):
+                    os.unlink(win_long_path(tmp))
+            except OSError:
+                pass
             print(f"    转码失败，保留原文件: {f.name}")
             continue
-        os.replace(tmp, f)
-        print(f"    {f.name}: {human(before)} -> {human(f.stat().st_size)}")
+        after = os.stat(win_long_path(tmp)).st_size
+        if after == 0 or after >= before:
+            try:
+                os.unlink(win_long_path(tmp))
+            except OSError:
+                pass
+            print(f"    转码后体积未减小，保留原文件: {f.name} ({human(before)} -> {human(after)})")
+            continue
+        os.replace(win_long_path(tmp), win_long_path(f))
+        print(f"    {f.name}: {human(before)} -> {human(after)}")
 
 
 def send_folder(folder, host, size):
-    name = folder.name
-    if "'" in name or any(ord(c) < 32 for c in name):
-        raise ToolError("文件夹名含单引号或控制字符，拒绝发送")
-    if not re.fullmatch(r"[A-Za-z0-9._@\-]+", host) or host.startswith("-"):
-        raise ToolError(f"主机名不合法: {host}")
-    ssh = shutil.which("ssh")
-    if not ssh:
-        raise ToolError("需要 OpenSSH ssh")
-    sshcmd = [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host]
-    r = subprocess.run([*sshcmd, "df -k /storage/roms"], capture_output=True, stdin=subprocess.DEVNULL)
+    """CV-7: Delegate legacy --send directly to pmz_converter.transfer.push_game."""
+    from pmz_converter.transfer import DeviceConfig, TransferError, push_game
+    user = "root"
+    target_host = str(host or "").strip()
+    if "@" in target_host:
+        user, target_host = target_host.split("@", 1)
+    cfg = DeviceConfig(host=target_host, user=user)
     try:
-        avail = int(r.stdout.decode().strip().splitlines()[-1].split()[3]) * 1024
-    except (ValueError, IndexError):
-        raise ToolError("无法读取掌机剩余空间（ssh 连接失败？）")
-    if avail < size + 200 * MB:
-        raise ToolError(f"掌机空间不足：剩余 {human(avail)}，需要 {human(size + 200 * MB)}")
-    dest = f"{REMOTE_ROOT}/{name}"
-    remote = f"mkdir -p '{dest}' && tar -xf - -C '{dest}'"
-    print(f"    发送到 {host}:{dest} ...")
-    # tar stream written by Python's tarfile (Windows tar.exe crashed on Japanese paths)
-    sp = subprocess.Popen([*sshcmd, remote], stdin=subprocess.PIPE)
-    err = None
-    try:
-        with tarfile.open(fileobj=sp.stdin, mode="w|", format=tarfile.GNU_FORMAT, encoding="utf-8") as tf:
-            for p in sorted(folder.rglob("*")):
-                tf.add(str(p), arcname=p.relative_to(folder).as_posix(), recursive=False)
-    except (OSError, tarfile.TarError) as e:
-        err = e
-    finally:
-        try:
-            sp.stdin.close()
-        except OSError:
-            pass
-    src = sp.wait()
-    if src != 0 or err:
-        raise ToolError(f"发送失败（ssh={src}{', ' + str(err) if err else ''}）")
-    r = subprocess.run([*sshcmd, REMOTE_SCAN], capture_output=True, stdin=subprocess.DEVNULL)
-    for line in r.stdout.decode("utf-8", "replace").splitlines():
-        if "added:" in line:
-            print("    " + line.strip())
-    if r.returncode != 0:
-        raise ToolError("掌机扫描脚本返回错误")
+        res = push_game(cfg, str(folder), conflict="overwrite", refresh_library=True)
+    except TransferError as exc:
+        raise ToolError(f"发送失败: {exc}") from exc
+    print(f"    已推送到 {res['remote_dir']} (刷新库={res['library_refreshed']})")
+    return res
 
 
 # ---------------------------------------------------------------- item processing
@@ -629,7 +715,28 @@ def make_id(item_name, entries, title):
                 break
     if m:
         return m.group(0)
-    return sanitize(title, 40) or sanitize(Path(item_name).stem, 40) or "game"
+    clean_title = sanitize(title, 40) if title else ""
+    if clean_title and clean_title.strip().lower() not in DEFAULT_TITLES:
+        return clean_title
+    return sanitize(Path(item_name).stem, 40) or clean_title or "game"
+
+
+def resolve_output_dir(out_root, folder_name, outer_name, used_names=None):
+    """CV-10: Disambiguate colliding batch/existing output folder names using archive stem."""
+    used = used_names if used_names is not None else set()
+    cand = out_root / folder_name
+    if not os.path.exists(win_long_path(cand)) and folder_name.lower() not in used:
+        used.add(folder_name.lower())
+        return cand
+    stem = sanitize(Path(outer_name).stem, 40)
+    base = f"{folder_name} ({stem})" if stem and stem.lower() != folder_name.lower() else folder_name
+    cand = out_root / base
+    n = 2
+    while os.path.exists(win_long_path(cand)) or cand.name.lower() in used:
+        cand = out_root / f"{base} ({n})"
+        n += 1
+    used.add(cand.name.lower())
+    return cand
 
 
 def reject(item, res, reason, o):
@@ -646,7 +753,7 @@ def reject(item, res, reason, o):
     return res
 
 
-def process(item, seven, o):
+def process(item, seven, o, used_out_names=None):
     res = Result(item.path.name)
     work = None
     final = None
@@ -709,8 +816,10 @@ def process(item, seven, o):
         res.res, res.plugins = resolution, plugins
         id_ = make_id(outer_name, id_entries, title)
         st = sanitize(title, 40) if title else ""
+        if st and st.strip().lower() in DEFAULT_TITLES:
+            st = ""
         folder_name = f"{id_} {st}".strip() if st and st != id_ else id_   # no DLsite code: id is the title
-        final = item.out / folder_name
+        final = resolve_output_dir(item.out, folder_name, outer_name, used_out_names)
         label = {"mz": "MZ", "mv": "MV", "packed": "待解包(EVB)"}[v.kind]
 
         if v.kind == "packed" and not evb_available():
@@ -735,11 +844,9 @@ def process(item, seven, o):
                     res.outcome = f"{label} [{mf['rating']}]"
                     print(f"    [dry-run] rating={mf['rating']} rec={mf['recommended']['runtime']}/{mf['recommended']['renderScale']} missing={len(mf['missingAssets'])}")
             return res
-        if final.exists():
-            raise ToolError(f"目标文件夹已存在: {final}")
 
         # extract / copy the game root into its final folder
-        item.out.mkdir(parents=True, exist_ok=True)
+        os.makedirs(win_long_path(item.out), exist_ok=True)
         if work is None:
             work = Work(item.out, id_)
         if isinstance(src, ArchiveSource):
@@ -750,14 +857,14 @@ def process(item, seven, o):
             if not game:
                 raise ToolError("解压后找不到游戏根目录")
             root = ex / game[1]
-            final.mkdir()
+            os.makedirs(win_long_path(final), exist_ok=True)
             created = True
             for child in list(root.iterdir()):
-                shutil.move(str(child), str(final / child.name))
+                shutil.move(win_long_path(child), win_long_path(final / child.name))
         else:
             print("    复制中 ...")
             root = src.path / v.prefix
-            shutil.copytree(root, final, symlinks=True)
+            shutil.copytree(win_long_path(root), win_long_path(final), symlinks=True)
             created = True
 
         if v.kind == "packed":
@@ -977,7 +1084,17 @@ def _run_transfer_cli(argv):
         if sub == "pull-save":
             res = pull_save(cfg, o.game_id, o.out, volume=o.volume, dry_run=o.dry_run)
             tag = "[dry-run] " if res["dry_run"] else ""
-            print(f"{tag}拉取完成: {res['local_dir']} (清单: {res['manifest_path']})")
+            if res.get("has_corrupt"):
+                bad = res.get("corrupt_files") or []
+                print(
+                    f"{tag}警告：拉取到的存档包含 {len(bad)} 个损坏槽位（已保存至 {res['local_dir']}，请勿误清卡）：",
+                    file=sys.stderr,
+                )
+                for item in bad:
+                    print(f"  - {item.get('path')}: {item.get('reason')}", file=sys.stderr)
+                print(f"{tag}已拉取但含损坏槽位: {res['local_dir']} (清单: {res['manifest_path']})")
+            else:
+                print(f"{tag}拉取完成: {res['local_dir']} (清单: {res['manifest_path']})")
             return 0
         if sub == "push-save":
             res = push_save(cfg, o.game_id, o.local_save_dir, volume=o.volume, dry_run=o.dry_run)
@@ -1037,9 +1154,11 @@ def main(argv=None):
     if o.dry_run:
         print("【dry-run】只检查，不会修改任何文件。")
     results = []
+    used_out_names = {}
     for i, it in enumerate(items, 1):
         print(f"[{i}/{len(items)}] {it.path.name}")
-        results.append(process(it, seven, o))
+        used_set = used_out_names.setdefault(str(it.out).lower(), set())
+        results.append(process(it, seven, o, used_out_names=used_set))
         print(f"    -> {results[-1].outcome}")
     print_table(results)
     if o.push_to and not o.dry_run:

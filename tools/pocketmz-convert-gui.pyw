@@ -14,6 +14,8 @@ import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 CLI = os.path.join(HERE, "pocketmz-convert.py")
 CONFIG_PATH = os.path.join(os.environ.get("APPDATA") or HERE, "PocketMZ", "converter.json")
 DEFAULT_HOST = "rocknix.local"
@@ -61,6 +63,61 @@ def save_config(data):
             json.dump(data, f, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
+
+def resolve_converted_game_dir(out_dir, first_input="", ask_dir_fn=None):
+    """CV-7: Resolve a valid MV/MZ game dir from _converted (auto-pick single, ask on multiple)."""
+    from pmz_converter.transfer import TransferError, validate_game_dir
+
+    base = (out_dir or "").strip()
+    if not base and first_input:
+        parent = first_input if os.path.isdir(first_input) else os.path.dirname(first_input)
+        base = os.path.join(parent, "_converted")
+    if not base:
+        return ""
+    base = os.path.normpath(base)
+    if not os.path.isdir(base):
+        return ""
+
+    try:
+        validate_game_dir(base)
+        return base
+    except TransferError:
+        pass
+
+    valid = []
+    try:
+        for name in sorted(os.listdir(base)):
+            if name.startswith("_"):
+                continue
+            cand = os.path.join(base, name)
+            if not os.path.isdir(cand):
+                continue
+            try:
+                validate_game_dir(cand)
+                valid.append(os.path.normpath(cand))
+            except TransferError:
+                continue
+    except OSError:
+        pass
+
+    if len(valid) == 1:
+        return valid[0]
+    if ask_dir_fn is not None:
+        picked = ask_dir_fn(initialdir=base)
+        return os.path.normpath(picked) if picked else ""
+    return valid[0] if valid else ""
+
+
+def format_pull_corrupt_warning(val):
+    """CV-2: Build explicit warning text listing corrupt pulled save slots."""
+    bad = val.get("corrupt_files") or []
+    lines = [f"- {c.get('path')}: {c.get('reason')}" for c in bad]
+    return (
+        f"拉取到的存档包含 {len(bad)} 个损坏槽位，请勿直接清空掌机原存档！\n\n"
+        + "\n".join(lines)
+        + f"\n\n已保存至:\n{val.get('local_dir', '')}\n清单: {val.get('manifest_path', '')}"
+    )
 
 
 class App:
@@ -189,7 +246,7 @@ class App:
             ttk.Label(fopt, text=FFMPEG_MISSING, foreground="#b00020").grid(
                 row=5, column=0, columnspan=5, sticky="w")
 
-        ttk.Checkbutton(fopt, text="转换后发送到掌机（旧 scp）", variable=self.v_send,
+        ttk.Checkbutton(fopt, text="转换后推送到掌机", variable=self.v_send,
                         command=self.update_video_state).grid(row=6, column=0, sticky="w", pady=(4, 0))
         self.e_host = ttk.Entry(fopt, textvariable=self.v_host, width=22)
         self.e_host.grid(row=6, column=1, columnspan=3, sticky="w", pady=(4, 0), padx=(10, 0))
@@ -339,13 +396,18 @@ class App:
             self.v_tr_src.set(os.path.normpath(d))
 
     def _tr_use_conv_out(self):
-        d = self.v_out.get().strip()
-        if not d and self.lb.size():
-            first = self.lb.get(0)
-            base = first if os.path.isdir(first) else os.path.dirname(first)
-            d = os.path.join(base, "_converted")
-        if d:
-            self.v_tr_src.set(os.path.normpath(d))
+        first = self.lb.get(0) if self.lb.size() else ""
+        picked = resolve_converted_game_dir(
+            self.v_out.get().strip(),
+            first_input=first,
+            ask_dir_fn=lambda initialdir: filedialog.askdirectory(
+                title="选择要推送的已转换游戏目录", initialdir=initialdir
+            ),
+        )
+        if picked:
+            self.v_tr_src.set(picked)
+        else:
+            messagebox.showinfo("未找到游戏目录", "输出目录中未检测到有效的 MV/MZ 游戏子目录，请先转换或手动选择。")
 
     def _tr_do_cancel(self):
         self.tr_cancel.set()
@@ -362,6 +424,7 @@ class App:
             return
         self.save_options()
         cfg = self._tr_cfg()
+        self.tr_cancel.clear()
         self._tr_set_busy(True)
         self.v_tr_info.set("正在探测设备…")
         def work():
@@ -424,12 +487,16 @@ class App:
         if not out:
             return
         cfg = self._tr_cfg()
+        self.tr_cancel.clear()
         self._tr_set_busy(True)
         self.v_tr_speed.set("正在拉取存档…")
         def work():
             try:
                 from pmz_converter.transfer import pull_save
-                res = pull_save(cfg, entry["game_id"], out, volume=entry["volume_id"])
+                res = pull_save(
+                    cfg, entry["game_id"], out, volume=entry["volume_id"],
+                    cancel_event=self.tr_cancel,
+                )
                 self.q.put(("tr_pull_ok", res))
             except Exception as e:
                 self.q.put(("tr_err", str(e)))
@@ -452,12 +519,16 @@ class App:
         ):
             return
         cfg = self._tr_cfg()
+        self.tr_cancel.clear()
         self._tr_set_busy(True)
         self.v_tr_speed.set("正在创建 pre-push 快照并回推…")
         def work():
             try:
                 from pmz_converter.transfer import push_save
-                res = push_save(cfg, entry["game_id"], local_dir, volume=entry["volume_id"])
+                res = push_save(
+                    cfg, entry["game_id"], local_dir, volume=entry["volume_id"],
+                    cancel_event=self.tr_cancel,
+                )
                 self.q.put(("tr_push_save_ok", res))
             except Exception as e:
                 self.q.put(("tr_err", str(e)))
@@ -635,8 +706,12 @@ class App:
                     messagebox.showinfo("推送完成", f"已推送至: {val['remote_dir']}")
                 elif kind == "tr_pull_ok":
                     self._tr_set_busy(False)
-                    self.v_tr_speed.set("拉取完成")
-                    messagebox.showinfo("拉取完成", f"已备份至:\n{val['local_dir']}\n清单: {val['manifest_path']}")
+                    if val.get("has_corrupt"):
+                        self.v_tr_speed.set("拉取完成（含损坏存档）")
+                        messagebox.showwarning("检测到损坏存档", format_pull_corrupt_warning(val))
+                    else:
+                        self.v_tr_speed.set("拉取完成")
+                        messagebox.showinfo("拉取完成", f"已备份至:\n{val['local_dir']}\n清单: {val['manifest_path']}")
                 elif kind == "tr_push_save_ok":
                     self._tr_set_busy(False)
                     self.v_tr_speed.set("回推完成")
@@ -683,6 +758,10 @@ class App:
             if not messagebox.askyesno("正在运行", "转换仍在进行，确定退出并停止吗？"):
                 return
             self.stop()
+        if self.tr_busy:
+            if not messagebox.askyesno("正在传输", "局域网传输仍在进行，确定取消传输并退出吗？"):
+                return
+            self.tr_cancel.set()
         self.root.destroy()
 
 

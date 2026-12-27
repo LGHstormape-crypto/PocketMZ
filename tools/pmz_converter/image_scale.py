@@ -4,6 +4,7 @@ import io
 import os
 
 from .decrypt import find_web_root
+from .winpath import win_long_path
 
 FORBIDDEN_DIRS = frozenset({
     "tilesets",
@@ -44,12 +45,14 @@ def scale_safe_images(game_dir, max_dim=2048, dry_run=False):
 
     web_root, _ = find_web_root(game_dir)
     img_root = os.path.join(web_root, "img")
-    if not os.path.isdir(img_root):
+    lp_img_root = win_long_path(img_root)
+    lp_game_dir = win_long_path(game_dir)
+    if not os.path.isdir(lp_img_root):
         return stats
 
-    for sub in sorted(os.listdir(img_root)):
+    for sub in sorted(os.listdir(lp_img_root)):
         sub_low = sub.lower()
-        sub_path = os.path.join(img_root, sub)
+        sub_path = os.path.join(lp_img_root, sub)
         if not os.path.isdir(sub_path):
             continue
         if sub_low in FORBIDDEN_DIRS:
@@ -62,6 +65,7 @@ def scale_safe_images(game_dir, max_dim=2048, dry_run=False):
                 if not low.endswith((".png", ".jpg", ".jpeg")):
                     continue
                 fp = os.path.join(root, fn)
+                rel_fp = os.path.relpath(fp, lp_game_dir).replace("\\", "/")
                 try:
                     old_size = os.path.getsize(fp)
                     with Image.open(fp) as im:
@@ -75,12 +79,17 @@ def scale_safe_images(game_dir, max_dim=2048, dry_run=False):
                         if dry_run:
                             stats["scaledCount"] += 1
                             stats["items"].append({
-                                "file": os.path.relpath(fp, game_dir).replace("\\", "/"),
+                                "file": rel_fp,
                                 "from": [w, h],
                                 "to": [nw, nh],
                             })
                             continue
-                        resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+                        src_im = im
+                        if src_im.mode in ("P", "PA", "LA"):
+                            src_im = src_im.convert(
+                                "RGBA" if ("transparency" in src_im.info or src_im.mode in ("PA", "LA")) else "RGB"
+                            )
+                        resized = src_im.resize((nw, nh), Image.Resampling.LANCZOS)
                         buf = io.BytesIO()
                         if low.endswith(".png"):
                             resized.save(buf, format="PNG", optimize=True)
@@ -100,11 +109,11 @@ def scale_safe_images(game_dir, max_dim=2048, dry_run=False):
                             stats["savedBytes"] += (old_size - new_size)
                             stats["scaledCount"] += 1
                             stats["items"].append({
-                                "file": os.path.relpath(fp, game_dir).replace("\\", "/"),
+                                "file": rel_fp,
                                 "from": [w, h],
                                 "to": [nw, nh],
                                 "savedBytes": old_size - new_size,
                             })
                 except Exception as e:
-                    stats["warnings"].append("scale_failed %s: %s" % (os.path.relpath(fp, game_dir), e))
+                    stats["warnings"].append("scale_failed %s: %s" % (rel_fp, e))
     return stats

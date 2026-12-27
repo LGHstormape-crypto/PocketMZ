@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
 import threading
@@ -58,19 +59,27 @@ class DeviceConfig:
         return p if p in ("auto", "bananaos", "rocknix", "custom") else "auto"
 
     def ssh_base_args(self) -> List[str]:
-        if not self.host or not str(self.host).strip():
+        host = str(self.host or "").strip()
+        if not host:
             raise TransferError("主机地址不能为空")
+        if host.startswith("-") or any(c.isspace() or ord(c) < 32 for c in host):
+            raise TransferError(f"非法主机地址: {host!r}")
+        user = str(self.user or "").strip()
+        if user and (user.startswith("-") or any(c.isspace() or ord(c) < 32 for c in user)):
+            raise TransferError(f"非法 SSH 用户名: {user!r}")
         args = [
             self.ssh_bin,
             "-o", "BatchMode=yes",
             "-o", f"ConnectTimeout={int(self.connect_timeout)}",
+            "-o", "ServerAliveInterval=10",
+            "-o", "ServerAliveCountMax=3",
             "-o", "StrictHostKeyChecking=accept-new",
             "-p", str(int(self.port)),
         ]
         if self.key_path and str(self.key_path).strip():
             args += ["-i", str(self.key_path).strip()]
-        target = f"{self.user}@{self.host}" if self.user else self.host
-        args.append(target)
+        target = f"{user}@{host}" if user else host
+        args += ["--", target]
         return args
 
 
@@ -584,13 +593,20 @@ def _resolve_target_name(base_name: str, existing: List[str], conflict: str) -> 
     raise TransferError(f"未知的同名策略: {conflict}")
 
 
-def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, overwrite: bool) -> str:
+def _build_remote_extract_script(
+    parent_dir: str,
+    final_name: str,
+    token: str,
+    overwrite: bool,
+    expected_files: Optional[int] = None,
+) -> str:
     return (
         "import os, shutil, sys, tarfile\n"
         f"parent = {parent_dir!r}\n"
         f"final_name = {final_name!r}\n"
         f"token = {token!r}\n"
         f"overwrite = {bool(overwrite)!r}\n"
+        f"expected_files = {expected_files!r}\n"
         "def _fsync_dir(d):\n"
         "    try:\n"
         "        dfd = os.open(d, os.O_RDONLY)\n"
@@ -606,6 +622,7 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         "final_dir = os.path.join(parent, final_name)\n"
         "shutil.rmtree(tmp_dir, ignore_errors=True)\n"
         "os.makedirs(tmp_dir, exist_ok=True)\n"
+        "got_files = 0\n"
         "try:\n"
         "    with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as tf:\n"
         "        for member in tf:\n"
@@ -631,6 +648,9 @@ def _build_remote_extract_script(parent_dir: str, final_name: str, token: str, o
         "                        out.write(chunk)\n"
         "                    out.flush()\n"
         "                    os.fsync(out.fileno())\n"
+        "                got_files += 1\n"
+        "    if expected_files is not None and got_files != expected_files:\n"
+        "        raise RuntimeError(f'Incomplete tar stream: {got_files}/{expected_files}')\n"
         "    _fsync_dir(tmp_dir)\n"
         "    _fsync_dir(parent)\n"
         "    if overwrite and os.path.exists(final_dir):\n"
@@ -723,7 +743,9 @@ def push_game(
 
     token = uuid.uuid4().hex[:10]
     tmp_path = f"{parent_dir}/.pmz-incoming-{token}"
-    remote_py = _build_remote_extract_script(parent_dir, final_name, token, overwrite=(conflict == "overwrite"))
+    remote_py = _build_remote_extract_script(
+        parent_dir, final_name, token, overwrite=(conflict == "overwrite"), expected_files=total_files
+    )
     remote_cmd = f"python3 -c {shlex.quote(remote_py)}"
     cmd = cfg.ssh_base_args() + [remote_cmd]
 
@@ -741,53 +763,62 @@ def push_game(
     except FileNotFoundError as exc:
         raise TransferError(f"未找到 SSH 客户端 ({cfg.ssh_bin})") from exc
 
+    tf = None
     try:
         assert proc.stdin is not None
-        with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tf:
-            for dp, dns, fns in os.walk(src_dir):
-                dns.sort()
-                fns.sort()
-                for fn in fns:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise TransferCancelled("用户已取消推送")
-                    fp = os.path.join(dp, fn)
-                    if not os.path.isfile(fp) or os.path.islink(fp):
-                        continue
-                    rel = os.path.relpath(fp, src_dir).replace("\\", "/")
-                    ti = tf.gettarinfo(fp, arcname=rel)
-                    with open(fp, "rb") as f:
-                        tf.addfile(ti, f)
-                    files_done += 1
-                    bytes_done += ti.size
-                    if progress_cb:
-                        elapsed = max(time.monotonic() - t_start, 0.001)
-                        progress_cb({
-                            "files_done": files_done,
-                            "files_total": total_files,
-                            "bytes_done": bytes_done,
-                            "bytes_total": total_bytes,
-                            "current_file": rel,
-                            "speed_bps": bytes_done / elapsed,
-                        })
+        tf = tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT)
+        for dp, dns, fns in os.walk(src_dir):
+            dns.sort()
+            fns.sort()
+            for fn in fns:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise TransferCancelled("用户已取消推送")
+                fp = os.path.join(dp, fn)
+                if not os.path.isfile(fp) or os.path.islink(fp):
+                    continue
+                rel = os.path.relpath(fp, src_dir).replace("\\", "/")
+                ti = tf.gettarinfo(fp, arcname=rel)
+                with open(fp, "rb") as f:
+                    tf.addfile(ti, f)
+                files_done += 1
+                bytes_done += ti.size
+                if progress_cb:
+                    elapsed = max(time.monotonic() - t_start, 0.001)
+                    progress_cb({
+                        "files_done": files_done,
+                        "files_total": total_files,
+                        "bytes_done": bytes_done,
+                        "bytes_total": total_bytes,
+                        "current_file": rel,
+                        "speed_bps": bytes_done / elapsed,
+                    })
+        tf.close()
+        tf = None
         proc.stdin.close()
         out, err = proc.communicate()
         if proc.returncode != 0:
             detail = err.decode("utf-8", errors="replace").strip() or out.decode("utf-8", errors="replace").strip()
             raise TransferError(f"流式传输失败: {detail or f'exit {proc.returncode}'}")
-    except TransferCancelled:
-        try:
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
+    except BaseException:
+        # CV-1: Kill ssh & close stdin BEFORE TarFile could flush a valid 1024B EOF trailer
+        if tf is not None:
             try:
-                proc.kill()
+                if getattr(tf, "fileobj", None) is not None:
+                    tf.fileobj.closed = True
+                tf.closed = True
             except Exception:
                 pass
-        _remote_cleanup_dir(cfg, tmp_path)
-        raise
-    except Exception:
         try:
             proc.kill()
+        except Exception:
+            pass
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
         except Exception:
             pass
         _remote_cleanup_dir(cfg, tmp_path)
@@ -856,8 +887,11 @@ def pull_save(
     volume: Optional[str] = None,
     dry_run: bool = False,
     progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Pull a remote game's save/ directory into <out_dir>/<game_id>/<timestamp>/save/ with manifest.json."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise TransferCancelled("用户已取消拉取存档")
     probe = probe_device(cfg)
     entry = _locate_remote_save(probe, game_id, volume=volume)
     remote_save_dir = entry["save_dir"]
@@ -903,13 +937,18 @@ def pull_save(
     except FileNotFoundError as exc:
         raise TransferError(f"未找到 SSH 客户端 ({cfg.ssh_bin})") from exc
 
-    os.makedirs(dest_save, exist_ok=True)
-    dest_save_real = os.path.realpath(dest_save)
+    partial_root = dest_root + ".__partial__"
+    partial_save = os.path.join(partial_root, "save")
+    shutil.rmtree(partial_root, ignore_errors=True)
+    os.makedirs(partial_save, exist_ok=True)
+    partial_save_real = os.path.realpath(partial_save)
     pulled_files: List[Dict[str, Any]] = []
     try:
         assert proc.stdout is not None
         with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
             for member in tf:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise TransferCancelled("用户已取消拉取存档")
                 raw_name = member.name.replace("\\", "/")
                 rel = os.path.normpath(raw_name).replace("\\", "/")
                 if (
@@ -924,9 +963,9 @@ def pull_save(
                     raise TransferError(f"远端存档含非法路径: {member.name}")
                 if not member.isfile():
                     continue
-                target = os.path.join(dest_save, rel.replace("/", os.sep))
+                target = os.path.join(partial_save, rel.replace("/", os.sep))
                 try:
-                    in_dest = os.path.commonpath([dest_save_real, os.path.realpath(target)]) == dest_save_real
+                    in_dest = os.path.commonpath([partial_save_real, os.path.realpath(target)]) == partial_save_real
                 except ValueError:
                     in_dest = False
                 if not in_dest:
@@ -937,6 +976,8 @@ def pull_save(
                 size = 0
                 with open(target, "wb") as f:
                     while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise TransferCancelled("用户已取消拉取存档")
                         chunk = src.read(65536)
                         if not chunk:
                             break
@@ -950,39 +991,48 @@ def pull_save(
         rc = proc.wait()
         if rc != 0:
             raise TransferError(f"拉取存档失败: {err or f'exit {rc}'}")
-    except Exception:
+
+        corrupt_files: List[Dict[str, str]] = []
+        for item in pulled_files:
+            rel = item["path"]
+            if os.path.splitext(rel)[1].lower() in (".rpgsave", ".rmmzsave"):
+                target = os.path.join(partial_save, rel.replace("/", os.sep))
+                ok_save, reason = validate_save_file(target)
+                if not ok_save:
+                    corrupt_files.append({"path": rel, "reason": reason})
+
+        manifest = {
+            "version": 1,
+            "game_id": game_id,
+            "host": cfg.host,
+            "firmware": probe.get("firmware", "generic"),
+            "volume_id": entry["volume_id"],
+            "remote_save_dir": remote_save_dir,
+            "pulled_at": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+            "files": pulled_files,
+            "corrupt_files": corrupt_files,
+            "has_corrupt": bool(corrupt_files),
+        }
+        partial_mf = os.path.join(partial_root, "manifest.json")
+        tmp_mf = partial_mf + ".tmp"
+        with open(tmp_mf, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_mf, partial_mf)
+
+        if os.path.exists(dest_root):
+            shutil.rmtree(dest_root, ignore_errors=True)
+        os.replace(partial_root, dest_root)
+    except BaseException:
         try:
             proc.kill()
         except Exception:
             pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        shutil.rmtree(partial_root, ignore_errors=True)
         raise
-
-    corrupt_files: List[Dict[str, str]] = []
-    for item in pulled_files:
-        rel = item["path"]
-        if os.path.splitext(rel)[1].lower() in (".rpgsave", ".rmmzsave"):
-            target = os.path.join(dest_save, rel.replace("/", os.sep))
-            ok_save, reason = validate_save_file(target)
-            if not ok_save:
-                corrupt_files.append({"path": rel, "reason": reason})
-
-    manifest = {
-        "version": 1,
-        "game_id": game_id,
-        "host": cfg.host,
-        "firmware": probe.get("firmware", "generic"),
-        "volume_id": entry["volume_id"],
-        "remote_save_dir": remote_save_dir,
-        "pulled_at": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-        "files": pulled_files,
-        "corrupt_files": corrupt_files,
-        "has_corrupt": bool(corrupt_files),
-    }
-    os.makedirs(dest_root, exist_ok=True)
-    tmp_mf = result["manifest_path"] + ".tmp"
-    with open(tmp_mf, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_mf, result["manifest_path"])
 
     result["file_count"] = len(pulled_files)
     result["total_bytes"] = sum(f["size"] for f in pulled_files)
@@ -991,11 +1041,56 @@ def pull_save(
     return result
 
 
-def _validate_local_save_dir(local_save_dir: str) -> List[Tuple[str, str, int]]:
+def _check_manifest_game_id(dir_path: str, expected_game_id: Optional[str]) -> None:
+    if not expected_game_id or not dir_path:
+        return
+    mf_path = os.path.join(dir_path, "manifest.json")
+    if not os.path.isfile(mf_path):
+        return
+    try:
+        with open(mf_path, "r", encoding="utf-8-sig") as f:
+            mf = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(mf, dict):
+        return
+    mf_gid = str(mf.get("game_id") or "").strip()
+    if mf_gid and mf_gid.lower() != str(expected_game_id).strip().lower():
+        raise TransferError(
+            f"本地备份清单 game_id ({mf_gid}) 与目标游戏 ({expected_game_id}) 不一致，拒绝跨游戏回推"
+        )
+
+
+def _validate_local_save_dir(local_save_dir: str, expected_game_id: Optional[str] = None) -> List[Tuple[str, str, int]]:
     if not local_save_dir or not os.path.isdir(local_save_dir):
         raise TransferError(f"本地存档目录不存在: {local_save_dir}")
+
+    abs_dir = os.path.abspath(local_save_dir)
+    top_names = sorted(os.listdir(abs_dir))
+    top_files = [n for n in top_names if os.path.isfile(os.path.join(abs_dir, n))]
+    top_dirs = [n for n in top_names if os.path.isdir(os.path.join(abs_dir, n))]
+    has_top_save = any(os.path.splitext(fn)[1].lower() in (".rpgsave", ".rmmzsave") for fn in top_files)
+
+    save_root = abs_dir
+    if not has_top_save:
+        save_subdirs = [d for d in top_dirs if d.lower() == "save"]
+        if len(save_subdirs) == 1 and len(top_dirs) == 1:
+            _check_manifest_game_id(abs_dir, expected_game_id)
+            save_root = os.path.join(abs_dir, save_subdirs[0])
+        elif len(top_dirs) >= 1:
+            raise TransferError(
+                f"检测到多层或多个子目录，请选择具体 save 目录或单次备份时间戳目录: {local_save_dir}"
+            )
+    _check_manifest_game_id(os.path.dirname(save_root), expected_game_id)
+    _check_manifest_game_id(save_root, expected_game_id)
+
+    # Reject nested save/save/ structures
+    inner_dirs = [n for n in os.listdir(save_root) if os.path.isdir(os.path.join(save_root, n))]
+    if any(d.lower() == "save" for d in inner_dirs):
+        raise TransferError(f"检测到多层嵌套 save/ 目录，拒绝回推: {local_save_dir}")
+
     entries: List[Tuple[str, str, int]] = []
-    for dp, dns, fns in os.walk(local_save_dir):
+    for dp, dns, fns in os.walk(save_root):
         dns.sort()
         fns.sort()
         for fn in fns:
@@ -1014,7 +1109,7 @@ def _validate_local_save_dir(local_save_dir: str) -> List[Tuple[str, str, int]]:
                     raise TransferError(f"检测到损坏的存档文件，拒绝回推: {fn} ({reason})")
             elif fn.lower() in GLOBAL_SAVE_NAMES and sz == 0:
                 raise TransferError(f"拒绝回推 0 字节全局索引文件: {fn}")
-            rel = os.path.relpath(fp, local_save_dir).replace("\\", "/")
+            rel = os.path.relpath(fp, save_root).replace("\\", "/")
             entries.append((fp, rel, sz))
     if not entries:
         raise TransferError(f"本地存档目录为空，拒绝覆盖掌机存档: {local_save_dir}")
@@ -1031,7 +1126,7 @@ def push_save(
     cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Safely push a local save/ directory after creating a mandatory remote pre-push backup snapshot."""
-    entries = _validate_local_save_dir(local_save_dir)
+    entries = _validate_local_save_dir(local_save_dir, expected_game_id=game_id)
     probe = probe_device(cfg)
     if _is_game_running(probe.get("running_procs") or [], game_id) or probe.get("game_running"):
         raise TransferError(f"远端游戏正在运行，请先退出游戏再回推存档: {game_id}")
@@ -1134,7 +1229,9 @@ def push_save(
     # Step 2: stream tar into temp dir and atomically swap save/
     token = uuid.uuid4().hex[:10]
     tmp_dir = f"{remote_parent}/.pmz-incoming-{token}"
-    remote_py = _build_remote_extract_script(remote_parent, "save", token, overwrite=True)
+    remote_py = _build_remote_extract_script(
+        remote_parent, "save", token, overwrite=True, expected_files=len(entries)
+    )
     cmd = cfg.ssh_base_args() + [f"python3 -c {shlex.quote(remote_py)}"]
     try:
         proc = subprocess.Popen(
@@ -1149,33 +1246,53 @@ def push_save(
 
     done_bytes = 0
     done_files = 0
+    tf = None
     try:
         assert proc.stdin is not None
-        with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tf:
-            for fp, rel, sz in entries:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise TransferCancelled("用户已取消回推存档")
-                ti = tf.gettarinfo(fp, arcname=rel)
-                with open(fp, "rb") as f:
-                    tf.addfile(ti, f)
-                done_files += 1
-                done_bytes += sz
-                if progress_cb:
-                    progress_cb({
-                        "files_done": done_files,
-                        "files_total": len(entries),
-                        "bytes_done": done_bytes,
-                        "bytes_total": total_bytes,
-                        "current_file": rel,
-                    })
+        tf = tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.PAX_FORMAT)
+        for fp, rel, sz in entries:
+            if cancel_event is not None and cancel_event.is_set():
+                raise TransferCancelled("用户已取消回推存档")
+            ti = tf.gettarinfo(fp, arcname=rel)
+            with open(fp, "rb") as f:
+                tf.addfile(ti, f)
+            done_files += 1
+            done_bytes += sz
+            if progress_cb:
+                progress_cb({
+                    "files_done": done_files,
+                    "files_total": len(entries),
+                    "bytes_done": done_bytes,
+                    "bytes_total": total_bytes,
+                    "current_file": rel,
+                })
+        tf.close()
+        tf = None
         proc.stdin.close()
         out, err = proc.communicate()
         if proc.returncode != 0:
             detail = err.decode("utf-8", errors="replace").strip() or out.decode("utf-8", errors="replace").strip()
             raise TransferError(f"回推存档失败: {detail or f'exit {proc.returncode}'}")
-    except Exception:
+    except BaseException:
+        # CV-1: Kill ssh & close stdin BEFORE TarFile could flush a valid 1024B EOF trailer
+        if tf is not None:
+            try:
+                if getattr(tf, "fileobj", None) is not None:
+                    tf.fileobj.closed = True
+                tf.closed = True
+            except Exception:
+                pass
         try:
             proc.kill()
+        except Exception:
+            pass
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
         except Exception:
             pass
         _remote_cleanup_dir(cfg, tmp_dir)
