@@ -160,10 +160,18 @@ static void vid_push_audio(PmzVid *v, const int16_t *pcm, int frames, double pts
 }
 
 static void vid_publish_frame(PmzVid *v, AVFrame *vf, double pts, int isFirst) {
+  if (!vf || vf->width <= 0 || vf->height <= 0) return;
+  enum AVPixelFormat pixFmt = (enum AVPixelFormat)vf->format;
+  if (pixFmt == AV_PIX_FMT_NONE) return;
+  struct SwsContext *sws = sws_getCachedContext(
+    v->sws, vf->width, vf->height, pixFmt,
+    v->outW, v->outH, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+  if (!sws) return;
+  v->sws = sws;
   int back = 1 - v->frontIdx;
   uint8_t *dst[4] = { v->rgba[back], NULL, NULL, NULL };
   int stride[4] = { v->outW * 4, 0, 0, 0 };
-  sws_scale(v->sws, (const uint8_t *const *)vf->data, vf->linesize, 0, v->srcH, dst, stride);
+  sws_scale(v->sws, (const uint8_t *const *)vf->data, vf->linesize, 0, vf->height, dst, stride);
 
   if (!isFirst && v->playing && pts >= 0) {
     double waitStart = vid_now_sec();
@@ -190,9 +198,18 @@ static int SDLCALL vid_thread(void *ud) {
   AVPacket *pkt = av_packet_alloc();
   AVFrame *vf = av_frame_alloc();
   AVFrame *af = av_frame_alloc();
+  if (!pkt || !vf || !af) {
+    av_frame_free(&af); av_frame_free(&vf); av_packet_free(&pkt);
+    v->ready = 1;
+    __atomic_store_n(&v->playing, 0, __ATOMIC_RELEASE);
+    v->ended = 1;
+    return 0;
+  }
   int16_t *abuf = NULL; int abufCap = 0;
   int gotFirst = 0;
   int lastPlaying = 0;
+  int framesThisPass = 0;
+  int errStreak = 0;
 
   while (!v->closing) {
     // Handle pending seek (protected by v->mx)
@@ -213,6 +230,8 @@ static int SDLCALL vid_thread(void *ud) {
       v->wallPts = sq; v->wallBase = vid_now_sec();
       v->curTime = sq;
       v->ended = 0;
+      framesThisPass = 0;
+      errStreak = 0;
     }
 
     int pl = __atomic_load_n(&v->playing, __ATOMIC_ACQUIRE);
@@ -233,44 +252,50 @@ static int SDLCALL vid_thread(void *ud) {
 
     int rc = av_read_frame(v->fmt, pkt);
     if (rc < 0) {
-      if (rc == AVERROR_EOF) {
-        // Flush video decoder
-        avcodec_send_packet(v->vcc, NULL);
-        while (!v->closing && avcodec_receive_frame(v->vcc, vf) == 0) {
-          double pts = vf->best_effort_timestamp != AV_NOPTS_VALUE ? vf->best_effort_timestamp * v->vtb : v->curTime;
-          vid_publish_frame(v, vf, pts, !gotFirst);
-          gotFirst = 1; v->ready = 1;
-        }
-        if (v->loop && !v->closing) {
-          av_seek_frame(v->fmt, -1, 0, AVSEEK_FLAG_BACKWARD);
-          avcodec_flush_buffers(v->vcc);
-          if (v->acc) avcodec_flush_buffers(v->acc);
-          vid_ring_clear(v);
-          v->wallPts = 0; v->wallBase = vid_now_sec();
-          v->curTime = 0;
-          continue;
-        }
-        // Drain remaining audio ring buffer before marking ended
-        int waitMs = 0;
-        while (__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) && v->hasAudio && !v->closing && v->playing && waitMs < 1500) {
-          uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
-          uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_RELAXED);
-          if (w <= r + 128) break;
-          SDL_Delay(10); waitMs += 10;
-        }
-        v->ready = 1;
-        __atomic_store_n(&v->playing, 0, __ATOMIC_RELEASE);
-        v->ended = 1;
-        lastPlaying = 0;
+      if (rc == AVERROR(EAGAIN) && ++errStreak < 32) {
+        SDL_Delay(5);
         continue;
       }
-      SDL_Delay(10); continue;
+      // Flush video decoder on EOF or unrecoverable read error
+      avcodec_send_packet(v->vcc, NULL);
+      while (!v->closing && avcodec_receive_frame(v->vcc, vf) == 0) {
+        double pts = vf->best_effort_timestamp != AV_NOPTS_VALUE ? vf->best_effort_timestamp * v->vtb : v->curTime;
+        vid_publish_frame(v, vf, pts, !gotFirst);
+        gotFirst = 1; v->ready = 1; framesThisPass++;
+      }
+      if (rc == AVERROR_EOF && v->loop && !v->closing && framesThisPass > 0 &&
+          av_seek_frame(v->fmt, -1, 0, AVSEEK_FLAG_BACKWARD) >= 0) {
+        avcodec_flush_buffers(v->vcc);
+        if (v->acc) avcodec_flush_buffers(v->acc);
+        vid_ring_clear(v);
+        v->wallPts = 0; v->wallBase = vid_now_sec();
+        v->curTime = 0;
+        framesThisPass = 0;
+        errStreak = 0;
+        continue;
+      }
+      // Drain remaining audio ring buffer before marking ended
+      int waitMs = 0;
+      while (__atomic_load_n(&au_dev, __ATOMIC_ACQUIRE) && v->hasAudio && !v->closing && __atomic_load_n(&v->playing, __ATOMIC_ACQUIRE) && waitMs < 1500) {
+        uint64_t r = __atomic_load_n(&v->arPos, __ATOMIC_ACQUIRE);
+        uint64_t w = __atomic_load_n(&v->awPos, __ATOMIC_RELAXED);
+        if (w <= r + 128) break;
+        SDL_Delay(10); waitMs += 10;
+      }
+      v->ready = 1;
+      __atomic_store_n(&v->playing, 0, __ATOMIC_RELEASE);
+      v->ended = 1;
+      lastPlaying = 0;
+      errStreak = 0;
+      continue;
     }
+    errStreak = 0;
 
     if (pkt->stream_index == v->vidx) {
       if (avcodec_send_packet(v->vcc, pkt) == 0) {
         while (!v->closing && avcodec_receive_frame(v->vcc, vf) == 0) {
           double pts = vf->best_effort_timestamp != AV_NOPTS_VALUE ? vf->best_effort_timestamp * v->vtb : v->curTime;
+          framesThisPass++;
           if (!gotFirst) {
             v->wallPts = pts >= 0 ? pts : 0; v->wallBase = vid_now_sec();
             vid_publish_frame(v, vf, pts, 1);
@@ -287,7 +312,12 @@ static int SDLCALL vid_thread(void *ud) {
       if (avcodec_send_packet(v->acc, pkt) == 0) {
         while (!v->closing && avcodec_receive_frame(v->acc, af) == 0) {
           int outN = (int)av_rescale_rnd(swr_get_delay(v->swr, v->acc->sample_rate) + af->nb_samples, v->arate, v->acc->sample_rate, AV_ROUND_UP);
-          if (outN > abufCap) { abufCap = outN + 1024; abuf = realloc(abuf, (size_t)abufCap * 4); }
+          if (outN > abufCap) {
+            int newCap = outN + 1024;
+            int16_t *nb = realloc(abuf, (size_t)newCap * 4);
+            if (!nb) break;
+            abuf = nb; abufCap = newCap;
+          }
           if (!abuf) break;
           uint8_t *outP[1] = { (uint8_t *)abuf };
           int got = swr_convert(v->swr, outP, outN, (const uint8_t **)af->extended_data, af->nb_samples);
@@ -512,22 +542,34 @@ DEF(vidDrawFullscreen, 3,
   if (!g_vidProg) {
     const char *vs = "attribute vec2 aP; attribute vec2 aT; varying vec2 vT; void main(){ gl_Position=vec4(aP,0.0,1.0); vT=aT; }";
     const char *fs = "precision mediump float; varying vec2 vT; uniform sampler2D uS; void main(){ gl_FragColor=texture2D(uS,vT); }";
-    g_vidProg = glCreateProgram();
     GLuint sv = compile(GL_VERTEX_SHADER, vs), sf = compile(GL_FRAGMENT_SHADER, fs);
-    glAttachShader(g_vidProg, sv); glAttachShader(g_vidProg, sf);
-    glBindAttribLocation(g_vidProg, 0, "aP"); glBindAttribLocation(g_vidProg, 1, "aT");
-    glLinkProgram(g_vidProg);
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, sv); glAttachShader(prog, sf);
+    glBindAttribLocation(prog, 0, "aP"); glBindAttribLocation(prog, 1, "aT");
+    glLinkProgram(prog);
     glDeleteShader(sv); glDeleteShader(sf);
+    GLint linked = 0; glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+    if (!linked) {
+      glDeleteProgram(prog);
+      return NULL;
+    }
+    g_vidProg = prog;
     g_vidUTex = glGetUniformLocation(g_vidProg, "uS");
     static const float quad[] = { -1,-1, 0,1,  1,-1, 1,1,  -1,1, 0,0,  1,1, 1,0 };
     glGenBuffers(1, &g_vidVbo);
     if (g_has_vao) {
       glGenVertexArrays(1, &g_vidVao);
-      glBindVertexArray(g_vidVao);
-      glBindBuffer(GL_ARRAY_BUFFER, g_vidVbo);
-      glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
-      glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
-      glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
+      if (g_vidVao) {
+        glBindVertexArray(g_vidVao);
+        glBindBuffer(GL_ARRAY_BUFFER, g_vidVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
+        glBindVertexArray((GLuint)pVao);
+      } else {
+        glBindBuffer(GL_ARRAY_BUFFER, g_vidVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+      }
     } else {
       glBindBuffer(GL_ARRAY_BUFFER, g_vidVbo);
       glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
@@ -571,20 +613,33 @@ DEF(vidDrawFullscreen, 3,
 
   glUseProgram(g_vidProg);
   glUniform1i(g_vidUTex, 0);
-  if (g_has_vao) {
+  if (g_has_vao && g_vidVao) {
     glBindVertexArray(g_vidVao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray((GLuint)pVao);
   } else {
-    GLint e0 = 0, e1 = 0;
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &e0);
-    glGetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &e1);
+    GLint ae[2] = {0}, asz[2] = {4, 4}, aty[2] = {GL_FLOAT, GL_FLOAT}, anm[2] = {0}, ast[2] = {0}, ab[2] = {0};
+    void *ap[2] = {NULL, NULL};
+    for (int k = 0; k < 2; k++) {
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &ae[k]);
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_SIZE, &asz[k]);
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_TYPE, &aty[k]);
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &anm[k]);
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &ast[k]);
+      glGetVertexAttribiv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &ab[k]);
+      glGetVertexAttribPointerv((GLuint)k, GL_VERTEX_ATTRIB_ARRAY_POINTER, &ap[k]);
+    }
     glBindBuffer(GL_ARRAY_BUFFER, g_vidVbo);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, (void *)0);
     glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, (void *)8);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    if (!e0) glDisableVertexAttribArray(0);
-    if (!e1) glDisableVertexAttribArray(1);
+    for (int k = 0; k < 2; k++) {
+      glBindBuffer(GL_ARRAY_BUFFER, (GLuint)ab[k]);
+      glVertexAttribPointer((GLuint)k, asz[k] > 0 ? asz[k] : 4, aty[k] ? (GLenum)aty[k] : GL_FLOAT,
+                            anm[k] ? GL_TRUE : GL_FALSE, ast[k], ap[k]);
+      if (ae[k]) glEnableVertexAttribArray((GLuint)k);
+      else glDisableVertexAttribArray((GLuint)k);
+    }
   }
 
   // Restore GL state

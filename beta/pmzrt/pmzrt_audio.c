@@ -54,6 +54,7 @@ typedef struct {
   int loop;
   int ls_valid; int64_t ls_idx; float ls_L, ls_R;
   int want_slot; int64_t want_pos; int want_pending;
+  int loop_dirty; int req_loop; int64_t req_ls, req_le;
   int dead;
   SDL_mutex *vf_mx;
 } AStream;
@@ -177,12 +178,24 @@ static double ap_eval(const AParam *p, double t) {
   if (i + 1 < p->n) {
     const AEv *e = &p->ev[i + 1];
     if (e->type == 1 || e->type == 2) {
-      double span = e->t - e->t0;
+      double t0 = e->t0, v0 = e->v0;
+      if (i >= 0) {
+        const AEv *prev = &p->ev[i];
+        if (prev->type == 3) {
+          double rt = (e->t0 >= prev->t && e->t0 < e->t) ? e->t0 : prev->t;
+          t0 = rt;
+          v0 = prev->tc > 0 ? prev->v + (prev->v0 - prev->v) * exp(-(rt - prev->t) / prev->tc) : prev->v;
+        } else {
+          t0 = prev->t;
+          v0 = prev->v;
+        }
+      }
+      double span = e->t - t0;
       if (span <= 0) return e->v;
-      double f = (t - e->t0) / span; if (f < 0) f = 0;
-      if (e->type == 1) return e->v0 + (e->v - e->v0) * f;
-      if (e->v0 > 0 && e->v > 0) return e->v0 * pow(e->v / e->v0, f);
-      return e->v0 + (e->v - e->v0) * f;
+      double f = (t - t0) / span; if (f < 0) f = 0; if (f > 1) f = 1;
+      if (e->type == 1) return v0 + (e->v - v0) * f;
+      if (v0 > 0 && e->v > 0) return v0 * pow(e->v / v0, f);
+      return v0 + (e->v - v0) * f;
     }
   }
   if (i < 0) return p->v;
@@ -200,15 +213,32 @@ static void ap_prune(AParam *p, double t) {
 }
 static void ap_op(AParam *p, int op, double v, double t, double tc, double now) {
   if (op == 5) { p->v = v; p->n = 0; return; }
-  if (op == 4) { int k = 0; while (k < p->n && p->ev[k].t < t) k++; p->n = k; return; }
+  if (op == 4) {
+    double hold = ap_eval(p, t);
+    int k = 0; while (k < p->n && p->ev[k].t < t) k++;
+    int had_cancelled = (k < p->n);
+    p->n = k;
+    if (k == 0 && had_cancelled) p->v = hold;
+    return;
+  }
+  if (op == 6) {
+    double hold = ap_eval(p, t);
+    int k = 0; while (k < p->n && p->ev[k].t < t) k++;
+    p->n = k;
+    if (k == 0) p->v = hold;
+    AEv e; memset(&e, 0, sizeof e); e.t = t; e.v = hold; e.t0 = t; e.v0 = hold; e.type = 0;
+    if (p->n >= AU_NEV) { memmove(&p->ev[0], &p->ev[1], (AU_NEV - 1) * sizeof(AEv)); p->n--; }
+    p->ev[p->n++] = e;
+    return;
+  }
+  int k = p->n; while (k > 0 && p->ev[k - 1].t > t) k--;
   AEv e; memset(&e, 0, sizeof e); e.t = t; e.v = v; e.type = op; e.tc = tc;
   if (op != 0) {
-    if (p->n > 0) { const AEv *l = &p->ev[p->n - 1]; if (l->type == 3) { e.t0 = now; e.v0 = ap_eval(p, now); } else { e.t0 = l->t; e.v0 = l->v; } }
+    if (k > 0) { const AEv *l = &p->ev[k - 1]; if (l->type == 3) { e.t0 = now; e.v0 = ap_eval(p, now); } else { e.t0 = l->t; e.v0 = l->v; } }
     else { e.t0 = now; e.v0 = p->v; }
     if (op == 3) { e.t0 = t; e.v0 = ap_eval(p, t); }
   }
-  if (p->n >= AU_NEV) { memmove(&p->ev[0], &p->ev[1], (AU_NEV - 1) * sizeof(AEv)); p->n--; }
-  int k = p->n; while (k > 0 && p->ev[k - 1].t > t) k--;
+  if (p->n >= AU_NEV) { memmove(&p->ev[0], &p->ev[1], (AU_NEV - 1) * sizeof(AEv)); p->n--; if (k > 0) k--; }
   memmove(&p->ev[k + 1], &p->ev[k], (p->n - k) * sizeof(AEv)); p->ev[k] = e; p->n++;
 }
 
@@ -320,8 +350,34 @@ static AStream *stream_open(int buf_id, ABuf *b) {
   return s;
 }
 
+static void stream_cache_ls(AStream *s, const ABuf *b, int64_t ls);
+
+static void stream_apply_loop_locked(AStream *s) {
+  if (!s || !__atomic_exchange_n(&s->loop_dirty, 0, __ATOMIC_ACQ_REL)) return;
+  int new_loop = s->req_loop;
+  int64_t new_ls = s->req_ls, new_le = s->req_le;
+  int changed = (s->loop != new_loop || s->ls != new_ls || s->le != new_le);
+  s->loop = new_loop; s->ls = new_ls; s->le = new_le;
+  if (!changed) return;
+  for (int k = 0; k < 2; k++) {
+    AStreamSlot *sl = &s->slot[k];
+    if (__atomic_load_n(&sl->ready, __ATOMIC_ACQUIRE)) {
+      int64_t end = sl->base + sl->count;
+      if ((s->loop && s->le > s->ls && (end > s->le || sl->base >= s->le)) || (!s->loop && end > s->total)) {
+        __atomic_store_n(&sl->ready, 0, __ATOMIC_RELEASE);
+      }
+    }
+  }
+  __atomic_store_n(&s->ls_valid, 0, __ATOMIC_RELEASE);
+  if (s->loop && s->le > s->ls) {
+    ABuf *b = au_buf(s->buf_id);
+    if (b) stream_cache_ls(s, b, s->ls);
+  }
+}
+
 static void stream_fill_slot(AStream *s, int slot_idx, int64_t target) {
   if (!s || !s->open) return;
+  stream_apply_loop_locked(s);
   AStreamSlot *sl = &s->slot[slot_idx];
   __atomic_store_n(&sl->ready, 0, __ATOMIC_RELEASE);
   sl->base = target;
@@ -389,6 +445,12 @@ static int SDLCALL au_stream_worker(void *ud) {
         did = 1;
         continue;
       }
+      if (__atomic_load_n(&s->loop_dirty, __ATOMIC_ACQUIRE)) {
+        SDL_LockMutex(s->vf_mx);
+        if (!__atomic_load_n(&s->dead, __ATOMIC_ACQUIRE)) stream_apply_loop_locked(s);
+        SDL_UnlockMutex(s->vf_mx);
+        did = 1;
+      }
       if (__atomic_load_n(&s->want_pending, __ATOMIC_ACQUIRE)) {
         SDL_LockMutex(s->vf_mx);
         if (!__atomic_load_n(&s->dead, __ATOMIC_ACQUIRE)) {
@@ -437,7 +499,7 @@ static inline int slot_has(const AStream *s, int slot_idx, int64_t idx, int64_t 
 
 static void stream_sample(AStream *s, int64_t idx, int64_t total, float *outL, float *outR) {
   if (!s || idx < 0 || idx >= total) { *outL = *outR = 0; return; }
-  if (s->ls_valid && idx == s->ls_idx) { *outL = s->ls_L; *outR = s->ls_R; return; }
+  if (__atomic_load_n(&s->ls_valid, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s->loop_dirty, __ATOMIC_ACQUIRE) && idx == s->ls_idx) { *outL = s->ls_L; *outR = s->ls_R; return; }
   int cur = s->cur, other = cur ^ 1;
   int64_t off = 0;
   if (slot_has(s, cur, idx, &off)) {
@@ -477,7 +539,8 @@ static void stream_sample(AStream *s, int64_t idx, int64_t total, float *outL, f
 
 static void stream_cache_ls(AStream *s, const ABuf *b, int64_t ls) {
   if (!s || !b || !b->ogg || ls < 0 || ls >= b->n) return;
-  if (s->ls_valid && s->ls_idx == ls) return;
+  if (__atomic_load_n(&s->ls_valid, __ATOMIC_ACQUIRE) && s->ls_idx == ls) return;
+  __atomic_store_n(&s->ls_valid, 0, __ATOMIC_RELEASE);
   AMemR m = { b->ogg, b->ogg_len, 0 };
   ov_callbacks cb = { am_read, am_seek, am_close, am_tell };
   OggVorbis_File vf;
@@ -496,7 +559,8 @@ static void stream_cache_ls(AStream *s, const ABuf *b, int64_t ls) {
           int16_t q1 = v1 >= 32767 ? 32767 : v1 <= -32768 ? -32768 : (int16_t)lrintf(v1);
           s->ls_R = (float)q1;
         } else s->ls_R = s->ls_L;
-        s->ls_idx = ls; s->ls_valid = 1;
+        s->ls_idx = ls;
+        __atomic_store_n(&s->ls_valid, 1, __ATOMIC_RELEASE);
       }
       break;
     }
@@ -515,8 +579,13 @@ static void link_edge(int s, int d) {
   if (!S || !D || !__atomic_load_n(&S->used, __ATOMIC_ACQUIRE) || !__atomic_load_n(&D->used, __ATOMIC_ACQUIRE) || D->type == 2 || s == d) return;
   for (int i = 0; i < S->nout; i++) if (S->out[i] == d) return;
   if (S->nout >= 4) return;
+  if (D->nin >= D->cin) {
+    int nc = D->cin ? D->cin * 2 : 4;
+    int *ni = realloc(D->in, (size_t)nc * sizeof(int));
+    if (!ni) return;
+    D->in = ni; D->cin = nc;
+  }
   S->out[S->nout++] = d;
-  if (D->nin >= D->cin) { D->cin = D->cin ? D->cin * 2 : 4; D->in = realloc(D->in, D->cin * sizeof(int)); }
   D->in[D->nin++] = s;
 }
 static void node_release(int id) {
@@ -588,8 +657,23 @@ static void au_cmd_apply(const ACmd *c) {
   case AU_CMD_LOOP: {
     ANode *n = au_node(c->a);
     if (n && n->used && n->type == 2 && n->vstate == 1) {
-      n->loop = c->b != 0; n->ls = c->i0; n->le = c->i1;
-      if (n->st) { n->st->loop = n->loop; n->st->ls = n->ls; n->st->le = n->le; n->st->ls_valid = 0; }
+      ABuf *b = au_buf(n->buf);
+      if (b && __atomic_load_n(&b->used, __ATOMIC_ACQUIRE)) {
+        int loop = c->b != 0;
+        int64_t ls = llround(c->d0 * b->sr), le = llround(c->d1 * b->sr);
+        if (ls < 0) ls = 0;
+        if (le > b->n) le = b->n;
+        if (le <= ls) { ls = 0; le = b->n; }
+        int changed = (n->loop != loop || n->ls != ls || n->le != le);
+        n->loop = loop; n->ls = ls; n->le = le;
+        if (n->st && changed) {
+          n->st->req_loop = loop;
+          n->st->req_ls = ls;
+          n->st->req_le = le;
+          __atomic_store_n(&n->st->loop_dirty, 1, __ATOMIC_RELEASE);
+          if (au_stream_sem) SDL_SemPost(au_stream_sem);
+        }
+      }
     }
     break;
   }
@@ -743,7 +827,7 @@ static int render_into(int id, float *aL, float *aR, int n, int64_t F0, double t
   AParam *g = &nd->p[0];
   if (g->n == 0) { float v = (float)g->v; for (int i = 0; i < n; i++) { aL[i] += tL[i] * v; aR[i] += tR[i] * v; } }
   else {
-    double inv = 1.0 / au_rate;
+    double inv = 1.0 / au_get_rate();
     for (int i = 0; i < n; i++) { float v = (float)ap_eval(g, (F0 + i) * inv); aL[i] += tL[i] * v; aR[i] += tR[i] * v; }
     ap_prune(g, (F0 + n) * inv);
   }
@@ -775,8 +859,12 @@ static void SDLCALL au_cb(void *ud, Uint8 *stream, int len) {
     au_mix_block(o, n);
     if (au_cap) {
       if (au_cap_mx) SDL_LockMutex(au_cap_mx);
-      if (au_capN + n * 2 > au_capCap) { au_capCap = au_capCap * 2 + n * 2; au_cap = realloc(au_cap, au_capCap * sizeof(float)); }
-      if (au_cap) { memcpy(au_cap + au_capN, o, n * 2 * sizeof(float)); au_capN += n * 2; }
+      if (au_capN + n * 2 > au_capCap) {
+        int64_t newCap = au_capCap * 2 + n * 2;
+        float *nc = realloc(au_cap, (size_t)newCap * sizeof(float));
+        if (nc) { au_cap = nc; au_capCap = newCap; }
+      }
+      if (au_cap && au_capN + n * 2 <= au_capCap) { memcpy(au_cap + au_capN, o, n * 2 * sizeof(float)); au_capN += n * 2; }
       if (au_cap_mx) SDL_UnlockMutex(au_cap_mx);
     }
     for (int i = 0; i < n * 2; i++) {
@@ -1347,7 +1435,7 @@ static void adec_ffmpeg(ADec *d) {
   int si = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
   if (si < 0 || !codec) { snprintf(d->err, sizeof d->err, "no audio stream"); goto fail; }
   cc = avcodec_alloc_context3(codec);
-  avcodec_parameters_to_context(cc, fmt->streams[si]->codecpar);
+  if (!cc || avcodec_parameters_to_context(cc, fmt->streams[si]->codecpar) < 0) { snprintf(d->err, sizeof d->err, "audio codec context failed"); goto fail; }
   if (avcodec_open2(cc, codec, NULL) < 0) { snprintf(d->err, sizeof d->err, "audio codec open failed"); goto fail; }
   sr = cc->sample_rate > 0 ? cc->sample_rate : 44100;
   oc = cc->ch_layout.nb_channels == 1 ? 1 : 2;
@@ -1446,9 +1534,12 @@ static void adec_done(napi_env env, napi_status st, void *data) {
 }
 DEFR(auDecode, 1,
   void *p; size_t len; napi_value promise; ADec *d = calloc(1, sizeof *d);
+  if (!d) { napi_throw_error(env, NULL, "decodeAudioData: out of memory"); return NULL; }
   napi_create_promise(env, &d->def, &promise);
   if (!argbytes(env, a_[0], &p, &len) || !len) { napi_value msg, err; napi_create_string_utf8(env, "decodeAudioData: no data", NAPI_AUTO_LENGTH, &msg); napi_create_error(env, NULL, msg, &err); napi_reject_deferred(env, d->def, err); free(d); return promise; }
-  d->src = malloc(len); memcpy(d->src, p, len); d->len = len;
+  d->src = malloc(len);
+  if (!d->src) { napi_value msg, err; napi_create_string_utf8(env, "decodeAudioData: out of memory", NAPI_AUTO_LENGTH, &msg); napi_create_error(env, NULL, msg, &err); napi_reject_deferred(env, d->def, err); free(d); return promise; }
+  memcpy(d->src, p, len); d->len = len;
   napi_value nm; napi_create_string_utf8(env, "pmzDecode", NAPI_AUTO_LENGTH, &nm);
   napi_create_async_work(env, NULL, nm, adec_exec, adec_done, d, &d->work); napi_queue_async_work(env, d->work);
   return promise;)
@@ -1510,16 +1601,11 @@ DEF(auSrcLoop, 4,
   int id = (int)D(0);
   ANode *n = au_node(id);
   if (n && __atomic_load_n(&n->used, __ATOMIC_ACQUIRE) && n->type == 2) {
-    int bi = __atomic_load_n(&n->buf, __ATOMIC_ACQUIRE);
-    ABuf *b = buf_try_ref_ex(bi, 1);
-    if (b) {
-      int loop = D(1) != 0;
-      int64_t ls = llround(D(2) * b->sr), le = llround(D(3) * b->sr);
-      if (ls < 0) ls = 0; if (le > b->n) le = b->n; if (le <= ls) { ls = 0; le = b->n; }
-      buf_unref(bi);
-      ACmd cmd = { .op = AU_CMD_LOOP, .a = id, .b = loop, .i0 = ls, .i1 = le };
-      au_cmd_push(&cmd);
-    }
+    double lsSec = D(2), leSec = D(3);
+    if (!isfinite(lsSec)) lsSec = 0;
+    if (!isfinite(leSec)) leSec = 0;
+    ACmd cmd = { .op = AU_CMD_LOOP, .a = id, .b = D(1) != 0 ? 1 : 0, .d0 = lsSec, .d1 = leSec };
+    au_cmd_push(&cmd);
   })
 
 DEF(auStop, 2,

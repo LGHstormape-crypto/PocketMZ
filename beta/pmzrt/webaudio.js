@@ -33,14 +33,26 @@ module.exports.create = function ({ pmz, log, warn, volume, dump, env }) {
       if (i + 1 < ev.length) {
         const e = ev[i + 1];
         if (e.type === 1 || e.type === 2) {
-          const span = e.t - e.t0;
+          let t0 = e.t0, v0 = e.v0;
+          if (i >= 0) {
+            const prev = ev[i];
+            if (prev.type === 3) {
+              const rt = (e.t0 >= prev.t && e.t0 < e.t) ? e.t0 : prev.t;
+              t0 = rt;
+              v0 = prev.tc > 0 ? prev.v + (prev.v0 - prev.v) * Math.exp(-(rt - prev.t) / prev.tc) : prev.v;
+            } else {
+              t0 = prev.t;
+              v0 = prev.v;
+            }
+          }
+          const span = e.t - t0;
           if (span <= 0) return e.v;
-          let f = (t - e.t0) / span;
+          let f = (t - t0) / span;
           if (f < 0) f = 0;
           if (f > 1) f = 1;
-          if (e.type === 1) return e.v0 + (e.v - e.v0) * f;
-          if (e.v0 > 0 && e.v > 0) return e.v0 * Math.pow(e.v / e.v0, f);
-          return e.v0 + (e.v - e.v0) * f;
+          if (e.type === 1) return v0 + (e.v - v0) * f;
+          if (v0 > 0 && e.v > 0) return v0 * Math.pow(e.v / v0, f);
+          return v0 + (e.v - v0) * f;
         }
       }
       if (i < 0) return this._v;
@@ -145,8 +157,7 @@ module.exports.create = function ({ pmz, log, warn, volume, dump, env }) {
         this._v = hold;
       }
       this._insertEv({ type: 0, t: ct, v: hold, t0: ct, v0: hold, tc: 0 });
-      pmz.auParam(this._n._id, this._w, 4, 0, ct, 0);
-      pmz.auParam(this._n._id, this._w, 0, hold, ct, 0);
+      pmz.auParam(this._n._id, this._w, 6, 0, ct, 0);
       return this;
     }
   }

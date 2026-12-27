@@ -175,7 +175,7 @@ typedef struct {
   double shColor[4], shBlur, shX, shY;
   double blur;
   int hasClip;
-  PangoFontDescription *fd; char fontStr[160];
+  PangoFontDescription *fd; char fontStr[160]; unsigned fontEpoch;
   int align, baseline;   // align: 0 start/left, 1 end/right, 2 center; baseline: 0 alphabetic 1 top 2 hanging 3 middle 4 ideographic 5 bottom
 } State;
 typedef struct Cv {
@@ -271,6 +271,7 @@ static void state_init(State *s) {
   s->fill.rgba[3] = 1; s->stroke.rgba[3] = 1; s->alpha = 1; s->op = CAIRO_OPERATOR_OVER;
   s->lw = 1; s->miter = 10; s->join = CAIRO_LINE_JOIN_MITER; s->cap = CAIRO_LINE_CAP_BUTT; s->smooth = 1;
   s->fontStr[0] = 0;
+  s->fontEpoch = g_fontEpoch;
   parse_font("10px sans-serif", &s->fd);
 }
 
@@ -494,9 +495,9 @@ DEF(cvSetShadow, 4, Cv *c = CV(0); if (c && c->cr) { c->st.shBlur = D(1) > 0 ? D
 DEF(cvSetTextAlign, 2, Cv *c = CV(0); if (c && c->cr) c->st.align = I(1))
 DEF(cvSetTextBaseline, 2, Cv *c = CV(0); if (c && c->cr) c->st.baseline = I(1))
 DEFR(cvSetFont, 2, Cv *c = CV(0); int ok = 0; if (c && c->cr) { char *s = arg_utf8(env, a_[1]); if (s) {
-  if (!(c->st.fd && !strcmp(s, c->st.fontStr) && strlen(s) < sizeof c->st.fontStr)) {
+  if (!(c->st.fd && c->st.fontEpoch == g_fontEpoch && !strcmp(s, c->st.fontStr) && strlen(s) < sizeof c->st.fontStr)) {
     PangoFontDescription *fd = NULL;
-    if (parse_font(s, &fd)) { if (c->st.fd) pango_font_description_free(c->st.fd); c->st.fd = fd; snprintf(c->st.fontStr, sizeof c->st.fontStr, "%s", s); ok = 1; }
+    if (parse_font(s, &fd)) { if (c->st.fd) pango_font_description_free(c->st.fd); c->st.fd = fd; snprintf(c->st.fontStr, sizeof c->st.fontStr, "%s", s); c->st.fontEpoch = g_fontEpoch; ok = 1; }
   } else ok = 1;
   free(s); } }
   return ret_b(env, ok);)
@@ -574,18 +575,26 @@ DEF(cvArc, 7, Cv *c = CV(0); if (c && c->cr && D(3) >= 0 && isfinite(D(1)) && is
   else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, D(1), D(2), D(3), a0, a1); }
   if (isFull) { c->pathKind = 2; c->pcx = D(1); c->pcy = D(2); c->pcr = D(3); } else c->pathKind = 0; })
 // ellipse(h, x, y, rx, ry, rotation, a0, a1, ccw)
-DEF(cvEllipse, 9, Cv *c = CV(0); if (c && c->cr && D(3) >= 0 && D(4) >= 0) {
-  c->pathKind = 0;
-  cairo_save(c->cr); cairo_translate(c->cr, D(1), D(2)); cairo_rotate(c->cr, D(5)); cairo_scale(c->cr, D(3) ? D(3) : 1e-9, D(4) ? D(4) : 1e-9);
-  double a0 = D(6), a1 = D(7);
-  if (!B(8)) { if (a1 - a0 >= 2 * M_PI) a1 = a0 + 2 * M_PI; cairo_arc(c->cr, 0, 0, 1, a0, a1); } else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, 0, 0, 1, a0, a1); }
-  cairo_restore(c->cr); })
-DEF(cvQuadTo, 5, Cv *c = CV(0); if (c && c->cr) { c->pathKind = 0; cairo_t *cr = c->cr; double x0, y0, cx = D(1), cy = D(2), x = D(3), y = D(4);
+DEF(cvEllipse, 9, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4)) && isfinite(D(5)) && isfinite(D(6)) && isfinite(D(7)) && D(3) >= 0 && D(4) >= 0) {
+  double rx = D(3) >= 1e-6 ? D(3) : 1e-6;
+  double ry = D(4) >= 1e-6 ? D(4) : 1e-6;
+  cairo_matrix_t cur, sm, res;
+  cairo_get_matrix(c->cr, &cur);
+  cairo_matrix_init_scale(&sm, rx, ry);
+  cairo_matrix_multiply(&res, &sm, &cur);
+  if (mat_ok(&res)) {
+    c->pathKind = 0;
+    cairo_save(c->cr); cairo_translate(c->cr, D(1), D(2)); cairo_rotate(c->cr, D(5)); cairo_scale(c->cr, rx, ry);
+    double a0 = D(6), a1 = D(7);
+    if (!B(8)) { if (a1 - a0 >= 2 * M_PI) a1 = a0 + 2 * M_PI; cairo_arc(c->cr, 0, 0, 1, a0, a1); } else { if (a0 - a1 >= 2 * M_PI) a1 = a0 - 2 * M_PI; cairo_arc_negative(c->cr, 0, 0, 1, a0, a1); }
+    cairo_restore(c->cr);
+  } })
+DEF(cvQuadTo, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4))) { c->pathKind = 0; cairo_t *cr = c->cr; double x0, y0, cx = D(1), cy = D(2), x = D(3), y = D(4);
   if (!cairo_has_current_point(cr)) cairo_move_to(cr, cx, cy);
   cairo_get_current_point(cr, &x0, &y0);
   cairo_curve_to(cr, x0 + 2.0 / 3.0 * (cx - x0), y0 + 2.0 / 3.0 * (cy - y0), x + 2.0 / 3.0 * (cx - x), y + 2.0 / 3.0 * (cy - y), x, y); })
-DEF(cvBezierTo, 7, Cv *c = CV(0); if (c && c->cr) { c->pathKind = 0; if (!cairo_has_current_point(c->cr)) cairo_move_to(c->cr, D(1), D(2)); cairo_curve_to(c->cr, D(1), D(2), D(3), D(4), D(5), D(6)); })
-DEF(cvArcTo, 6, Cv *c = CV(0); if (c && c->cr && D(5) >= 0) {   // arcTo(h, x1, y1, x2, y2, r)
+DEF(cvBezierTo, 7, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4)) && isfinite(D(5)) && isfinite(D(6))) { c->pathKind = 0; if (!cairo_has_current_point(c->cr)) cairo_move_to(c->cr, D(1), D(2)); cairo_curve_to(c->cr, D(1), D(2), D(3), D(4), D(5), D(6)); })
+DEF(cvArcTo, 6, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(D(2)) && isfinite(D(3)) && isfinite(D(4)) && isfinite(D(5)) && D(5) >= 0) {   // arcTo(h, x1, y1, x2, y2, r)
   c->pathKind = 0;
   cairo_t *cr = c->cr; double x1 = D(1), y1 = D(2), x2 = D(3), y2 = D(4), r = D(5);
   if (!cairo_has_current_point(cr)) cairo_move_to(cr, x1, y1);
@@ -594,14 +603,19 @@ DEF(cvArcTo, 6, Cv *c = CV(0); if (c && c->cr && D(5) >= 0) {   // arcTo(h, x1, 
   double l0 = hypot(dx0, dy0), l2 = hypot(dx2, dy2), cross = dx0 * dy2 - dy0 * dx2;
   if (l0 == 0 || l2 == 0 || r == 0 || fabs(cross) < 1e-12 * l0 * l2) { cairo_line_to(cr, x1, y1); }
   else {
-    double cosA = (dx0 * dx2 + dy0 * dy2) / (l0 * l2), ang = acos(fmax(-1, fmin(1, cosA))), t = r / tan(ang / 2);
-    double ax = x1 + dx0 / l0 * t, ay = y1 + dy0 / l0 * t, bx = x1 + dx2 / l2 * t, by = y1 + dy2 / l2 * t;
-    double nx, ny;   // centre direction: bisector
-    double bxs = dx0 / l0 + dx2 / l2, bys = dy0 / l0 + dy2 / l2, bl = hypot(bxs, bys); nx = bxs / bl; ny = bys / bl;
-    double d = r / sin(ang / 2), cx = x1 + nx * d, cy = y1 + ny * d;
-    double sa = atan2(ay - cy, ax - cx), ea = atan2(by - cy, bx - cx);
-    cairo_line_to(cr, ax, ay);
-    if (cross < 0) cairo_arc(cr, cx, cy, r, sa, ea); else cairo_arc_negative(cr, cx, cy, r, sa, ea);
+    double cosA = (dx0 * dx2 + dy0 * dy2) / (l0 * l2), ang = acos(fmax(-1, fmin(1, cosA)));
+    double tanH = tan(ang / 2), sinH = sin(ang / 2);
+    double bxs = dx0 / l0 + dx2 / l2, bys = dy0 / l0 + dy2 / l2, bl = hypot(bxs, bys);
+    if (fabs(tanH) < 1e-12 || fabs(sinH) < 1e-12 || bl < 1e-12) { cairo_line_to(cr, x1, y1); }
+    else {
+      double t = r / tanH;
+      double ax = x1 + dx0 / l0 * t, ay = y1 + dy0 / l0 * t, bx = x1 + dx2 / l2 * t, by = y1 + dy2 / l2 * t;
+      double nx = bxs / bl, ny = bys / bl;
+      double d = r / sinH, cx = x1 + nx * d, cy = y1 + ny * d;
+      double sa = atan2(ay - cy, ax - cx), ea = atan2(by - cy, bx - cx);
+      cairo_line_to(cr, ax, ay);
+      if (cross < 0) cairo_arc(cr, cx, cy, r, sa, ea); else cairo_arc_negative(cr, cx, cy, r, sa, ea);
+    }
   } })
 DEFR(cvInPath, 4, Cv *c = CV(0); if (!c || !c->cr) return ret_b(env, 0); cairo_set_fill_rule(c->cr, B(3) ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING); return ret_b(env, cairo_in_fill(c->cr, D(1), D(2)));)
 
@@ -810,16 +824,17 @@ static cairo_operator_t cv_cairo_op(int blendOp) {
   if (blendOp == GPU_BLEND_SOURCE) return CAIRO_OPERATOR_SOURCE;
   return CAIRO_OPERATOR_OVER;
 }
-static void cv_gpu_push(Cv *c, const GpuOp *op) {
+static int cv_gpu_push(Cv *c, const GpuOp *op) {
   cv_touch_surf(c);
   if (c->gpuNops >= c->gpuCap) {
     int nc = c->gpuCap ? c->gpuCap * 2 : 16;
     GpuOp *p = realloc(c->gpuOps, (size_t)nc * sizeof(GpuOp));
-    if (!p) return;
+    if (!p) return 0;
     c->gpuOps = p; c->gpuCap = nc;
   }
   c->gpuOps[c->gpuNops++] = *op;
   c->gpuClean = 0;
+  return 1;
 }
 static void cv_gpu_flush_to_cairo(Cv *c) {
   if (!c || !c->gpuMode) return;
@@ -994,14 +1009,14 @@ static int cv_gpu_try_record_rect(Cv *c, double ux, double uy, double uw, double
     op.kind = GPU_OP_SOLID;
     for (int i = 0; i < 4; i++) op.rgba[i] = (float)p->rgba[i];
   }
-  cv_gpu_push(c, &op);
+  if (!cv_gpu_push(c, &op)) return 0;
 
   if (blurDirect) {
     GpuOp bop;
     memset(&bop, 0, sizeof bop);
     bop.kind = GPU_OP_BLUR;
     bop.blurSigma = (float)s->blur;
-    cv_gpu_push(c, &bop);
+    if (!cv_gpu_push(c, &bop)) { c->gpuNops--; return 0; }
     c->gpuHasHeavy = 1;
   }
   return 1;
@@ -1047,8 +1062,7 @@ DEF(cvClearRect, 5, Cv *c = CV(0); if (c && c->cr && isfinite(D(1)) && isfinite(
       if (c->gpuMode && c->gpuNops < GPU_OP_MAX) {
         GpuOp op; memset(&op, 0, sizeof op);
         op.kind = GPU_OP_CLEAR; op.x = (float)x; op.y = (float)y; op.w = (float)w; op.h = (float)h;
-        cv_gpu_push(c, &op);
-        return NULL;
+        if (cv_gpu_push(c, &op)) return NULL;
       }
     }
   }
@@ -1107,8 +1121,8 @@ DEF(cvDrawImage, 10, Cv *c = CV(0), *src = CV(1);
               cairo_get_matrix(c->cr, &op.blitMat);
               op.bsx = sx; op.bsy = sy; op.bsw = sw; op.bsh = sh;
               op.bdx = dx; op.bdy = dy; op.bdw = dw; op.bdh = dh;
-              cv_gpu_push(c, &op);
-              return NULL;
+              if (cv_gpu_push(c, &op)) return NULL;
+              gpublit_unref(op.blit);
             }
           }
         }
@@ -1244,6 +1258,9 @@ DEFR(texImageCv, 13,
   int ret_fmt = 1;
   Cv *c = CV(5);
   if (c && c->surf && c->w > 0 && c->h > 0) {
+    if (g_max_tex_size > 0 && (c->w > g_max_tex_size || c->h > g_max_tex_size)) {
+      napi_value rv; napi_create_int32(env, 0, &rv); return rv;
+    }
     upload_opts_init();
     GLenum target = E(0), ifmt = E(2), fmt = E(3);
     int level = I(1), flip = B(6), premul = B(7), sub = B(8), xoff = I(9), yoff = I(10);
@@ -1384,7 +1401,10 @@ DEFR(fontAdd, 1, char *path = arg_utf8(env, a_[0]); napi_value r = ret_null(env)
     if (pat) FcPatternDestroy(pat);
     if (FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path)) {
       PangoFontMap *fm = font_map();
-      if (PANGO_IS_FC_FONT_MAP(fm)) pango_fc_font_map_set_config(PANGO_FC_FONT_MAP(fm), FcConfigGetCurrent());
+      if (PANGO_IS_FC_FONT_MAP(fm)) {
+        pango_fc_font_map_set_config(PANGO_FC_FONT_MAP(fm), FcConfigGetCurrent());
+        pango_fc_font_map_cache_clear(PANGO_FC_FONT_MAP(fm));
+      }
       g_fontEpoch++;
     } else r = ret_null(env);
     free(path);
@@ -1392,9 +1412,25 @@ DEFR(fontAdd, 1, char *path = arg_utf8(env, a_[0]); napi_value r = ret_null(env)
 // fontMap(cssFamily, realFamily): from now on CSS family cssFamily resolves to realFamily
 DEF(fontMap, 2, char *a = arg_utf8(env, a_[0]), *b = arg_utf8(env, a_[1]);
   if (a && b) { int i; for (i = 0; i < g_nfonts; i++) if (!strcasecmp(g_fonts[i].css, a)) break; if (i == g_nfonts && g_nfonts < 64) g_nfonts++;
-    if (i < 64) { snprintf(g_fonts[i].css, sizeof g_fonts[i].css, "%s", a); snprintf(g_fonts[i].real, sizeof g_fonts[i].real, "%s", b); } }
+    if (i < 64) { snprintf(g_fonts[i].css, sizeof g_fonts[i].css, "%s", a); snprintf(g_fonts[i].real, sizeof g_fonts[i].real, "%s", b); g_fontEpoch++; } }
   free(a); free(b);)
 
+static void cv_sync_font_epoch(Cv *c) {
+  if (!c || c->st.fontEpoch == g_fontEpoch) return;
+  c->st.fontEpoch = g_fontEpoch;
+  if (c->st.fontStr[0]) {
+    PangoFontDescription *fd = NULL;
+    if (parse_font(c->st.fontStr, &fd)) {
+      if (c->st.fd) pango_font_description_free(c->st.fd);
+      c->st.fd = fd;
+    }
+  }
+  if (c->lfd) { pango_font_description_free(c->lfd); c->lfd = NULL; }
+  if (c->mlfd) { pango_font_description_free(c->mlfd); c->mlfd = NULL; }
+  if (c->mfd) { pango_font_description_free(c->mfd); c->mfd = NULL; }
+  if (c->layout) pango_layout_context_changed(c->layout);
+  if (c->mlayout) pango_layout_context_changed(c->mlayout);
+}
 static void layout_create(Cv *c) {
   if (c->layout) return;
   c->layout = pango_cairo_create_layout(c->cr);
@@ -1405,6 +1441,7 @@ static void layout_create(Cv *c) {
 }
 static void layout_prepare(Cv *c, const char *text) {
   layout_create(c);
+  cv_sync_font_epoch(c);
   int same = c->ltext && !strcmp(c->ltext, text);
   if (!c->lfd || !pango_font_description_equal(c->lfd, c->st.fd)) {
     if (c->lfd) pango_font_description_free(c->lfd);
@@ -1426,6 +1463,7 @@ static PangoLayout *measure_layout(Cv *c, const char *text) {
     pango_layout_set_single_paragraph_mode(c->mlayout, TRUE); pango_layout_set_auto_dir(c->mlayout, FALSE);
     pango_context_set_base_dir(pc, PANGO_DIRECTION_LTR);
   }
+  cv_sync_font_epoch(c);
   int same = c->mltext && !strcmp(c->mltext, text);
   if (!c->mlfd || !pango_font_description_equal(c->mlfd, c->st.fd)) {
     if (c->mlfd) pango_font_description_free(c->mlfd);
@@ -1437,6 +1475,7 @@ static PangoLayout *measure_layout(Cv *c, const char *text) {
   return c->mlayout;
 }
 static void font_metrics(Cv *c, double *asc, double *desc) {
+  cv_sync_font_epoch(c);
   if (!c->mfd || !pango_font_description_equal(c->mfd, c->st.fd)) {
     PangoContext *pc = pango_layout_get_context(c->layout);
     PangoFontMetrics *m = pango_context_get_metrics(pc, c->st.fd, g_lang);
@@ -1522,7 +1561,9 @@ DEF(cvText, 6, Cv *c = CV(0); char *t = arg_utf8(env, a_[1]);
     layout_prepare(c, t);
     PangoRectangle ink, lg; pango_layout_get_extents(c->layout, &ink, &lg);
     double width = lg.width / (double)PANGO_SCALE, base = pango_layout_get_baseline(c->layout) / (double)PANGO_SCALE, maxw = D(4), sx = 1;
+    if (!isfinite(maxw)) maxw = -1;
     if (maxw > 0 && width > maxw) sx = maxw / width;
+    if (!(sx >= 1e-4) || !isfinite(sx)) { free(t); return NULL; }
     double w2 = width * sx, off = c->st.align == 1 ? -w2 : c->st.align == 2 ? -w2 / 2 : 0, shift = baseline_shift(c);
     cairo_t *cr = c->cr; int stroke = B(5);
     path_save(c); int fx = fx_begin(c);

@@ -263,7 +263,7 @@ async function testRt5AndRt6WebAudio() {
   g.gain.cancelScheduledValues(1.15);
   assert.ok(Math.abs(g.gain.value - 0.045) < 1e-6, 'RT-5: gain.value right after cancelScheduledValues must preserve 0.045, got ' + g.gain.value);
 
-  // setTargetAtTime + cancelAndHoldAtTime (must send op=4 + op=0, never op=6)
+  // setTargetAtTime + cancelAndHoldAtTime (C3-2 closed loop: sends op=6)
   paramOps.length = 0;
   g.gain.setValueAtTime(1.0, 2.0);
   g.gain.setTargetAtTime(0.2, 2.0, 0.5);
@@ -271,11 +271,10 @@ async function testRt5AndRt6WebAudio() {
   const expectedTarget = 0.2 + (1.0 - 0.2) * Math.exp(-1);
   assert.ok(Math.abs(g.gain.value - expectedTarget) < 1e-6, 'RT-5: setTargetAtTime decay mismatch');
   g.gain.cancelAndHoldAtTime(2.5);
-  assert.ok(!paramOps.some(o => o.op === 6), 'RT-5: must NOT send unsupported op=6 to deployed pmzrt.node');
-  const tailOps = paramOps.slice(-2);
-  assert.strictEqual(tailOps[0].op, 4, 'RT-5: cancelAndHoldAtTime must send op=4');
-  assert.strictEqual(tailOps[1].op, 0, 'RT-5: cancelAndHoldAtTime must send op=0 with held value');
-  assert.ok(Math.abs(tailOps[1].v - expectedTarget) < 1e-6, 'RT-5: cancelAndHoldAtTime held value mismatch');
+  const lastOp = paramOps[paramOps.length - 1];
+  assert.strictEqual(lastOp.op, 6, 'C3-2: cancelAndHoldAtTime must send op=6');
+  assert.strictEqual(lastOp.t, 2.5, 'C3-2: cancelAndHoldAtTime must pass hold timestamp');
+  assert.ok(Math.abs(g.gain.value - expectedTarget) < 1e-6, 'C3-2: JS gain.value must stay held at expectedTarget');
 
   // RT-6a: hasDevice=true disconnected source cleaned up after stop(0) without pump()
   const srcDisc = ctx.createBufferSource();

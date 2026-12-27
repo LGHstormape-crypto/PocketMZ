@@ -72,6 +72,52 @@ static void pmz_touch_reset_state(void) {
   g_ts_prev_x = 0; g_ts_prev_y = 0; g_ts_prev_two = 0;
 }
 
+#ifndef SYN_DROPPED
+#define SYN_DROPPED 3
+#endif
+
+static int pmz_touch_sync_slots(void) {
+  if (g_ts_fd < 0) return 0;
+  struct input_absinfo slot_info = {0};
+  if (ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &slot_info) == 0) {
+    int sv = slot_info.value;
+    g_ts_cur_slot = (sv >= 0 && sv < PMZ_TS_SLOTS) ? sv : 0;
+  } else {
+    g_ts_cur_slot = 0;
+  }
+  struct { uint32_t code; int32_t values[PMZ_TS_SLOTS]; } req;
+  memset(&req, 0, sizeof req);
+  req.code = ABS_MT_TRACKING_ID;
+  if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof req), &req) < 0) return 0;
+  int32_t tids[PMZ_TS_SLOTS];
+  memcpy(tids, req.values, sizeof tids);
+
+  memset(&req, 0, sizeof req);
+  req.code = ABS_MT_POSITION_X;
+  int has_x = (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof req), &req) == 0);
+  int32_t xs[PMZ_TS_SLOTS];
+  if (has_x) memcpy(xs, req.values, sizeof xs);
+
+  memset(&req, 0, sizeof req);
+  req.code = ABS_MT_POSITION_Y;
+  int has_y = (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof req), &req) == 0);
+  int32_t ys[PMZ_TS_SLOTS];
+  if (has_y) memcpy(ys, req.values, sizeof ys);
+
+  for (int s = 0; s < PMZ_TS_SLOTS; s++) {
+    if (tids[s] >= 0) {
+      g_ts_slots[s].active = 1;
+      g_ts_slots[s].id = tids[s];
+      if (has_x) g_ts_slots[s].x = ts_norm(xs[s], g_ts_min_x, g_ts_max_x, g_ts_out_w);
+      if (has_y) g_ts_slots[s].y = ts_norm(ys[s], g_ts_min_y, g_ts_max_y, g_ts_out_h);
+    } else {
+      g_ts_slots[s].active = 0;
+      g_ts_slots[s].id = -1;
+    }
+  }
+  return 1;
+}
+
 static int g_sk_fds[4] = { -1, -1, -1, -1 };
 static int g_sk_nfds = 0;
 
@@ -135,6 +181,13 @@ static void pmz_touch_open(void) {
     }
     g_ts_fd = fd;
     snprintf(g_ts_name, sizeof g_ts_name, "%s", nm);
+    if (pmz_touch_sync_slots()) {
+      int cnt = 0, pslot = -1;
+      for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { cnt++; if (pslot < 0) pslot = s; }
+      g_ts_prev_cnt = cnt; g_ts_prev_slot = pslot;
+      if (pslot >= 0) { g_ts_prev_x = g_ts_slots[pslot].x; g_ts_prev_y = g_ts_slots[pslot].y; }
+      g_ts_prev_two = cnt >= 2 ? 1 : 0;
+    }
     break;
   }
   pmz_syskey_open();
@@ -337,6 +390,27 @@ static void pmz_touch_poll(napi_env env, napi_value arr, uint32_t *n) {
         } else if (ev->code == ABS_MT_POSITION_Y) {
           g_ts_slots[g_ts_cur_slot].y = ts_norm(ev->value, g_ts_min_y, g_ts_max_y, g_ts_out_h);
         }
+      } else if (ev->type == EV_SYN && ev->code == SYN_DROPPED) {
+        if (pmz_touch_sync_slots()) {
+          int cnt = 0, pslot = -1;
+          for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) cnt++;
+          if (cnt == 0 && g_ts_prev_cnt > 0) {
+            pmz_touch_emit(env, arr, n, "touchend", g_ts_prev_x, g_ts_prev_y, 0, g_ts_prev_two);
+            g_ts_prev_cnt = 0; g_ts_prev_slot = -1; g_ts_prev_two = 0;
+          } else if (cnt > 0) {
+            if (g_ts_prev_slot >= 0 && g_ts_prev_slot < PMZ_TS_SLOTS && g_ts_slots[g_ts_prev_slot].active) {
+              pslot = g_ts_prev_slot;
+            } else {
+              for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { pslot = s; break; }
+            }
+            g_ts_prev_cnt = cnt; g_ts_prev_slot = pslot;
+            if (pslot >= 0) { g_ts_prev_x = g_ts_slots[pslot].x; g_ts_prev_y = g_ts_slots[pslot].y; }
+            g_ts_prev_two = cnt >= 2 ? 1 : 0;
+          }
+        } else {
+          if (g_ts_prev_cnt > 0) pmz_touch_emit(env, arr, n, "touchend", g_ts_prev_x, g_ts_prev_y, 0, g_ts_prev_two);
+          pmz_touch_reset_state();
+        }
       } else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
         int cnt = 0, pslot = -1;
         for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) cnt++;
@@ -395,7 +469,9 @@ static napi_value PollEvents(napi_env env, napi_callback_info info) {
       set_str(env, o, "axis", SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)e.caxis.axis));
       set_int(env, o, "value", e.caxis.value); set_int(env, o, "which", e.caxis.which); break;
     case SDL_CONTROLLERDEVICEADDED: {
-      SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which);
+      SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(e.cdevice.which);
+      SDL_GameController *c = (jid >= 0) ? SDL_GameControllerFromInstanceID(jid) : NULL;
+      if (!c) c = SDL_GameControllerOpen(e.cdevice.which);
       set_str(env, o, "type", "controlleradded");
       set_str(env, o, "name", c ? SDL_GameControllerName(c) : "(open failed)");
       set_int(env, o, "which", e.cdevice.which); break; }
@@ -1082,6 +1158,14 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
   size_t frame_bytes = (size_t)cw * (size_t)ch * 4u;
   if (frame_bytes > PMZ_GIF_MAX_BYTES) return 0;
 
+  int out_w = cw, out_h = ch;
+  if (g_max_tex_size > 0 && (cw > g_max_tex_size || ch > g_max_tex_size)) {
+    double sc = (double)g_max_tex_size / (double)(cw > ch ? cw : ch);
+    out_w = (int)floor(cw * sc); if (out_w < 1) out_w = 1; if (out_w > g_max_tex_size) out_w = g_max_tex_size;
+    out_h = (int)floor(ch * sc); if (out_h < 1) out_h = 1; if (out_h > g_max_tex_size) out_h = g_max_tex_size;
+  }
+  size_t out_frame_bytes = (size_t)out_w * (size_t)out_h * 4u;
+
   uint8_t *canvas = (uint8_t *)calloc(1, frame_bytes);
   if (!canvas) return -1;
 
@@ -1092,7 +1176,7 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
   size_t total_bytes = 0;
 
   pos = 12;
-  while (pos + 8 <= len && fidx < PMZ_GIF_MAX_FRAMES && total_bytes + frame_bytes <= PMZ_GIF_MAX_BYTES) {
+  while (pos + 8 <= len && fidx < PMZ_GIF_MAX_FRAMES && total_bytes + out_frame_bytes <= PMZ_GIF_MAX_BYTES) {
     const uint8_t *chdr = p + pos;
     uint32_t csz = read_u32_le(chdr + 4);
     size_t pay = pos + 8;
@@ -1125,7 +1209,11 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
       }
       uint8_t *dec = WebPDecodeRGBA(synth, synth_len, &dw, &dh);
       free(synth);
-      if (dec && dw > 0 && dh > 0 && dw <= 8192 && dh <= 8192) {
+      if (!dec) {
+        pos += step;
+        continue;
+      }
+      if (dw > 0 && dh > 0 && dw <= 8192 && dh <= 8192) {
         int no_blend = (flags & 0x02) != 0;
         for (int y = 0; y < dh; y++) {
           int cy = fy + y;
@@ -1149,10 +1237,15 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
             }
           }
         }
-        uint8_t *snap = (uint8_t *)malloc(frame_bytes ? frame_bytes : 1);
+        uint8_t *snap = NULL;
+        if (out_w != cw || out_h != ch) {
+          snap = rgba_downsample(canvas, cw, ch, out_w, out_h);
+        } else {
+          snap = (uint8_t *)malloc(out_frame_bytes ? out_frame_bytes : 1);
+          if (snap) memcpy(snap, canvas, out_frame_bytes);
+        }
         if (!snap) { WebPFree(dec); free(canvas); return -1; }
-        memcpy(snap, canvas, frame_bytes);
-        napi_value ta = make_ext_u8(env, snap, frame_bytes);
+        napi_value ta = make_ext_u8(env, snap, out_frame_bytes);
         if (!ta) { WebPFree(dec); free(canvas); return -1; }
         if (!first_ta) first_ta = ta;
         napi_value fobj;
@@ -1160,7 +1253,7 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
         napi_set_named_property(env, fobj, "data", ta);
         set_int(env, fobj, "delayMs", dur > 0 ? dur : 100);
         napi_set_element(env, frames_arr, fidx++, fobj);
-        total_bytes += frame_bytes;
+        total_bytes += out_frame_bytes;
 
         if (flags & 0x01) {
           for (int y = 0; y < dh; y++) {
@@ -1174,8 +1267,8 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
             }
           }
         }
-        WebPFree(dec);
       }
+      WebPFree(dec);
     }
     pos += step;
   }
@@ -1184,8 +1277,9 @@ static int decode_anim_webp(napi_env env, const uint8_t *p, size_t len, napi_val
 
   napi_value o;
   napi_create_object(env, &o);
-  set_int(env, o, "width", cw);
-  set_int(env, o, "height", ch);
+  set_int(env, o, "width", out_w);
+  set_int(env, o, "height", out_h);
+  if (out_w != cw || out_h != ch) { set_int(env, o, "origWidth", cw); set_int(env, o, "origHeight", ch); }
   napi_set_named_property(env, o, "data", first_ta);
   napi_set_named_property(env, o, "frames", frames_arr);
   *out_obj = o;
@@ -1217,13 +1311,29 @@ static napi_value DecodeGif(napi_env env, napi_callback_info info) {
     napi_throw_error(env, NULL, "decodeGif: invalid or unsupported GIF");
     return NULL;
   }
-  size_t frame_bytes = (size_t)res.width * (size_t)res.height * 4u;
+  int out_w = res.width, out_h = res.height;
+  if (g_max_tex_size > 0 && (res.width > g_max_tex_size || res.height > g_max_tex_size)) {
+    double sc = (double)g_max_tex_size / (double)(res.width > res.height ? res.width : res.height);
+    out_w = (int)floor(res.width * sc); if (out_w < 1) out_w = 1; if (out_w > g_max_tex_size) out_w = g_max_tex_size;
+    out_h = (int)floor(res.height * sc); if (out_h < 1) out_h = 1; if (out_h > g_max_tex_size) out_h = g_max_tex_size;
+  }
+  size_t frame_bytes = (size_t)out_w * (size_t)out_h * 4u;
   napi_value o, frames_arr, first_ta = NULL;
   napi_create_object(env, &o);
   napi_create_array_with_length(env, (size_t)res.frame_count, &frames_arr);
   for (int i = 0; i < res.frame_count; i++) {
     uint8_t *buf = res.frames[i].rgba;
     res.frames[i].rgba = NULL;
+    if (out_w != res.width || out_h != res.height) {
+      uint8_t *scaled = rgba_downsample(buf, res.width, res.height, out_w, out_h);
+      free(buf);
+      if (!scaled) {
+        pmz_gif_free(&res);
+        napi_throw_error(env, NULL, "decodeGif: out of memory");
+        return NULL;
+      }
+      buf = scaled;
+    }
     napi_value ta = make_ext_u8(env, buf, frame_bytes);
     if (!ta) {
       pmz_gif_free(&res);
@@ -1237,8 +1347,9 @@ static napi_value DecodeGif(napi_env env, napi_callback_info info) {
     set_int(env, fobj, "delayMs", res.frames[i].delay_ms);
     napi_set_element(env, frames_arr, (uint32_t)i, fobj);
   }
-  set_int(env, o, "width", res.width);
-  set_int(env, o, "height", res.height);
+  set_int(env, o, "width", out_w);
+  set_int(env, o, "height", out_h);
+  if (out_w != res.width || out_h != res.height) { set_int(env, o, "origWidth", res.width); set_int(env, o, "origHeight", res.height); }
   napi_set_named_property(env, o, "data", first_ta);
   napi_set_named_property(env, o, "frames", frames_arr);
   pmz_gif_free(&res);
