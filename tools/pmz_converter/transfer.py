@@ -28,10 +28,70 @@ MIN_FREE_MARGIN_BYTES = 64 * 1024 * 1024  # 64 MB safety headroom
 FREE_SPACE_FACTOR = 1.1
 GLOBAL_SAVE_NAMES = {"global.rpgsave", "global.rmmzsave"}
 ALLOWED_SAVE_EXTS = {".rpgsave", ".rmmzsave", ".json", ".dat", ".sav", ".bak"}
+VIRTUAL_FS_TYPES = frozenset({
+    "tmpfs",
+    "devtmpfs",
+    "ramfs",
+    "squashfs",
+    "overlay",
+    "proc",
+    "sysfs",
+    "cgroup",
+    "cgroup2",
+})
+_MOUNT_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _FILE_SAVE_RE = re.compile(r"^file\d+\.(rpgsave|rmmzsave)$", re.IGNORECASE)
 _LZ_KEY_STR_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
 _LZ_BASE64_REV = {ch: idx for idx, ch in enumerate(_LZ_KEY_STR_BASE64)}
+
+
+def unescape_mount_path(path: str) -> str:
+    """Decode Linux /proc/mounts octal escapes such as \\040 (space) or \\011 (tab)."""
+    return _MOUNT_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), path)
+
+
+def parse_proc_mounts(text: str) -> List[Tuple[str, str]]:
+    """Parse /proc/mounts content into ordered [(mountpoint, fstype), ...] tuples."""
+    mounts: List[Tuple[str, str]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mp = unescape_mount_path(parts[1])
+        if mp != "/":
+            mp = mp.rstrip("/") or "/"
+        mounts.append((mp, parts[2].lower()))
+    return mounts
+
+
+def match_mount_fstype(target_path: str, mounts: List[Tuple[str, str]]) -> Tuple[str, str]:
+    """Longest-prefix boundary match for target_path against parsed /proc/mounts entries.
+
+    When multiple entries share the same longest mountpoint (overmount), the latest entry wins.
+    Returns (mountpoint, fstype) or ("", "") if no mount matches.
+    """
+    if not mounts:
+        return "", ""
+    norm = target_path.replace("\\", "/")
+    if norm != "/":
+        norm = norm.rstrip("/") or "/"
+    best_mp = ""
+    best_fs = ""
+    best_len = -1
+    for mp, fstype in mounts:
+        if mp == "/":
+            matched = norm.startswith("/")
+        else:
+            matched = norm == mp or norm.startswith(mp + "/")
+        if matched and len(mp) >= best_len:
+            best_len = len(mp)
+            best_mp = mp
+            best_fs = fstype
+    return best_mp, best_fs
 
 
 class TransferError(RuntimeError):
@@ -389,12 +449,63 @@ def validate_game_dir(src_dir: str) -> Tuple[str, int, int]:
 
 
 _REMOTE_PROBE_PY = r'''
-import json, os, shutil, subprocess
+import json, os, re, shutil, subprocess
 
 req = json.loads(os.environ.get("PMZ_REQ", "{}"))
 preset = req.get("preset", "auto")
 custom_roms = (req.get("roms_root") or "").strip()
 custom_saves = (req.get("saves_root") or "").strip()
+
+_VIRTUAL_FS_TYPES = {
+    "tmpfs", "devtmpfs", "ramfs", "squashfs",
+    "overlay", "proc", "sysfs", "cgroup", "cgroup2",
+}
+_MOUNT_OCTAL_RE = re.compile(r"\\([0-7]{3})")
+
+def _unescape_mount_path(p):
+    return _MOUNT_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), p)
+
+def _load_mounts():
+    mpath = os.environ.get("PMZ_MOUNTS_FILE", "/proc/mounts")
+    mounts = []
+    try:
+        with open(mpath, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mp = _unescape_mount_path(parts[1])
+                if mp != "/":
+                    mp = mp.rstrip("/") or "/"
+                mounts.append((mp, parts[2].lower()))
+    except OSError:
+        return []
+    return mounts
+
+def _match_mount_fstype(target_path, mounts):
+    if not mounts:
+        return "", ""
+    rp = os.path.realpath(target_path).replace("\\", "/")
+    if rp != "/":
+        rp = rp.rstrip("/") or "/"
+    best_mp = ""
+    best_fs = ""
+    best_len = -1
+    for mp, fstype in mounts:
+        if mp == "/":
+            matched = rp.startswith("/")
+        else:
+            matched = rp == mp or rp.startswith(mp + "/")
+        if matched and len(mp) >= best_len:
+            best_len = len(mp)
+            best_mp = mp
+            best_fs = fstype
+    return best_mp, best_fs
+
+_MOUNTS = _load_mounts()
 
 def detect_firmware():
     if preset in ("bananaos", "rocknix", "custom"):
@@ -417,6 +528,9 @@ def detect_firmware():
 
 def stat_vol(vid, label, root, roms_dir, saves_dir):
     if not os.path.isdir(root):
+        return None
+    mountpoint, fstype = _match_mount_fstype(root, _MOUNTS)
+    if fstype and fstype in _VIRTUAL_FS_TYPES:
         return None
     try:
         du = shutil.disk_usage(root)
@@ -467,6 +581,8 @@ def stat_vol(vid, label, root, roms_dir, saves_dir):
         "id": vid,
         "label": label,
         "root": root,
+        "mountpoint": mountpoint,
+        "fstype": fstype,
         "roms_dir": roms_dir,
         "saves_dir": saves_dir,
         "free_bytes": free_b,
@@ -481,9 +597,13 @@ cands = []
 if custom_roms or custom_saves:
     rdir = custom_roms or "/data/roms/rpgmaker"
     sdir = custom_saves or "/data/roms/savestates/rpgmz"
-    root = os.path.dirname(os.path.dirname(rdir)) if "/" in rdir else rdir
-    if not os.path.isdir(root):
-        root = "/"
+    probe_dir = rdir
+    while probe_dir and not os.path.isdir(probe_dir):
+        parent = os.path.dirname(probe_dir)
+        if parent == probe_dir:
+            break
+        probe_dir = parent
+    root = probe_dir if os.path.isdir(probe_dir) else "/"
     cands.append(("custom", "Custom", root, rdir, sdir))
 elif fw == "bananaos":
     cands.append(("sd2", "TF2 (/run/sd2)", "/run/sd2", "/run/sd2/roms/rpgmaker", "/run/sd2/roms/savestates/rpgmz"))
@@ -561,9 +681,10 @@ def probe_device(cfg: DeviceConfig) -> Dict[str, Any]:
 
 
 def _select_volume(probe: Dict[str, Any], volume: Optional[str] = None) -> Dict[str, Any]:
-    vols = probe.get("volumes") or []
+    raw_vols = probe.get("volumes") or []
+    vols = [v for v in raw_vols if str(v.get("fstype", "")).lower() not in VIRTUAL_FS_TYPES]
     if not vols:
-        raise TransferError("远端未检测到可用存储卷")
+        raise TransferError("远端未检测到可用存储卷（已过滤 tmpfs/只读虚拟文件系统）")
     if volume:
         want = str(volume).strip().lower()
         for v in vols:

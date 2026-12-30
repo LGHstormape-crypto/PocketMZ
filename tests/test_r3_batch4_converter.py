@@ -39,8 +39,14 @@ from pmz_converter import (  # noqa: E402
 )
 from pmz_converter.decrypt import find_web_root  # noqa: E402
 from pmz_converter.transfer import (  # noqa: E402
+    VIRTUAL_FS_TYPES,
+    _REMOTE_PROBE_PY,
     _build_remote_extract_script,
+    _select_volume,
     _validate_local_save_dir,
+    match_mount_fstype,
+    parse_proc_mounts,
+    unescape_mount_path,
 )
 
 # Load pocketmz-convert.py
@@ -728,6 +734,142 @@ class TestR3Batch4Converter(unittest.TestCase):
             p2 = pmz_conv.resolve_output_dir(out_root, "SameTitle", "beta.zip", used)
             self.assertEqual(p1.name, "SameTitle")
             self.assertEqual(p2.name, "SameTitle (beta)")
+
+    # ---- Virtual/read-only mount filtering in transfer._REMOTE_PROBE_PY ----
+    def _run_remote_probe_sim(self, mounts_text, existing_dirs, dev_map, req_payload=None):
+        """Execute verbatim _REMOTE_PROBE_PY against mocked POSIX filesystem + temp /proc/mounts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mfile = os.path.join(tmp, "proc_mounts")
+            with open(mfile, "w", encoding="utf-8", newline="\n") as f:
+                f.write(mounts_text)
+
+            existing_set = {p.rstrip("/") or "/" for p in existing_dirs}
+
+            def fake_isdir(p):
+                norm = str(p).replace("\\", "/").rstrip("/") or "/"
+                return norm in existing_set
+
+            def fake_realpath(p):
+                return str(p).replace("\\", "/")
+
+            def fake_stat(p):
+                norm = str(p).replace("\\", "/").rstrip("/") or "/"
+                return mock.Mock(st_dev=dev_map.get(norm, 1))
+
+            def fake_du(p):
+                return mock.Mock(free=10 * 1024 ** 3, total=32 * 1024 ** 3)
+
+            buf = io.StringIO()
+            env_patch = {
+                "PMZ_REQ": json.dumps(req_payload or {"preset": "bananaos"}),
+                "PMZ_MOUNTS_FILE": mfile,
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch("os.path.isdir", side_effect=fake_isdir), \
+                 mock.patch("os.path.isfile", return_value=False), \
+                 mock.patch("os.path.exists", return_value=False), \
+                 mock.patch("os.path.realpath", side_effect=fake_realpath), \
+                 mock.patch("os.stat", side_effect=fake_stat), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch("shutil.disk_usage", side_effect=fake_du), \
+                 mock.patch("subprocess.check_output", return_value=b"UID PID CMD\n"), \
+                 mock.patch("sys.stdout", buf):
+                exec(compile(_REMOTE_PROBE_PY, "<remote_probe>", "exec"), {"__name__": "__main__"})
+            return json.loads(buf.getvalue())
+
+    def test_probe_filters_tmpfs_sd2_keeps_real_data(self):
+        # Case A: BananaOS without TF2 card inserted -> /run/sd2 sits on tmpfs /run
+        mounts_no_tf2 = (
+            "/dev/root / squashfs ro,relatime 0 0\n"
+            "devtmpfs /dev devtmpfs rw,relatime 0 0\n"
+            "tmpfs /run tmpfs rw,nosuid,nodev,size=502400k 0 0\n"
+            "/dev/mmcblk1p2 /data ext4 rw,relatime 0 0\n"
+        )
+        res = self._run_remote_probe_sim(
+            mounts_no_tf2,
+            existing_dirs=["/run/sd2", "/data"],
+            dev_map={"/run/sd2": 15, "/data": 20},
+        )
+        self.assertEqual([v["id"] for v in res["volumes"]], ["data"])
+        self.assertEqual(res["volumes"][0]["fstype"], "ext4")
+        picked = _select_volume(res, volume=None)
+        self.assertEqual(picked["id"], "data")
+        self.assertEqual(picked["root"], "/data")
+
+        # Case B: All candidates are on tmpfs/squashfs -> empty volumes & _select_volume raises TransferError
+        mounts_only_virtual = (
+            "/dev/root / squashfs ro 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "tmpfs /data tmpfs rw 0 0\n"
+        )
+        res_empty = self._run_remote_probe_sim(
+            mounts_only_virtual,
+            existing_dirs=["/run/sd2", "/data"],
+            dev_map={"/run/sd2": 15, "/data": 16},
+        )
+        self.assertEqual(res_empty["volumes"], [])
+        with self.assertRaises(TransferError):
+            _select_volume(res_empty, volume=None)
+
+    def test_probe_keeps_both_sd2_and_data_when_tf2_mounted(self):
+        # Real TF2 card mounted at /run/sd2 as exfat (overmounting /run tmpfs)
+        mounts_with_tf2 = (
+            "/dev/root / squashfs ro 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "/dev/mmcblk2p1 /run/sd2 exfat rw,noatime 0 0\n"
+            "/dev/mmcblk1p2 /data exfat rw,noatime 0 0\n"
+        )
+        res = self._run_remote_probe_sim(
+            mounts_with_tf2,
+            existing_dirs=["/run/sd2", "/data"],
+            dev_map={"/run/sd2": 31, "/data": 20},
+        )
+        self.assertEqual([v["id"] for v in res["volumes"]], ["sd2", "data"])
+        self.assertEqual(res["volumes"][0]["fstype"], "exfat")
+        self.assertEqual(res["volumes"][1]["fstype"], "exfat")
+        self.assertEqual(_select_volume(res, volume=None)["id"], "sd2")
+
+    def test_mount_octal_escape_boundary_and_virtual_fs_filtering(self):
+        mounts_text = (
+            "/dev/root / squashfs ro 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "/dev/sda1 /mnt/my\\040sd exfat rw 0 0\n"
+            "/dev/loop0 /mnt/my\\040sd/ro\\040img squashfs ro 0 0\n"
+            "overlay /mnt/ovl\\040vol overlay rw 0 0\n"
+            "/dev/mmcblk0p2 /runtime ext4 rw 0 0\n"
+        )
+        self.assertEqual(unescape_mount_path("/mnt/my\\040sd"), "/mnt/my sd")
+        mounts = parse_proc_mounts(mounts_text)
+        # Boundary check: /runtime must NOT match /run
+        self.assertEqual(match_mount_fstype("/runtime/roms", mounts), ("/runtime", "ext4"))
+        # Octal \040 space path matches exfat
+        self.assertEqual(match_mount_fstype("/mnt/my sd/roms", mounts), ("/mnt/my sd", "exfat"))
+        # Longer squashfs submount under space path is matched & filtered
+        mp_sq, fs_sq = match_mount_fstype("/mnt/my sd/ro img/games", mounts)
+        self.assertEqual((mp_sq, fs_sq), ("/mnt/my sd/ro img", "squashfs"))
+        self.assertIn(fs_sq, VIRTUAL_FS_TYPES)
+        # Overlay volume with space in path is matched & filtered
+        mp_ov, fs_ov = match_mount_fstype("/mnt/ovl vol/roms", mounts)
+        self.assertEqual((mp_ov, fs_ov), ("/mnt/ovl vol", "overlay"))
+        self.assertIn(fs_ov, VIRTUAL_FS_TYPES)
+
+        # End-to-end custom candidate on squashfs & overlay -> filtered; on space exfat -> kept
+        for bad_path in ("/mnt/my sd/ro img/roms", "/mnt/ovl vol/roms"):
+            r_bad = self._run_remote_probe_sim(
+                mounts_text,
+                existing_dirs=[bad_path],
+                dev_map={bad_path: 40},
+                req_payload={"preset": "custom", "roms_root": bad_path, "saves_root": bad_path},
+            )
+            self.assertEqual(r_bad["volumes"], [], f"Expected {bad_path} filtered out")
+        r_good = self._run_remote_probe_sim(
+            mounts_text,
+            existing_dirs=["/mnt/my sd/roms"],
+            dev_map={"/mnt/my sd/roms": 41},
+            req_payload={"preset": "custom", "roms_root": "/mnt/my sd/roms", "saves_root": "/mnt/my sd/saves"},
+        )
+        self.assertEqual(len(r_good["volumes"]), 1)
+        self.assertEqual(r_good["volumes"][0]["fstype"], "exfat")
 
 
 if __name__ == "__main__":

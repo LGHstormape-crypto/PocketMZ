@@ -170,6 +170,7 @@ OLD_GPU_GOV=""
 POCKETMZ_DETACHED=""
 python3() {{ "{py_exe}" "$@"; }}
 timeout() {{ shift 3; "$@"; }}
+bash() {{ :; }}
 ts() {{ :; }}
 swap_tune_off() {{ :; }}
 {harness_head}
@@ -204,6 +205,7 @@ OLD_GPU_GOV=""
 POCKETMZ_DETACHED=""
 python3() {{ "{py_exe}" "$@"; }}
 timeout() {{ shift 3; "$@"; }}
+bash() {{ :; }}
 ts() {{ :; }}
 swap_tune_off() {{ :; }}
 {harness_head}
