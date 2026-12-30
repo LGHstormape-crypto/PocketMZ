@@ -107,6 +107,8 @@ function readAB(f) {
   gl.enable(gl.BLEND);
   gl.enable(gl.SCISSOR_TEST);
   gl.colorMask(true, false, true, true);
+  // Capture viewport after webgl.js DPR scaling (e.g. offscreen 1024x768 -> 1.6x)
+  const vpBefore = pmz.getIntegerv(0xBA2, 4);
 
   pmz.vidDrawFullscreen(mp4.id, dw, dh);
   const drawErr = pmz.getError();
@@ -119,10 +121,12 @@ function readAB(f) {
   const scAfter = gl.isEnabled(gl.SCISSOR_TEST);
   const cmAfter = pmz.getBooleanv(0xC23, 4);
   check('vidDrawFullscreen preserves GL state',
-    vpAfter[0] === 10 && vpAfter[1] === 20 && vpAfter[2] === 300 && vpAfter[3] === 200 &&
+    vpBefore[2] > 0 && vpBefore[3] > 0 &&
+    vpAfter[0] === vpBefore[0] && vpAfter[1] === vpBefore[1] &&
+    vpAfter[2] === vpBefore[2] && vpAfter[3] === vpBefore[3] &&
     Math.abs(ccAfter[0] - 0.25) < 0.01 && Math.abs(ccAfter[1] - 0.5) < 0.01 &&
     blAfter === true && scAfter === true && cmAfter[1] === 0,
-    { vpAfter: [...vpAfter], ccAfter: [...ccAfter], blAfter, scAfter, cmAfter: [...cmAfter] });
+    { vpBefore: [...vpBefore], vpAfter: [...vpAfter], ccAfter: [...ccAfter], blAfter, scAfter, cmAfter: [...cmAfter] });
 
   // Reset scissor/colorMask to readPixels from default framebuffer
   gl.disable(gl.SCISSOR_TEST);
