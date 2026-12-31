@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Round-3 Batch 4 fault-injection & regression tests (CV-1 ~ CV-10)."""
 
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -13,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import types
 import unittest
 import zipfile
 import zlib
@@ -56,10 +58,44 @@ sys.modules["pocketmz_convert_r3b4"] = pmz_conv
 _cspec.loader.exec_module(pmz_conv)
 
 # Load pocketmz-convert-gui.pyw (helpers only, no Tk mainloop)
-_gspec = importlib.util.spec_from_file_location("pocketmz_gui_r3b4", os.path.join(TOOLS, "pocketmz-convert-gui.pyw"))
+# On Linux, importlib.machinery.SOURCE_SUFFIXES excludes '.pyw', so pass SourceFileLoader explicitly;
+# also stub tkinter when running headless without python3-tk.
+_gui_path = os.path.join(TOOLS, "pocketmz-convert-gui.pyw")
+_gloader = importlib.machinery.SourceFileLoader("pocketmz_gui_r3b4", _gui_path)
+_gspec = importlib.util.spec_from_loader("pocketmz_gui_r3b4", _gloader)
 pmz_gui = importlib.util.module_from_spec(_gspec)
 sys.modules["pocketmz_gui_r3b4"] = pmz_gui
-_gspec.loader.exec_module(pmz_gui)
+_tk_saved = None
+try:
+    import tkinter  # noqa: F401
+except ImportError:
+    _tk_names = ("tkinter", "tkinter.font", "tkinter.filedialog", "tkinter.messagebox", "tkinter.ttk")
+    _tk_saved = {n: sys.modules.get(n) for n in _tk_names}
+    _tk_mod = types.ModuleType("tkinter")
+    _tk_font = types.ModuleType("tkinter.font")
+    _tk_fd = types.ModuleType("tkinter.filedialog")
+    _tk_mb = types.ModuleType("tkinter.messagebox")
+    _tk_ttk = types.ModuleType("tkinter.ttk")
+    _tk_mod.font = _tk_font
+    _tk_mod.filedialog = _tk_fd
+    _tk_mod.messagebox = _tk_mb
+    _tk_mod.ttk = _tk_ttk
+    sys.modules.update({
+        "tkinter": _tk_mod,
+        "tkinter.font": _tk_font,
+        "tkinter.filedialog": _tk_fd,
+        "tkinter.messagebox": _tk_mb,
+        "tkinter.ttk": _tk_ttk,
+    })
+try:
+    _gloader.exec_module(pmz_gui)
+finally:
+    if _tk_saved is not None:
+        for _n, _orig in _tk_saved.items():
+            if _orig is None:
+                sys.modules.pop(_n, None)
+            else:
+                sys.modules[_n] = _orig
 
 KEY_HEX = "00112233445566778899aabbccddeeff"
 KEY_BYTES = bytes.fromhex(KEY_HEX)
