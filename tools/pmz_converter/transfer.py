@@ -12,6 +12,7 @@ import datetime as _dt
 import hashlib
 import io
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -722,7 +723,7 @@ def _build_remote_extract_script(
     expected_files: Optional[int] = None,
 ) -> str:
     return (
-        "import os, shutil, sys, tarfile\n"
+        "import ntpath, os, shutil, sys, tarfile\n"
         f"parent = {parent_dir!r}\n"
         f"final_name = {final_name!r}\n"
         f"token = {token!r}\n"
@@ -749,7 +750,7 @@ def _build_remote_extract_script(
         "        for member in tf:\n"
         "            raw_name = member.name.replace('\\\\', '/')\n"
         "            rel = os.path.normpath(raw_name).replace('\\\\', '/')\n"
-        "            if os.path.splitdrive(raw_name)[0] or os.path.splitdrive(rel)[0] or os.path.isabs(rel) or rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
+        "            if ntpath.splitdrive(raw_name)[0] or ntpath.splitdrive(rel)[0] or os.path.splitdrive(raw_name)[0] or os.path.splitdrive(rel)[0] or os.path.isabs(raw_name) or os.path.isabs(rel) or rel.startswith('/') or rel == '..' or rel.startswith('../'):\n"
         "                raise RuntimeError('Unsafe tar path: ' + member.name)\n"
         "            if rel in ('', '.'):\n"
         "                continue\n"
@@ -1073,7 +1074,9 @@ def pull_save(
                 raw_name = member.name.replace("\\", "/")
                 rel = os.path.normpath(raw_name).replace("\\", "/")
                 if (
-                    os.path.splitdrive(raw_name)[0]
+                    ntpath.splitdrive(raw_name)[0]
+                    or ntpath.splitdrive(rel)[0]
+                    or os.path.splitdrive(raw_name)[0]
                     or os.path.splitdrive(rel)[0]
                     or os.path.isabs(raw_name)
                     or os.path.isabs(rel)
