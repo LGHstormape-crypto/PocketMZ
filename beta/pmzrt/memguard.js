@@ -103,6 +103,9 @@ function createMemGuard(opts) {
   const hardMB = opts.hardMB !== undefined ? Number(opts.hardMB) : 120;
   const swapHardMB = opts.swapHardMB !== undefined ? Number(opts.swapHardMB) : 120;
   const critMB = opts.critMB !== undefined ? Number(opts.critMB) : 80;
+  // Keep explicit caller policies; defaults reserve extra non-CMA headroom
+  // only when /proc confirms SwapTotal=0. Unknown swap retains legacy policy.
+  const swaplessCritMB = Number(opts.swaplessCritMB ?? opts.critMB ?? 115);
   const hardStreak = opts.hardStreak !== undefined ? Math.max(1, Number(opts.hardStreak)) : 3;
   const shrinkCooldownMs = opts.shrinkCooldownMs !== undefined ? Number(opts.shrinkCooldownMs) : 25000;
   const saveGraceMs = opts.saveGraceMs !== undefined ? Number(opts.saveGraceMs) : 3000;
@@ -138,7 +141,7 @@ function createMemGuard(opts) {
   }
 
   function isHardState(ev) {
-    return ev.availMB < critMB || (ev.hasConfiguredSwap && ev.availMB < hardMB && ev.swapMB < swapHardMB);
+    return ev.availMB < (ev.swapTotalMB === 0 ? swaplessCritMB : critMB) || (ev.hasConfiguredSwap && ev.availMB < hardMB && ev.swapMB < swapHardMB);
   }
 
   function tick() {
@@ -154,7 +157,8 @@ function createMemGuard(opts) {
 
     const t = now();
     const dropMB = prevAvailMB !== null ? (prevAvailMB - ev.availMB) : 0;
-    const isUrgentSwapless = !ev.hasConfiguredSwap && (ev.availMB < 105 || (dropMB >= 35 && ev.availMB < 130));
+    const urgentMB = ev.swapTotalMB === 0 ? 130 : 105;
+    const isUrgentSwapless = !ev.hasConfiguredSwap && (ev.availMB < urgentMB || (dropMB >= 35 && ev.availMB < 160));
     let lowAvail = ev.availMB < softMB;
     const highSwap = hasSwap && procSwapMB >= swapWatermarkMB && ev.availMB < swapSoftAvailMB;
     let isSoft = lowAvail || highSwap;
@@ -171,7 +175,7 @@ function createMemGuard(opts) {
         swapWatermarkMB = procSwapMB + swapSoftStepMB;
       }
       const reason = isUrgentSwapless
-        ? (ev.availMB < 105 ? 'urgent-avail' : 'urgent-drop')
+        ? (ev.availMB < urgentMB ? 'urgent-avail' : 'urgent-drop')
         : ((lowAvail && highSwap) ? 'avail+swap' : (highSwap ? 'swap' : 'avail'));
       try {
         onShrink({ availMB: ev.availMB, swapMB: ev.swapMB, swapTotalMB: ev.swapTotalMB, procSwapMB: hasSwap ? procSwapMB : null, watermarkMB: prevWatermarkMB, nextWatermarkMB: swapWatermarkMB, reason, urgent: isUrgentSwapless, info });
@@ -196,7 +200,10 @@ function createMemGuard(opts) {
     }
 
     streak += 1;
-    const effectiveHardStreak = (!ev.hasConfiguredSwap && ev.availMB < 50) ? 1 : hardStreak;
+    // Recheck after emergency eviction before exiting. Waiting three more
+    // ticks on a swapless machine can exhaust the remaining non-CMA pages.
+    const effectiveHardStreak = ev.swapTotalMB === 0 && opts.hardStreak === undefined
+      ? 1 : (!ev.hasConfiguredSwap && ev.availMB < 50) ? 1 : hardStreak;
     if (streak < effectiveHardStreak) {
       prevAvailMB = ev.availMB;
       return 'warn';

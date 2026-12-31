@@ -61,7 +61,6 @@
         }
     }
 
-    const IMAGE_BUDGET_PX = 16 * 1024 * 1024; // ~64 MB of RGBA (protected map images not counted out)
     const TEXTURE_GC_MAX_IDLE = 900;          // frames (~15 s), PIXI default 3600
     const AUDIO_SAMPLE_RATE = 24000;          // 0 = browser default
 

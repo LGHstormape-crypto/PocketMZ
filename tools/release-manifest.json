@@ -5,6 +5,7 @@
     "dst": "PocketMZ.sh"
   },
   "root_files": [
+    { "src": "patches/params.json", "dst": "patches/params.json" },
     { "src": "scripts/LICENSE", "dst": "LICENSE" },
     { "src": "scripts/README.md", "dst": "README.md" },
     { "src": "scripts/pocketmz.gptk", "dst": "pocketmz.gptk" },

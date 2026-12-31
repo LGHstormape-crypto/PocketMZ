@@ -4292,6 +4292,7 @@
         };
         const inspectParams = p => {
             if (!p || typeof p !== "object") return;
+            p.bootCachePictures = "false";
             p.catheBootPicture = "false";
             for (const pk of Object.keys(p)) {
                 if (/^sPictures/i.test(pk)) parseLlPictures(p[pk]);
@@ -4315,36 +4316,51 @@
             if (window.Bitmap) return new Bitmap(1, 1);
             return null;
         };
-        const wrapBootLoad = (holder, key) => {
+        // Some MZ versions capture the flag before this patch loads. Prefer the
+        // exact bulk loader. A closure-private ExStandingPicture needs the
+        // filename fallback used by MV. Never bypass the chained boot method.
+        const hooks = [];
+        const wrapBootLoad = (holder, key, label) => {
             if (!holder || typeof holder[key] !== "function" || holder[key]._pmzLlGuarded) return;
             const orig = holder[key];
-            holder[key] = function() {
-                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function" || llPicSet.size === 0) {
+            const guarded = function() {
+                const ex = typeof ExStandingPicture !== "undefined" ? ExStandingPicture : window.ExStandingPicture;
+                if (key === "onDatabaseLoaded" && ex && typeof ex.cachePictures === "function") {
+                    const cache = ex.cachePictures;
+                    const skip = () => {};
+                    try { ex.cachePictures = skip; } catch (_) {}
+                    if (ex.cachePictures === skip) {
+                        try { return orig.apply(this, arguments); }
+                        finally { ex.cachePictures = cache; }
+                    }
+                }
+                if (!window.ImageManager || typeof ImageManager.loadPicture !== "function" || !llPicSet.size) {
                     return orig.apply(this, arguments);
                 }
                 const origLoadPic = ImageManager.loadPicture;
-                ImageManager.loadPicture = function(filename) {
-                    const keyName = typeof filename === "string" ? filename.trim() : "";
-                    if (keyName && llPicSet.has(keyName)) {
+                const filter = function(filename) {
+                    if (typeof filename === "string" && llPicSet.has(filename.trim())) {
                         const empty = makeEmptyBmp();
                         if (empty) return empty;
                     }
                     return origLoadPic.apply(this, arguments);
                 };
-                try {
-                    return orig.apply(this, arguments);
-                } finally {
-                    ImageManager.loadPicture = origLoadPic;
-                }
+                try { ImageManager.loadPicture = filter; } catch (_) { return orig.apply(this, arguments); }
+                try { return orig.apply(this, arguments); }
+                finally { ImageManager.loadPicture = origLoadPic; }
             };
-            holder[key]._pmzLlGuarded = true;
+            guarded._pmzLlGuarded = true;
+            try { holder[key] = guarded; } catch (_) { return; }
+            if (holder[key] === guarded) hooks.push(label + "." + key);
         };
         if (window.Scene_Boot) {
-            wrapBootLoad(Scene_Boot, "loadSystemImages");
-            wrapBootLoad(Scene_Boot.prototype, "loadSystemImages");
+            wrapBootLoad(Scene_Boot, "loadSystemImages", "Scene_Boot");
+            wrapBootLoad(Scene_Boot.prototype, "loadSystemImages", "Scene_Boot.prototype");
+            wrapBootLoad(Scene_Boot.prototype, "onDatabaseLoaded", "Scene_Boot.prototype");
         }
-        if (typeof console !== "undefined" && console.log) {
-            console.log("PocketMZ_PluginFixes: LL_StandingPictureMV Scene_Boot preload disabled");
+        if (hooks.length && typeof console !== "undefined" && console.log) {
+            const plugin = hasPlugin("LL_StandingPictureMV") ? "LL_StandingPictureMV" : "LL_StandingPicture";
+            console.log("PocketMZ_PluginFixes: " + plugin + " boot guards installed: " + hooks.join(", ") + " pictures=" + llPicSet.size);
         }
     }
         },

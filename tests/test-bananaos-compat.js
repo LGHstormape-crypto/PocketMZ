@@ -1400,24 +1400,27 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
   assert(betaRunSrc.includes('MALLOC_ARENA_MAX=') && betaRunSrc.includes('MALLOC_MMAP_THRESHOLD_=') && betaRunSrc.includes('MALLOC_TRIM_THRESHOLD_='),
     'beta/run-pmzrun.sh must configure MALLOC_ARENA_MAX / MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_ on BananaOS/swapless');
 
-  // (g) beta-watchdog defaults _wd_crit to 65MB on swapless / BananaOS (< MEMGUARD 80MB), 90MB with swap, and respects override
-  assert(betaRunSrc.includes('_wd_crit=65') && betaRunSrc.includes('_wd_crit=90') && betaRunSrc.includes('smaps_rollup'),
-    'beta/run-pmzrun.sh must set _wd_crit=65 on swapless/BananaOS, 90 with swap, and log smaps_rollup');
+  // (g) beta-watchdog defaults _wd_crit to 110MB on swapless / BananaOS (< MEMGUARD 115MB), 90MB with swap, and respects override
+  assert(betaRunSrc.includes('_wd_crit=110') && betaRunSrc.includes('_wd_crit=90') && betaRunSrc.includes('smaps_rollup'),
+    'beta/run-pmzrun.sh must set _wd_crit=110 on swapless/BananaOS, 90 with swap, and log smaps_rollup');
   if (bashBin) {
     const tmpWd = fs.mkdtempSync(path.join(os.tmpdir(), 'pmz-wd-crit-'));
     try {
-      const wdMatch = betaRunSrc.match(/  if \[ -n "\$\{POCKETMZ_BETA_WD_CRIT_MB:-\}" \]; then[\s\S]*?\n  fi/);
+      const wdMatch = betaRunSrc.match(/  wd_read_meminfo < \/proc\/meminfo\n  if \[ -n "\$\{POCKETMZ_BETA_WD_CRIT_MB:-\}" \]; then[\s\S]*?\n  fi/);
       assert(wdMatch, 'watchdog crit selection block must exist in beta/run-pmzrun.sh');
+      const reader = betaRunSrc.match(/wd_read_meminfo\(\) \{[\s\S]*?\n\}/);
+      assert(reader, 'meminfo reader must exist');
       const resolveCrit = (hasSwap, envOverride) => {
         const snippet = wdMatch[0].replace('/etc/banana/board', '/nonexistent_board').replace('/run/banana', '/nonexistent_banana')
           .replace('/proc/meminfo', '<(printf "SwapTotal: %d kB\\n" ' + (hasSwap ? 524288 : 0) + ')');
         return execFileSync(bashBin, ['-c', `
           ${envOverride ? `export POCKETMZ_BETA_WD_CRIT_MB=${envOverride}` : 'unset POCKETMZ_BETA_WD_CRIT_MB'}
+          ${reader[0]}
           ${snippet}
           echo "$_wd_crit"
         `], { encoding: 'utf8' }).trim();
       };
-      assert.strictEqual(resolveCrit(false, ''), '65', 'swapless must default _wd_crit to 65MB');
+      assert.strictEqual(resolveCrit(false, ''), '110', 'swapless must default _wd_crit to 110MB');
       assert.strictEqual(resolveCrit(true, ''), '90', 'device with swap must keep _wd_crit=90MB');
       assert.strictEqual(resolveCrit(false, '72'), '72', 'explicit POCKETMZ_BETA_WD_CRIT_MB must override');
     } finally {
@@ -1605,14 +1608,14 @@ const memguardMod = require(path.join(REPO, 'beta', 'pmzrt', 'memguard.js'));
     readMemInfo: () => ({ memAvailableKB: availCur * 1024, swapFreeKB: 0, swapTotalKB: 0 }),
     readProcSwapMB: () => 0,
     onShrink: (ev) => shrinkEvents.push(ev),
-    onTerminate: () => { throw new Error('must not terminate at 95MB'); },
+    onTerminate: ev => { assert.strictEqual(ev.availMB, 95); },
   });
   assert.strictEqual(mgUrg.tick(), 'soft');
   assert.strictEqual(shrinkEvents.length, 1);
   assert.strictEqual(shrinkEvents[0].urgent, false);
   nowMs += 4000; // only 4s elapsed (< 10s normal swapless cooldown)
-  availCur = 95; // dropped 41MB and < 105MB
-  assert.strictEqual(mgUrg.tick(), 'soft');
+  availCur = 95; // dropped 41MB and remains below 115MB after urgent shrink
+  assert.strictEqual(mgUrg.tick(), 'terminated');
   assert.strictEqual(shrinkEvents.length, 2, 'swapless rapid drop 136->95MB in 4s must bypass 10s cooldown');
   assert.strictEqual(shrinkEvents[1].urgent, true, 'rapid drop shrink must set urgent=true');
 }

@@ -199,16 +199,57 @@ trap cleanup_beta EXIT
 trap 'cleanup_beta; exit 130' INT
 trap 'cleanup_beta; exit 143' TERM
 
+# sh (BusyBox ash or bash). Parse procfs in the watchdog process itself:
+# a new awk/sleep executable can stall faulting in squashfs pages under pressure.
+wd_read_meminfo() {
+  _avail="" _stotal="" _sfree=999999
+  while read -r _key _value _rest; do
+    case "$_key" in
+      MemAvailable:) _avail=$((_value / 1024)) ;;
+      SwapTotal:) _stotal=$_value ;;
+      SwapFree:) _sfree=$((_value / 1024)) ;;
+    esac
+  done
+}
+wd_wait() {
+  if [ "$_wd_timer" = 1 ]; then
+    read -r -t "$1" _unused <&8 || :
+  else
+    sleep "$1"
+  fi
+}
+wd_sample() {
+  wd_read_meminfo < /proc/meminfo || return 1
+  [ -n "$_avail" ] || return 1
+  _rss=0 _pswap=0
+  while read -r _key _value _rest; do
+    case "$_key" in
+      VmRSS:) _rss=$((_value / 1024)) ;;
+      VmSwap:) _pswap=$((_value / 1024)) ;;
+    esac
+  done < "/proc/$_wd_pid/status" || return 1
+  _reason=ok
+  if [ "$_avail" -lt "$_wd_crit" ]; then
+    _reason=crit-avail
+  elif [ "$_avail" -lt "$_wd_avail" ] && {
+    { [ "${_stotal:-0}" -gt 0 ] && [ "$_sfree" -lt "$_wd_swapfree" ]; } ||
+    [ "$_pswap" -ge "$_wd_pswap" ] || [ "$_rss" -ge "$_wd_rss" ]
+  }; then
+    _reason=low-avail+pressure
+  fi
+}
+
 start_beta_watchdog() {
   _wd_pid="$1"
   _wd_avail="${POCKETMZ_BETA_WD_AVAIL:-150}"
   _wd_swapfree="${POCKETMZ_BETA_WD_SWAPFREE:-180}"
   _wd_rss="${POCKETMZ_BETA_WD_RSS_MB:-460}"
   _wd_pswap="${POCKETMZ_BETA_WD_SWAP_MB:-140}"
+  wd_read_meminfo < /proc/meminfo
   if [ -n "${POCKETMZ_BETA_WD_CRIT_MB:-}" ]; then
     _wd_crit="$POCKETMZ_BETA_WD_CRIT_MB"
-  elif [ -f /etc/banana/board ] || [ -d /run/banana ] || awk '/^SwapTotal:/{exit ($2==0?0:1)}' /proc/meminfo 2>/dev/null; then
-    _wd_crit=65
+  elif [ "$_stotal" = 0 ] || [ -f /etc/banana/board ] || [ -d /run/banana ]; then
+    _wd_crit=110
   else
     _wd_crit=90
   fi
@@ -218,55 +259,50 @@ start_beta_watchdog() {
     [ -w /sys/fs/cgroup/unified/cgroup.procs ] && sh -c 'echo "$PPID" > /sys/fs/cgroup/unified/cgroup.procs' 2>/dev/null || true
     [ -w /sys/fs/cgroup/cgroup.procs ] && sh -c 'echo "$PPID" > /sys/fs/cgroup/cgroup.procs' 2>/dev/null || true
     [ -w /proc/self/oom_score_adj ] && echo -500 > /proc/self/oom_score_adj 2>/dev/null || true
+    # An unlinked read/write FIFO cannot return EOF. Probe read -t first
+    # (dash lacks it); never use the game's stdin as a timer.
+    _wd_timer=0
+    if read -r -t 1 _probe 2>/dev/null <<'WD_PROBE'
+ok
+WD_PROBE
+    then
+      _fifo="$PMZ_SESSION_MOUNTS_FILE.wait"
+      if mkfifo -m 600 "$_fifo" 2>/dev/null; then
+        exec 8<> "$_fifo"
+        rm -f "$_fifo"
+        _wd_timer=1
+      fi
+    fi
     _streak=0
     while kill -0 "$_wd_pid" 2>/dev/null; do
-      sleep 2
+      wd_wait 1
       kill -0 "$_wd_pid" 2>/dev/null || break
-      [ -r "/proc/$_wd_pid/status" ] || continue
-      _res=$(awk -v av="$_wd_avail" -v sf="$_wd_swapfree" -v pr="$_wd_rss" -v ps="$_wd_pswap" -v cr="$_wd_crit" '
-        NR==FNR {
-          if ($1=="MemAvailable:") avail=int($2/1024)
-          else if ($1=="SwapTotal:") stotal=int($2/1024)
-          else if ($1=="SwapFree:") sfree=int($2/1024)
-          next
-        }
-        $1=="VmRSS:" { rss=int($2/1024) }
-        $1=="VmSwap:" { pswap=int($2/1024) }
-        END {
-          if (avail == "") exit 1
-          if (stotal == "") stotal = 0
-          if (sfree == "") sfree = 999999
-          if (rss == "") rss = 0
-          if (pswap == "") pswap = 0
-          reason = ""
-          if (avail < cr) reason = "crit-avail"
-          else if (avail < av && ((stotal > 0 && sfree < sf) || pswap >= ps || rss >= pr)) reason = "low-avail+pressure"
-          printf "%s %d %d %d %d\n", (reason != "" ? reason : "ok"), avail, sfree, rss, pswap
-        }' /proc/meminfo "/proc/$_wd_pid/status" 2>/dev/null) || continue
-      set -- $_res
-      _reason="$1"; _avail="$2"; _sfree="$3"; _rss="$4"; _pswap="$5"
+      wd_sample 2>/dev/null || continue
       if [ "$_reason" != "ok" ] && [ -n "$_reason" ]; then
         _streak=$((_streak + 1))
       else
         _streak=0
       fi
-      if [ "$_streak" -ge "$_wd_streak" ]; then
+      if [ "$_reason" = crit-avail ] || [ "$_streak" -ge "$_wd_streak" ]; then
+        _diag="[beta-watchdog] OOM guard triggered (reason=${_reason}, streak=${_streak}): MemAvailable=${_avail}MB SwapFree=${_sfree}MB VmRSS=${_rss}MB VmSwap=${_pswap}MB pid=${_wd_pid}"
+        # The parent checks this marker immediately on child exit. Signal
+        # before optional diagnostics, with no external command in between.
+        printf '%s\n' "$_diag" > "$_wd_marker"
+        kill -TERM "$_wd_pid" 2>/dev/null || true
         _fd_n=0
         for _f in "/proc/$_wd_pid/fd"/*; do
           [ -e "$_f" ] && _fd_n=$((_fd_n + 1))
         done
-        _diag="[beta-watchdog] OOM guard triggered (reason=${_reason}, streak=${_streak}): MemAvailable=${_avail}MB SwapFree=${_sfree}MB VmRSS=${_rss}MB VmSwap=${_pswap}MB fds=${_fd_n} pid=${_wd_pid}"
         _smaps=""
         if [ -r "/proc/$_wd_pid/smaps_rollup" ]; then
-          _smaps=$(awk '/^(Rss|Pss|Anonymous):/{gsub(/:/,"",$1); printf "%s%s=%s%s", (n++?" ":""), $1, $2, $3}' "/proc/$_wd_pid/smaps_rollup" 2>/dev/null || true)
+          while read -r _key _value _unit; do
+            case "$_key" in Rss:|Pss:|Anonymous:) _smaps="$_smaps ${_key%:}=$_value$_unit" ;; esac
+          done 2>/dev/null < "/proc/$_wd_pid/smaps_rollup"
         fi
-        [ -n "$_smaps" ] && _diag="$_diag smaps=[$_smaps]"
-        echo "$_diag"
-        printf '%s\n' "$_diag" > "${_wd_marker}.tmp" && mv -f "${_wd_marker}.tmp" "$_wd_marker"
-        kill -TERM "$_wd_pid" 2>/dev/null || true
+        echo "$_diag fds=$_fd_n smaps=[$_smaps]"
         for _i in 1 2 3; do
           kill -0 "$_wd_pid" 2>/dev/null || break
-          sleep 1
+          wd_wait 1
         done
         if kill -0 "$_wd_pid" 2>/dev/null; then
           echo "[beta-watchdog] pid=${_wd_pid} still alive after SIGTERM, sending SIGKILL"
@@ -543,7 +579,11 @@ cat <<'PMZ_INNER_EOF' > "$PMZ_INNER_SCRIPT"
   fi
   _pmz_bind_ro "$RZ/beta/pmzrt/pmzrt.node" "$POCKETMZ_ROOT/opt/beta/pmzrt/pmzrt.node"
   [ -z "${ALSA_CONFIG_PATH:-}" ] && [ -f /tmp/pmz-asound-hw.conf ] && ALSA_CONFIG_PATH=/tmp/pmz-asound-hw.conf
-  if [ -f /etc/banana/board ] || [ -d /run/banana ] || awk '/^SwapTotal:/{exit ($2==0?0:1)}' /proc/meminfo 2>/dev/null; then
+  _swap_kb=""
+  while read -r _key _value _rest; do
+    if [ "$_key" = SwapTotal: ]; then _swap_kb=$_value; break; fi
+  done < /proc/meminfo
+  if [ -f /etc/banana/board ] || [ -d /run/banana ] || [ "$_swap_kb" = 0 ]; then
     export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}" MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}" MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}"
   fi
   PMZ_CHROOT_MOUNTED="$_PMZ_CHROOT_DID_MOUNT" exec bash "$RZ/pocketmz-chroot.sh" run /usr/bin/env ${HOSTGL_ENV:+"$HOSTGL_ENV"} ${MALLOC_ARENA_MAX:+MALLOC_ARENA_MAX="$MALLOC_ARENA_MAX"} ${MALLOC_MMAP_THRESHOLD_:+MALLOC_MMAP_THRESHOLD_="$MALLOC_MMAP_THRESHOLD_"} ${MALLOC_TRIM_THRESHOLD_:+MALLOC_TRIM_THRESHOLD_="$MALLOC_TRIM_THRESHOLD_"} ${WAYLAND_DISPLAY:+WAYLAND_DISPLAY="$WAYLAND_DISPLAY"} ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"} ${XKB_CONFIG_ROOT:+XKB_CONFIG_ROOT="$XKB_CONFIG_ROOT"} ${PULSE_SERVER:+PULSE_SERVER="$PULSE_SERVER"} ${ALSA_CONFIG_PATH:+ALSA_CONFIG_PATH="$ALSA_CONFIG_PATH"} ${ALSA_PLUGIN_DIR:+ALSA_PLUGIN_DIR="$ALSA_PLUGIN_DIR"} ${PMZ_ALSA_HOTPLUG:+PMZ_ALSA_HOTPLUG="$PMZ_ALSA_HOTPLUG"} ${PMZ_ALSA_STATE_FILE:+PMZ_ALSA_STATE_FILE="$PMZ_ALSA_STATE_FILE"} ${PMZ_ALSA_CONFIG_OUT:+PMZ_ALSA_CONFIG_OUT="$PMZ_ALSA_CONFIG_OUT"} ${SDL_JOYSTICK_LINUX_CLASSIC:+SDL_JOYSTICK_LINUX_CLASSIC="$SDL_JOYSTICK_LINUX_CLASSIC"} ${SDL_JOYSTICK_DEVICE:+SDL_JOYSTICK_DEVICE="$SDL_JOYSTICK_DEVICE"} ${SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS:+SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS="$SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"} ${SDL_TOUCH_MOUSE_EVENTS:+SDL_TOUCH_MOUSE_EVENTS="$SDL_TOUCH_MOUSE_EVENTS"} ${SDL_MOUSE_TOUCH_EVENTS:+SDL_MOUSE_TOUCH_EVENTS="$SDL_MOUSE_TOUCH_EVENTS"} ${SDL_GAMECONTROLLERCONFIG:+SDL_GAMECONTROLLERCONFIG="$SDL_GAMECONTROLLERCONFIG"} ${SDL_VIDEODRIVER:+SDL_VIDEODRIVER="$SDL_VIDEODRIVER"} ${SDL_BANANA_PANELS:+SDL_BANANA_PANELS="$SDL_BANANA_PANELS"} ${SDL_BANANA_TOP:+SDL_BANANA_TOP="$SDL_BANANA_TOP"} ${PMZ_DUAL_SCREEN:+PMZ_DUAL_SCREEN="$PMZ_DUAL_SCREEN"} ${PMZ_WIN_W:+PMZ_WIN_W="$PMZ_WIN_W"} ${PMZ_WIN_H:+PMZ_WIN_H="$PMZ_WIN_H"} ${PMZ_BOT_BL_PATH:+PMZ_BOT_BL_PATH="$PMZ_BOT_BL_PATH"} ${PMZ_TOP_BL_POWER:+PMZ_TOP_BL_POWER="$PMZ_TOP_BL_POWER"} ${PMZ_BOT_BL_POWER:+PMZ_BOT_BL_POWER="$PMZ_BOT_BL_POWER"} ${SDL_KMSDRM_FIRST:+SDL_KMSDRM_FIRST="$SDL_KMSDRM_FIRST"} ${SDL_KMSDRM_REQUIRE_DRM_MASTER:+SDL_KMSDRM_REQUIRE_DRM_MASTER="$SDL_KMSDRM_REQUIRE_DRM_MASTER"} ${SDL_VIDEO_FULLSCREEN_DISPLAY:+SDL_VIDEO_FULLSCREEN_DISPLAY="$SDL_VIDEO_FULLSCREEN_DISPLAY"} ${SDL_VIDEO_KMSDRM_CRTCID:+SDL_VIDEO_KMSDRM_CRTCID="$SDL_VIDEO_KMSDRM_CRTCID"} ${SDL_VIDEO_EGL_DRIVER:+SDL_VIDEO_EGL_DRIVER="$SDL_VIDEO_EGL_DRIVER"} ${SDL_VIDEO_GL_DRIVER:+SDL_VIDEO_GL_DRIVER="$SDL_VIDEO_GL_DRIVER"} ${GCDB:+SDL_GAMECONTROLLERCONFIG_FILE="$GCDB"} ${PMZ_PATCHES_DIR:+PMZ_PATCHES_DIR="$PMZ_PATCHES_DIR"} PMZ_GAMESRC="$PMZ_GAMESRC" PMZ_GLES="$PMZ_GLES" PMZ_GPU_WORKAROUNDS="$PMZ_GPU_WORKAROUNDS" mesa_glthread="${mesa_glthread:-false}" ${PAN_MESA_DEBUG:+PAN_MESA_DEBUG="$PAN_MESA_DEBUG"} MODE="$MODE" OUT="$OUTV" SAVE_DIR="$SAVE_DIR" SAVETEST="$SAVETEST" INPUTTEST="$INPUTTEST" PMZ_PLAYSELFTEST="$PMZ_PLAYSELFTEST" PMZ_VOLUME="$PMZ_VOLUME" PMZ_AUDIO="$PMZ_AUDIO" PMZ_AUDIO_DUMP="$PMZ_AUDIO_DUMP" PMZ_AUDIO_RATE="$PMZ_AUDIO_RATE" PMZ_AUDIO_BUF="$PMZ_AUDIO_BUF" AUDIOTEST="$AUDIOTEST" ${SDL_AUDIODRIVER:+SDL_AUDIODRIVER="$SDL_AUDIODRIVER"} PMZ_INPUTLOG="$PMZ_INPUTLOG" PMZ_GPTK=/tmp/pmz-gptk PMZ_USER_GPTK=/game/pocketmz.gptk PMZ_PATCHES="${PMZ_PATCHES-Handheld,HandheldMV,PluginFixes,Menu}" GAME="$GAME" POCKETMZ_HANDHELD_HOTKEYS="$POCKETMZ_HANDHELD_HOTKEYS" PMZ_NOQUIT="$PMZ_NOQUIT" PMZ_GUARD="$PMZ_GUARD" PMZ_GUARD_FORCE="$PMZ_GUARD_FORCE" PMZ_GUARD_BOOT_SEC="$PMZ_GUARD_BOOT_SEC" PMZ_FAIL_FILE="$PMZ_FAIL_FILE" PMZ_COMPAT_FILE="$PMZ_COMPAT_FILE" PMZ_PROBE_FILE="$PMZ_PROBE_FILE" PMZ_GLOBAL_REQUIRE="$PMZ_GLOBAL_REQUIRE" PMZ_EFFECT_ADD="$PMZ_EFFECT_ADD" PMZ_EFFEKSEER="$PMZ_EFFEKSEER" PMZ_BATTLE="$PMZ_BATTLE" PMZ_FREEZE="$PMZ_FREEZE" PMZ_TEXTPROF="$PMZ_TEXTPROF" PMZ_MTEST="$PMZ_MTEST" PMZ_PROFLOG="$PMZ_PROFLOG" PMZ_BATTLE_REAL="$PMZ_BATTLE_REAL" PMZ_BATTLE_SEC="$PMZ_BATTLE_SEC" PMZ_TROOP="$PMZ_TROOP" PMZ_ANIM="$PMZ_ANIM" PMZ_BATTLE_SHOT="$PMZ_BATTLE_SHOT" POCKETMZ_UI_LANG="$POCKETMZ_UI_LANG" POCKETMZ_LANG="$POCKETMZ_LANG" POCKETMZ_SMOOTH="$POCKETMZ_SMOOTH" POCKETMZ_RT_NOW="$POCKETMZ_RT_NOW" POCKETMZ_RT_GLOBAL="$POCKETMZ_RT_GLOBAL" POCKETMZ_BETA_INST="$POCKETMZ_BETA_INST" POCKETMZ_RENDER_SCALE="$POCKETMZ_RENDER_SCALE" POCKETMZ_DISPLAY_MODE="$POCKETMZ_DISPLAY_MODE" POCKETMZ_ES_DISPLAY_MODE="$POCKETMZ_ES_DISPLAY_MODE" POCKETMZ_ES_RENDER_SCALE="$POCKETMZ_ES_RENDER_SCALE" POCKETMZ_ES_SMOOTH="$POCKETMZ_ES_SMOOTH" POCKETMZ_ES_FPS="$POCKETMZ_ES_FPS" POCKETMZ_ES_SHOW_FPS="$POCKETMZ_ES_SHOW_FPS" POCKETMZ_ES_RUNTIME="$POCKETMZ_ES_RUNTIME" POCKETMZ_ES_STOP_ES="$POCKETMZ_ES_STOP_ES" POCKETMZ_ES_AUTOSAVE="$POCKETMZ_ES_AUTOSAVE" POCKETMZ_IMG_SCALE="$POCKETMZ_IMG_SCALE" POCKETMZ_IMG_CACHE="$POCKETMZ_IMG_CACHE" POCKETMZ_WIN_SCALE="$POCKETMZ_WIN_SCALE" POCKETMZ_GC="$POCKETMZ_GC" POCKETMZ_SE_CACHE="$POCKETMZ_SE_CACHE" POCKETMZ_MAP_CACHE="$POCKETMZ_MAP_CACHE" POCKETMZ_KEEP_IMAGES="$POCKETMZ_KEEP_IMAGES" POCKETMZ_PRELOAD_SYSTEM="$POCKETMZ_PRELOAD_SYSTEM" POCKETMZ_TILE_ATLAS="$POCKETMZ_TILE_ATLAS" POCKETMZ_PRELOAD_FIX="$POCKETMZ_PRELOAD_FIX" POCKETMZ_COMPAT_MODE="$POCKETMZ_COMPAT_MODE" POCKETMZ_MAP_REFRESH_GUARD="$POCKETMZ_MAP_REFRESH_GUARD" POCKETMZ_CLOSED_WIN_SKIP="$POCKETMZ_CLOSED_WIN_SKIP" POCKETMZ_EMPTY_CHAR_SKIP="$POCKETMZ_EMPTY_CHAR_SKIP" POCKETMZ_EMPTY_PIC_SKIP="$POCKETMZ_EMPTY_PIC_SKIP" POCKETMZ_TONEFILTER_FIX="$POCKETMZ_TONEFILTER_FIX" POCKETMZ_SKIPBRANCH_CACHE="$POCKETMZ_SKIPBRANCH_CACHE" POCKETMZ_EVENTS_CACHE="$POCKETMZ_EVENTS_CACHE" POCKETMZ_EVENT_DEP_INDEX="$POCKETMZ_EVENT_DEP_INDEX" POCKETMZ_MZ_VISUAL_THROTTLE="$POCKETMZ_MZ_VISUAL_THROTTLE" POCKETMZ_PCB_PROXY_CACHE="$POCKETMZ_PCB_PROXY_CACHE" POCKETMZ_MAPLIGHT_CACHE="$POCKETMZ_MAPLIGHT_CACHE" POCKETMZ_SOR_MINIMAP_FIX="$POCKETMZ_SOR_MINIMAP_FIX" POCKETMZ_SELFSWITCH_CACHE="$POCKETMZ_SELFSWITCH_CACHE" POCKETMZ_CLAMP_OPT="$POCKETMZ_CLAMP_OPT" POCKETMZ_APNG_FAST="$POCKETMZ_APNG_FAST" POCKETMZ_MOG_PARTYHUD_FIX="$POCKETMZ_MOG_PARTYHUD_FIX" POCKETMZ_BLOOM_OPT="$POCKETMZ_BLOOM_OPT" POCKETMZ_ALPHAFILTER_SKIP="$POCKETMZ_ALPHAFILTER_SKIP" PMZ_FBO_INVALIDATE="$PMZ_FBO_INVALIDATE" PMZ_SHADER="$PMZ_SHADER" PMZ_PANGO_LANG="$PMZ_PANGO_LANG" PMZ_MAX_WORKERS="$PMZ_MAX_WORKERS" PMZ_BGRA_UPLOAD="$PMZ_BGRA_UPLOAD" PMZ_DIRTY_UPLOAD="$PMZ_DIRTY_UPLOAD" PMZ_GPU_FX="$PMZ_GPU_FX" PMZ_GPU_BLUR="$PMZ_GPU_BLUR" PMZ_ORPHAN="$PMZ_ORPHAN" PMZ_GL_MEM_WEIGHT="$PMZ_GL_MEM_WEIGHT" PMZ_CS_CACHE_MB="$PMZ_CS_CACHE_MB" PMZ_MEM_SOFT_MB="$PMZ_MEM_SOFT_MB" PMZ_MEM_HARD_MB="$PMZ_MEM_HARD_MB" PMZ_SWAP_HARD_MB="$PMZ_SWAP_HARD_MB" POCKETMZ_DEFAULT_FPS="${POCKETMZ_DEFAULT_FPS:-60}" TOUCH="$POCKETMZ_TOUCH" PMZ_GLDEBUG="$POCKETMZ_GLDEBUG" PMZ_HINT="$PMZ_HINT" PMZ_HINTMETRICS="$PMZ_HINTMETRICS" PMZ_AA="$PMZ_AA" PMZ_PROF="$PMZ_PROF" PMZ_SPIKE_MS="$PMZ_SPIKE_MS" POCKETMZ_BENCH_METRICS="$POCKETMZ_BENCH_METRICS" POCKETMZ_BENCH_AUTOQUIT_MS="$POCKETMZ_BENCH_AUTOQUIT_MS" PMZ_CPUPROF="$PMZ_CPUPROF" PMZ_CPUPROF2="$PMZ_CPUPROF2" PMZ_CPUPROF3="$PMZ_CPUPROF3" PMZ_NOBLUR="$PMZ_NOBLUR" PMZ_TEXT_TOL="$PMZ_TEXT_TOL" SHOT2="${SHOT2:-}" SHOT4="${SHOT4:-/opt/beta/shots/map-beta-play.png}" MAPADV="${MAPADV:-0}" TELEPORT="$TELEPORT" SHOT5="${SHOT5:-/opt/beta/shots/map-beta-walk.png}" SHOT3="${SHOT3:-/opt/beta/shots/map-beta.png}" MAPHOLD="${MAPHOLD:-10000}" SHOT="${SHOT:-/opt/beta/shots/title-beta.png}" HOLD="$POCKETMZ_HOLD" MAXSEC="$POCKETMZ_MAXSEC" /usr/bin/node --max-old-space-size=256 --expose-gc ${PMZ_NODEFLAGS:---maglev} /opt/beta/pmzrun.js

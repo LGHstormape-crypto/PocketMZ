@@ -93,6 +93,11 @@ for ent in mf.get("root_files", []):
     else:
         raise RuntimeError(f"missing required file: {p}")
 
+# The beta VFS and NW.js both require these overrides before plugins initialize.
+with open(os.path.join(stage, "patches", "params.json"), encoding="utf-8") as f:
+    if not isinstance(json.load(f), dict):
+        raise ValueError("invalid patches/params.json")
+
 # Optional root files (e.g. THIRD-PARTY.txt generated when packing rootfs.sqfs)
 for ent in mf.get("optional_root_files", []):
     p = os.path.join(rz, ent["dst"])

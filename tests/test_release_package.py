@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Regression tests for tools/release-manifest.json, tools/release_manifest.py, and packaging scripts."""
 
+import json
 import os
 import re
 import shutil
@@ -30,6 +31,33 @@ class TestReleasePackage(unittest.TestCase):
     def test_manifest_valid_no_dupes_no_missing(self):
         errs = validate_manifest(REPO, self.mf, require_native=False)
         self.assertEqual(errs, [], f"manifest validation failed: {errs}")
+
+    def test_plugin_overrides_in_sync_and_zip(self):
+        rel = "patches/params.json"
+        entry = {"src": rel, "dst": rel}
+        self.assertIn(entry, self.mf["root_files"])
+        pairs = resolve_data_entries(REPO, self.mf, include_native=False, include_optional=False)
+        self.assertIn((rel, rel), pairs)
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = os.path.join(tmp, "stage")
+            data = os.path.join(stage, "PocketMZ", "data")
+            for src, dst in pairs:
+                target = os.path.join(data, dst)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copyfile(os.path.join(REPO, src), target)
+            out = os.path.join(tmp, "test.zip")
+            build_zip(stage, out, self.mf)
+            with zipfile.ZipFile(out) as archive:
+                params = json.loads(archive.read("PocketMZ/data/" + rel))
+                for plugin in ("LL_StandingPicture", "LL_StandingPictureMV"):
+                    for flag in ("bootCachePictures", "catheBootPicture"):
+                        self.assertEqual(params[plugin][flag], "false")
+            with open(os.path.join(data, rel), "w", encoding="utf-8") as f:
+                f.write("{")
+            with self.assertRaises(ValueError):
+                build_zip(stage, out, self.mf)
+        self.mf["root_files"].remove(entry)
+        self.assertTrue(any(rel in e for e in validate_manifest(REPO, self.mf)))
 
     def test_vendor_sdl2_included_and_forbidden_excluded(self):
         pairs = resolve_data_entries(REPO, self.mf, include_native=False, include_optional=False)
@@ -109,10 +137,12 @@ class TestReleasePackage(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "beta", "pmzrt"), exist_ok=True)
             os.makedirs(os.path.join(tmp, "scripts", "ports"), exist_ok=True)
             os.makedirs(os.path.join(tmp, "scripts", "vendor", "sdl2"), exist_ok=True)
-            # Minimal dummy manifest targeting pmzrt.node only
+            os.makedirs(os.path.join(tmp, "patches"))
+            shutil.copyfile(os.path.join(REPO, "patches/params.json"), os.path.join(tmp, "patches/params.json"))
+            # Minimal manifest including mandatory plugin overrides
             mini_mf = {
                 "port_entry": {"src": "scripts/ports/PocketMZ.sh", "dst": "PocketMZ.sh"},
-                "root_files": [],
+                "root_files": [{"src": "patches/params.json", "dst": "patches/params.json"}],
                 "optional_root_files": [],
                 "scripts_runtime": [],
                 "beta_files": [],
@@ -162,9 +192,12 @@ class TestReleasePackage(unittest.TestCase):
             with open(os.path.join(stage, "PocketMZ", "data", "README.md"), "wb") as f:
                 f.write(b"hi\n")
 
+            patch_dir = os.path.join(stage, "PocketMZ", "data", "patches")
+            os.makedirs(patch_dir)
+            shutil.copy(os.path.join(REPO, "patches/params.json"), patch_dir)
             out_zip = os.path.join(tmp, "out.zip")
             cnt, digest = build_zip(stage, out_zip, self.mf)
-            self.assertEqual(cnt, 3)
+            self.assertEqual(cnt, 4)
             self.assertEqual(len(digest), 64)
             with zipfile.ZipFile(out_zip, "r") as zf:
                 for info in zf.infolist():

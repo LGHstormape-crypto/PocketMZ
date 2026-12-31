@@ -91,6 +91,13 @@ async function afterScript(name) {
     if (typeof effekseer !== 'undefined' && EFK_FAKE) effekseer.createContext = () => makeFakeEffekseerContext();
   }
   if (name === 'plugins') {
+    // Report effective VFS parameters before plugin code can capture or mutate them.
+    for (const pl of $plugins) {
+      if (pl && pl.status && /^LL_StandingPicture(MV)?$/.test(pl.name)) {
+        const params = pl.parameters || {};
+        log('plugins.js: ' + pl.name + ' bootCachePictures=' + params.bootCachePictures + ' catheBootPicture=' + params.catheBootPicture);
+      }
+    }
     const before = $plugins.length;
     $plugins = $plugins.filter(p => !p.name.startsWith(SKIP_PREFIX) || KEEP_PATCHES.includes(p.name));
     if (KEEP_PATCHES.includes('PocketMZ_Debug') && !$plugins.some(p => p.name === 'PocketMZ_Debug')) $plugins.push({ name: 'PocketMZ_Debug', status: true, description: '', parameters: {} });   // like pocketmz-run.sh in dev mode

@@ -377,16 +377,31 @@ function shrinkCaches(opts) {
     }
   } catch (e) {}
 
+  // Count textures before bitmap eviction too: Bitmap.destroy can remove them
+  // synchronously. PIXI 5's legacy textureManager getter warns on access.
+  let managed = null;
+  try {
+    const textures = rendererRef && rendererRef.texture && rendererRef.texture.managedTextures;
+    if (Array.isArray(textures)) managed = textures;
+    else {
+      const tm = rendererRef && rendererRef.textureManager;
+      if (tm && Array.isArray(tm._managedTextures)) managed = tm._managedTextures;
+    }
+  } catch (_) {}
+  const texBefore = managed ? managed.length : null;
   let imgDropped = 0;
   let orphanDropped = 0;
   try {
     if (typeof ImageManager !== 'undefined' && ImageManager && typeof ImageManager.gkdTrimCache === 'function') {
-      const imgBudgetLimit = isSwapless ? (36 * 1024 * 1024) : (64 * 1024 * 1024);
+      // acct.imageLive counts RGBA bytes; both engines trim in pixels.
+      const megaPx = 1024 * 1024;
+      const imgBudgetLimit = (isSwapless ? 8 : 16) * megaPx * 4;
       const overImgBudget = typeof acct !== 'undefined' && acct && acct.imageLive > imgBudgetLimit;
       const forceSwaplessLow = isSwapless && availBefore !== null && availBefore < 120;
       if (isCritical || o.forceImgTrim || overImgBudget || forceSwaplessLow) {
-        const imgBudget = o.urgent ? (4 * 1024 * 1024) : (forceSwaplessLow ? (6 * 1024 * 1024) : (isCritical ? (12 * 1024 * 1024) : undefined));
-        imgDropped = (imgBudget !== undefined ? ImageManager.gkdTrimCache(imgBudget) : ImageManager.gkdTrimCache()) || 0;
+        const imgBudgetPx = o.urgent ? 4 * megaPx : forceSwaplessLow ? 6 * megaPx :
+          isSwapless ? 8 * megaPx : isCritical ? 12 * megaPx : undefined;
+        imgDropped = (imgBudgetPx !== undefined ? ImageManager.gkdTrimCache(imgBudgetPx) : ImageManager.gkdTrimCache()) || 0;
         orphanDropped = (ImageManager._pmzOrphanDrop | 0) || 0;
       }
     }
@@ -396,10 +411,7 @@ function shrinkCaches(opts) {
   let texManagedAfter = null;
   try {
     const tgc = rendererRef && rendererRef.textureGC;
-    const tm = rendererRef && rendererRef.textureManager;
-    const managed = tm && Array.isArray(tm._managedTextures) ? tm._managedTextures : null;
     if (tgc && typeof tgc.run === 'function' && (isCritical || o.urgent || imgDropped > 0 || orphanDropped > 0)) {
-      const texBefore = managed ? managed.length : null;
       const origMaxIdle = tgc.maxIdle;
       try {
         tgc.maxIdle = (isCritical || o.urgent) ? Math.min(origMaxIdle, 30) : Math.min(origMaxIdle, 120);
@@ -407,21 +419,21 @@ function shrinkCaches(opts) {
       } finally {
         tgc.maxIdle = origMaxIdle;
       }
-      if (managed) {
-        texManagedAfter = managed.length;
-        if (texBefore !== null) texDropped = Math.max(0, texBefore - texManagedAfter);
-      }
-      if (texDropped > 0 && typeof mainGL !== 'undefined' && mainGL && typeof mainGL.flush === 'function') {
-        try { mainGL.flush(); } catch (e) {}
-      }
-    } else if (managed) {
-      texManagedAfter = managed.length;
     }
   } catch (e) {}
+  if (managed) {
+    texManagedAfter = managed.length;
+    texDropped = Math.max(0, texBefore - texManagedAfter);
+    if (texDropped > 0 && typeof mainGL !== 'undefined' && mainGL && typeof mainGL.flush === 'function') {
+      try { mainGL.flush(); } catch (e) {}
+    }
+  }
 
   let didGc = false;
-  if (o.runGc && typeof global.gc === 'function') {
-    try { global.gc(); didGc = true; } catch (e) {}
+  if (o.runGc || (isSwapless && (imgDropped > 0 || texDropped > 0))) {
+    if (typeof global.gc === 'function') {
+      try { global.gc(); didGc = true; } catch (e) {}
+    }
     if (typeof pmz !== 'undefined' && pmz && typeof pmz.mallocTrim === 'function') {
       try { pmz.mallocTrim(); } catch (e) {}
     }
@@ -523,6 +535,7 @@ const memGuard = memguard.createMemGuard({
   hardMB: proc.env.PMZ_MEM_HARD_MB !== undefined && proc.env.PMZ_MEM_HARD_MB !== '' ? parseFloat(proc.env.PMZ_MEM_HARD_MB) : 120,
   swapHardMB: proc.env.PMZ_SWAP_HARD_MB !== undefined && proc.env.PMZ_SWAP_HARD_MB !== '' ? parseFloat(proc.env.PMZ_SWAP_HARD_MB) : 120,
   shrinkCooldownMs: proc.env.PMZ_MEM_COOLDOWN_MS !== undefined && proc.env.PMZ_MEM_COOLDOWN_MS !== '' ? parseFloat(proc.env.PMZ_MEM_COOLDOWN_MS) : 25000,
+  swaplessCritMB: 115,
   swapSoftInitMB: 150,
   swapSoftStepMB: 48,
   swapSoftResetMB: 120,
@@ -534,7 +547,7 @@ const memGuard = memguard.createMemGuard({
     const isSwapless = swapTotalMB === 0;
     const gcAvailLimit = isSwapless ? 195 : 180;
     const runGc = !!urgent || heapMB > 120 || availMB < gcAvailLimit;
-    shrinkCaches({ reason, availMB, swapMB, swapTotalMB, procSwapMB, watermarkMB, runGc, forceImgTrim: !!urgent, trimTargetBytes: urgent ? 0 : undefined });
+    shrinkCaches({ reason, availMB, swapMB, swapTotalMB, procSwapMB, watermarkMB, urgent, runGc, forceImgTrim: !!urgent, trimTargetBytes: urgent ? 0 : undefined });
   },
   getPendingSaves: () => pendingSaves + activeSaveWrites,
   onTerminate: ({ availMB, swapMB }) => {
@@ -552,7 +565,16 @@ const memGuard = memguard.createMemGuard({
   log,
 });
 setInterval(() => {
-  try { memGuard.tick(); } catch (e) {}
+  try {
+    memGuard.tick();
+    if (typeof PROBE_FILE !== 'undefined' && PROBE_FILE) {
+      const mi = memguard.parseMemInfo(fs.readFileSync('/proc/meminfo', 'utf8'));
+      const scene = typeof SceneManager !== 'undefined' && SceneManager._scene;
+      log('MEMPROBE scene=' + (scene ? scene.constructor.name : '-') +
+        ' pix=' + MB(acct.imageLive).toFixed(1) + ' rss=' + MB(proc.memoryUsage().rss).toFixed(1) +
+        ' avail=' + (mi.memAvailableKB / 1024).toFixed(1));
+    }
+  } catch (e) {}
 }, 1000).unref();
 proc.on('uncaughtException', e => { otherErrors.push('uncaught: ' + (e && e.stack || e)); log('UNCAUGHT', e && e.stack || e); if (!guardBooted) guardFail('uncaught error at boot: ' + String(e && e.stack || e).split('\n').slice(0, 2).join(' ')); });
 proc.on('unhandledRejection', e => { otherErrors.push('unhandled: ' + (e && e.stack || e)); log('UNHANDLED', e && e.stack || e); if (!guardBooted) guardFail('unhandled rejection at boot: ' + String(e && e.stack || e).split('\n').slice(0, 2).join(' ')); });
@@ -1675,6 +1697,13 @@ async function afterScript(name) {
     if (typeof effekseer !== 'undefined' && EFK_FAKE) effekseer.createContext = () => makeFakeEffekseerContext();
   }
   if (name === 'plugins') {
+    // Report effective VFS parameters before plugin code can capture or mutate them.
+    for (const pl of $plugins) {
+      if (pl && pl.status && /^LL_StandingPicture(MV)?$/.test(pl.name)) {
+        const params = pl.parameters || {};
+        log('plugins.js: ' + pl.name + ' bootCachePictures=' + params.bootCachePictures + ' catheBootPicture=' + params.catheBootPicture);
+      }
+    }
     const before = $plugins.length;
     $plugins = $plugins.filter(p => !p.name.startsWith(SKIP_PREFIX) || KEEP_PATCHES.includes(p.name));
     if (KEEP_PATCHES.includes('PocketMZ_Debug') && !$plugins.some(p => p.name === 'PocketMZ_Debug')) $plugins.push({ name: 'PocketMZ_Debug', status: true, description: '', parameters: {} });   // like pocketmz-run.sh in dev mode

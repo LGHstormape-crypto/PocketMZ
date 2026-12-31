@@ -91,6 +91,20 @@ def resolve_data_entries(repo_dir, manifest, include_native=True, include_option
     return pairs
 
 
+PARAMS = "patches/params.json"
+
+
+def check_patch_params(root):
+    with open(os.path.join(root, PARAMS), encoding="utf-8") as f:
+        overrides = json.load(f)
+    if not isinstance(overrides, dict):
+        raise ValueError("plugin overrides must be an object")
+    for name in ("LL_StandingPicture", "LL_StandingPictureMV"):
+        params = overrides.get(name)
+        if not isinstance(params, dict) or any(params.get(k) != "false" for k in ("bootCachePictures", "catheBootPicture")):
+            raise ValueError(f"{name} must disable both boot preload flags")
+
+
 def validate_manifest(repo_dir, manifest, require_native=False):
     errors = []
     forbidden = manifest.get("forbidden_patterns", [])
@@ -106,6 +120,12 @@ def validate_manifest(repo_dir, manifest, require_native=False):
             errors.append(f"missing required vendor file: {req_v}")
 
     pairs = resolve_data_entries(repo_dir, manifest, include_native=True, include_optional=False)
+    if (PARAMS, PARAMS) not in pairs:
+        errors.append(f"missing required runtime mapping: {PARAMS}")
+    try:
+        check_patch_params(repo_dir)
+    except (OSError, ValueError) as exc:
+        errors.append(f"invalid {PARAMS}: {exc}")
     seen_dst = {}
     for src_rel, dst_rel in pairs:
         if is_forbidden(src_rel, forbidden) or is_forbidden(dst_rel, forbidden):
@@ -151,6 +171,7 @@ def validate_manifest(repo_dir, manifest, require_native=False):
 
 def build_zip(src_dir, out_zip, manifest):
     forbidden = manifest.get("forbidden_patterns", [])
+    check_patch_params(os.path.join(src_dir, "PocketMZ", "data"))
     exec_set = set(manifest.get("executables", []))
     entries = []
     for dp, dns, fns in os.walk(src_dir):

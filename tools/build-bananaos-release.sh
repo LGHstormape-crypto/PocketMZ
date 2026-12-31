@@ -182,11 +182,12 @@ else
     cp -f "$REPO_DIR/beta/pmzrt/$pmzrt_f" "$WORK/sqfs-root/opt/beta/pmzrt/$pmzrt_f"
   done < <("$PY" "$RM_PY" --repo "$REPO_DIR" --manifest "$MANIFEST" list --kind pmzrt-runtime | tr -d '\r')
   rm -f "$WORK/sqfs-root/opt/beta/patches/"*.js
-  for p in "$REPO_DIR/patches/"PocketMZ_*.js; do
-    [ -f "$p" ] || continue
-    [ "$(basename "$p")" = "PocketMZ_Debug.js" ] && continue
-    cp -f "$p" "$WORK/sqfs-root/opt/beta/patches/"
-  done
+  while IFS=$'\t' read -r src_rel dst_rel; do
+    case "$dst_rel" in
+      patches/*) cp -f "$REPO_DIR/$src_rel" "$WORK/sqfs-root/opt/beta/$dst_rel" ;;
+    esac
+  done < <("$PY" "$RM_PY" --repo "$REPO_DIR" --manifest "$MANIFEST" list --kind pairs | tr -d '\r')
+  test -s "$WORK/sqfs-root/opt/beta/patches/params.json"
   mksquashfs "$WORK/sqfs-root" "$WORK/beta-runtime.sqfs" -comp gzip -b 131072 -noappend -all-root -quiet
 fi
 

@@ -29,13 +29,12 @@ const idxMarker = pocketmzRun.indexOf('if [ -f "$BETA_WD_MARKER" ]; then');
 const idxFallback = pocketmzRun.indexOf('bs_write false "$BWHY"');
 assert(idxMarker > 0 && idxFallback > idxMarker, 'watchdog marker check must precede bs_write/NW.js fallback');
 
-// 2. Threshold parity check matching the awk decision logic in beta/run-pmzrun.sh
+// 2. Threshold parity check matching the shell decision logic in beta/run-pmzrun.sh
 function evalWatchdogTick(meminfoText, statusText, opts = {}) {
   const av = opts.av ?? 150;
   const sf = opts.sf ?? 180;
   const pr = opts.pr ?? 460;
   const ps = opts.ps ?? 140;
-  const cr = opts.cr ?? 90;
   const mAvail = /MemAvailable:\s+(\d+)/.exec(meminfoText);
   const mStotal = /SwapTotal:\s+(\d+)/.exec(meminfoText);
   const mSfree = /SwapFree:\s+(\d+)/.exec(meminfoText);
@@ -44,6 +43,7 @@ function evalWatchdogTick(meminfoText, statusText, opts = {}) {
   if (!mAvail) return 'skip';
   const avail = Math.floor(Number(mAvail[1]) / 1024);
   const stotal = mStotal ? Math.floor(Number(mStotal[1]) / 1024) : 400;
+  const cr = opts.cr ?? (stotal === 0 ? 110 : 90);
   const sfree = mSfree ? Math.floor(Number(mSfree[1]) / 1024) : 999999;
   const rss = mRss ? Math.floor(Number(mRss[1]) / 1024) : 0;
   const pswap = mSwap ? Math.floor(Number(mSwap[1]) / 1024) : 0;
@@ -78,4 +78,31 @@ assert.strictEqual(
   'ok'
 );
 
+// Run the actual sampling and first-hit branch against synthetic procfs.
+const { execFileSync } = require('child_process');
+const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';
+const wd = runPmzrun.slice(runPmzrun.indexOf('wd_read_meminfo() {'), runPmzrun.indexOf('  WD_PID=$!'));
+const helpers = wd.slice(0, wd.indexOf('start_beta_watchdog()'));
+const setup = wd.slice(wd.indexOf('  _wd_pid='), wd.indexOf('  _wd_marker='));
+const decide = wd.slice(wd.indexOf('      if [ "$_reason" !='), wd.indexOf('        _fd_n='));
+assert(helpers.includes('while read -r') && !/\bawk\b/.test(wd), 'watchdog must use builtins to sample procfs');
+assert(decide.includes('kill -TERM "$_wd_pid"'), 'critical path must signal before optional diagnostics');
+const sample = (mb, rss, swap, streak) => {
+  const script = [
+    'set -e', 'set -- 123', 'unset POCKETMZ_BETA_WD_CRIT_MB POCKETMZ_BETA_WD_STREAK',
+    helpers, setup, '_wd_marker=/dev/null', '_streak=' + streak,
+    'kill() { echo "$1 $_reason $_streak"; exit 0; }',
+    'wd_sample', decide, 'fi', 'echo "wait $_reason $_streak"',
+  ].join('\n').replace(/\/proc\/meminfo/g, '<(printf "MemAvailable: ' + mb * 1024 +
+    ' kB\\nSwapTotal: ' + swap * 1024 + ' kB\\nSwapFree: ' + swap * 1024 + ' kB\\n")')
+    .replace('"/proc/$_wd_pid/status"', '<(printf "VmRSS: ' + rss * 1024 + ' kB\\nVmSwap: 0 kB\\n")')
+    .replace('/etc/banana/board', '/nonexistent_board').replace('/run/banana', '/nonexistent_banana');
+  return execFileSync(bash, ['-c', script], { encoding: 'utf8' }).trim();
+};
+assert.strictEqual(sample(110, 220, 0, 0), 'wait ok 0');
+assert.strictEqual(sample(109, 220, 0, 0), '-TERM crit-avail 1');
+assert.strictEqual(sample(135, 465, 0, 0), 'wait low-avail+pressure 1');
+assert.strictEqual(sample(135, 465, 0, 2), '-TERM low-avail+pressure 3');
+assert.strictEqual(sample(109, 220, 512, 0), 'wait ok 0');
+assert.strictEqual(sample(89, 220, 512, 0), '-TERM crit-avail 1');
 console.log('test-beta-watchdog ok');
