@@ -10,6 +10,10 @@ const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
 const REPO = path.resolve(__dirname, '..');
+const PY_ENV = Object.assign({}, process.env, {
+  PYTHONUTF8: '1',
+  PYTHONIOENCODING: 'utf-8',
+});
 
 function findBash() {
   const cands = process.platform === 'win32'
@@ -24,7 +28,7 @@ function findBash() {
 function findPy() {
   const cands = [process.env.PYTHON, 'python3', 'python', 'C:\\Users\\storm\\AppData\\Local\\Python\\bin\\python.exe'].filter(Boolean);
   for (const p of cands) {
-    try { execFileSync(p, ['-c', 'import sys'], { stdio: 'ignore' }); return p; } catch (_) {}
+    try { execFileSync(p, ['-c', 'import sys'], { stdio: 'ignore', env: PY_ENV }); return p; } catch (_) {}
   }
   throw new Error('python not found');
 }
@@ -178,14 +182,14 @@ function testShellRel3AndFs2Fs3Fs4Fs6Fs8() {
     "a/b:c*d?e\"f<g>h|i",
   ];
   for (const s of samples) {
-    const shVal = execFileSync(bash, ['-c', `${pyShim}\n${mSan[0]}\nsanitize_id "$1"`, '--', s], { encoding: 'utf8' }).trim();
+    const shVal = execFileSync(bash, ['-c', `${pyShim}\n${mSan[0]}\nsanitize_id "$1"`, '--', s], { encoding: 'utf8', env: PY_ENV }).trim();
     const pyVal = execFileSync(py, ['-c', `
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("pmz_lib", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 print(mod.game_id(sys.argv[2]))
-`, path.join(REPO, 'scripts', 'pocketmz-library.py'), '/roms/rpgmaker/' + s], { encoding: 'utf8' }).trim();
+`, path.join(REPO, 'scripts', 'pocketmz-library.py'), '/roms/rpgmaker/' + s], { encoding: 'utf8', env: PY_ENV }).trim();
     if (s !== '..' && s !== '.' && !s.includes('/')) {
       assert.strictEqual(shVal, pyVal, `sanitize_id mismatch for ${JSON.stringify(s)}: sh=${shVal} vs py=${pyVal}`);
     }
@@ -207,7 +211,7 @@ print(mod.game_id(sys.argv[2]))
       const d = path.join(bkDir, `2026120${i}-010000`);
       fs.mkdirSync(d);
       fs.writeFileSync(path.join(d, 'file1.rmmzsave'), validMz, 'utf8');
-      execFileSync(py, ['-c', valMatch[1], d]);
+      execFileSync(py, ['-c', valMatch[1], d], { env: PY_ENV });
       const meta = JSON.parse(fs.readFileSync(path.join(d, 'snapshot.json'), 'utf8'));
       assert.ok(!meta.corrupt, `healthy snapshot ${i} must not be marked corrupt`);
     }
@@ -217,11 +221,11 @@ print(mod.game_id(sys.argv[2]))
       fs.mkdirSync(d);
       fs.writeFileSync(path.join(d, 'file1.rmmzsave'), validMz, 'utf8');
       fs.writeFileSync(path.join(d, 'file4.rpgsave'), 'MZ_BINARY_CROSSLINKED_GARBAGE', 'utf8');
-      execFileSync(py, ['-c', valMatch[1], d]);
+      execFileSync(py, ['-c', valMatch[1], d], { env: PY_ENV });
       const meta = JSON.parse(fs.readFileSync(path.join(d, 'snapshot.json'), 'utf8'));
       assert.strictEqual(meta.corrupt, true, `corrupt snapshot ${i} must be tagged corrupt=true`);
       assert.deepStrictEqual(meta.corruptFiles, ['file4.rpgsave']);
-      execFileSync(py, ['-c', rotMatch[1], bkDir]);
+      execFileSync(py, ['-c', rotMatch[1], bkDir], { env: PY_ENV });
     }
     const left = fs.readdirSync(bkDir).sort();
     for (let i = 1; i <= 5; i++) {

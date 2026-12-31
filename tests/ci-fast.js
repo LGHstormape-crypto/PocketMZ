@@ -6,6 +6,10 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const REPO = path.resolve(__dirname, '..');
+const CHILD_ENV = Object.assign({}, process.env, {
+  PYTHONUTF8: '1',
+  PYTHONIOENCODING: 'utf-8',
+});
 
 function walk(dir, filterFn, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -26,7 +30,7 @@ function findPython() {
   const candidates = [process.env.PYTHON, 'python3', 'python'].filter(Boolean);
   for (const cmd of candidates) {
     try {
-      execFileSync(cmd, ['--version'], { stdio: 'ignore' });
+      execFileSync(cmd, ['--version'], { stdio: 'ignore', env: CHILD_ENV });
       return cmd;
     } catch (_) {}
   }
@@ -35,7 +39,7 @@ function findPython() {
 
 function main() {
   // 0. Module assembly consistency check
-  execFileSync(process.execPath, [path.join(REPO, 'tools', 'build-modules.js'), '--check'], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(REPO, 'tools', 'build-modules.js'), '--check'], { stdio: 'inherit', env: CHILD_ENV });
 
   // 1. LF check on all .sh, .py/.pyw (non-vendor), and scripts/VERSION
   const lfFiles = [];
@@ -61,7 +65,7 @@ function main() {
     walk(path.join(REPO, sub), (_, n) => n.endsWith('.js'), jsFiles);
   }
   for (const f of jsFiles.sort()) {
-    execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });
+    execFileSync(process.execPath, ['--check', f], { stdio: 'pipe', env: CHILD_ENV });
   }
   console.log('[ci-fast] node --check OK (' + jsFiles.length + ' .js files)');
 
@@ -71,7 +75,7 @@ function main() {
     ...walk(path.join(REPO, 'tests'), (_, n) => /^test-.*\.js$/.test(n)),
   ].sort();
   for (const t of unitTests) {
-    execFileSync(process.execPath, [t], { stdio: 'inherit', cwd: path.dirname(t) });
+    execFileSync(process.execPath, [t], { stdio: 'inherit', cwd: path.dirname(t), env: CHILD_ENV });
   }
   console.log('[ci-fast] JS unit tests OK (' + unitTests.length + ' files)');
 
@@ -80,21 +84,21 @@ function main() {
   const pyFiles = walk(path.join(REPO, 'scripts'), (fp, n) => !fp.replace(/\\/g, '/').includes('/scripts/vendor/') && (n.endsWith('.py') || n.endsWith('.pyw')))
     .concat(walk(path.join(REPO, 'tools'), (_, n) => n.endsWith('.py') || n.endsWith('.pyw')))
     .sort();
-  execFileSync(py, ['-m', 'py_compile', ...pyFiles], { stdio: 'inherit' });
+  execFileSync(py, ['-m', 'py_compile', ...pyFiles], { stdio: 'inherit', env: CHILD_ENV });
   console.log('[ci-fast] py_compile OK (' + pyFiles.length + ' .py/.pyw files)');
 
   for (const st of ['scripts/pocketmz-cache-trim.py', 'scripts/pocketmz-launcher.py', 'scripts/pocketmz-probe.py', 'scripts/pocketmz-compat-aggregate.py']) {
-    execFileSync(py, [path.join(REPO, st), '--selftest'], { stdio: 'inherit' });
+    execFileSync(py, [path.join(REPO, st), '--selftest'], { stdio: 'inherit', env: CHILD_ENV });
   }
-  execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_meta.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_scrape.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_bench_regression.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_pmz_converter.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_transfer.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_library_dedup.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_release_package.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_r3_batch1_launcher.py')], { stdio: 'inherit' });
-  execFileSync(py, [path.join(REPO, 'tests/test_r3_batch4_converter.py')], { stdio: 'inherit' });
+  execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_meta.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_pocketmz_scrape.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_bench_regression.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_pmz_converter.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_transfer.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_library_dedup.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_release_package.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_r3_batch1_launcher.py')], { stdio: 'inherit', env: CHILD_ENV });
+  execFileSync(py, [path.join(REPO, 'tests/test_r3_batch4_converter.py')], { stdio: 'inherit', env: CHILD_ENV });
   console.log('[ci-fast] Python selftests OK');
 }
 

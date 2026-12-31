@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   fast-checks:
     runs-on: ubuntu-latest
@@ -17,6 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Python test dependencies
+        run: python3 -m pip install --disable-pip-version-check pillow || python3 -m pip install --disable-pip-version-check --break-system-packages pillow
       - name: Run bash -n and fast host checks
         run: bash scripts/pocketmz-ci.sh
 
@@ -30,5 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Python test dependencies
+        run: python -m pip install --disable-pip-version-check pillow
       - name: Run cross-platform fast checks (JS + Python .py/.pyw)
         run: node tests/ci-fast.js
