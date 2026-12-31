@@ -34,7 +34,7 @@ static int g_inited, g_es3, g_has_bgra, g_fbo_invalidate = 1, g_max_tex_size = 0
 
 // Independent non-blocking evdev MT Type-B touchscreen reader (for BananaOS bottom panel GT911)
 #define PMZ_TS_SLOTS 8
-static int g_ts_fd = -1, g_ts_cur_slot = 0;
+static int g_ts_fd = -1, g_ts_cur_slot = 0, g_ts_num_slots = PMZ_TS_SLOTS;
 static int g_ts_min_x = 0, g_ts_max_x = 1023, g_ts_min_y = 0, g_ts_max_y = 767;
 static int g_ts_out_w = 1024, g_ts_out_h = 768;
 static char g_ts_name[128] = "";
@@ -67,7 +67,9 @@ static int ts_norm(int v, int mn, int mx, int out_sz) {
 
 static void pmz_touch_reset_state(void) {
   g_ts_cur_slot = 0;
+  g_ts_num_slots = PMZ_TS_SLOTS;
   memset(g_ts_slots, 0, sizeof g_ts_slots);
+  for (int s = 0; s < PMZ_TS_SLOTS; s++) g_ts_slots[s].id = -1;
   g_ts_prev_cnt = 0; g_ts_prev_slot = -1;
   g_ts_prev_x = 0; g_ts_prev_y = 0; g_ts_prev_two = 0;
 }
@@ -76,18 +78,28 @@ static void pmz_touch_reset_state(void) {
 #define SYN_DROPPED 3
 #endif
 
-static int pmz_touch_sync_slots(void) {
-  if (g_ts_fd < 0) return 0;
+static void pmz_touch_query_slot_caps(void) {
   struct input_absinfo slot_info = {0};
-  if (ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &slot_info) == 0) {
+  if (g_ts_fd >= 0 && ioctl(g_ts_fd, EVIOCGABS(ABS_MT_SLOT), &slot_info) == 0) {
+    int nslots = (slot_info.maximum >= 0) ? (slot_info.maximum + 1) : PMZ_TS_SLOTS;
+    if (nslots < 1) nslots = 1;
+    if (nslots > PMZ_TS_SLOTS) nslots = PMZ_TS_SLOTS;
+    g_ts_num_slots = nslots;
     int sv = slot_info.value;
-    g_ts_cur_slot = (sv >= 0 && sv < PMZ_TS_SLOTS) ? sv : 0;
+    g_ts_cur_slot = (sv >= 0 && sv < g_ts_num_slots) ? sv : 0;
   } else {
+    g_ts_num_slots = PMZ_TS_SLOTS;
     g_ts_cur_slot = 0;
   }
+}
+
+static int pmz_touch_sync_slots(void) {
+  if (g_ts_fd < 0) return 0;
+  pmz_touch_query_slot_caps();
+  int nslots = (g_ts_num_slots >= 1 && g_ts_num_slots <= PMZ_TS_SLOTS) ? g_ts_num_slots : PMZ_TS_SLOTS;
   struct { uint32_t code; int32_t values[PMZ_TS_SLOTS]; } req;
-  memset(&req, 0, sizeof req);
   req.code = ABS_MT_TRACKING_ID;
+  for (int s = 0; s < PMZ_TS_SLOTS; s++) req.values[s] = -1;
   if (ioctl(g_ts_fd, EVIOCGMTSLOTS(sizeof req), &req) < 0) return 0;
   int32_t tids[PMZ_TS_SLOTS];
   memcpy(tids, req.values, sizeof tids);
@@ -104,7 +116,7 @@ static int pmz_touch_sync_slots(void) {
   int32_t ys[PMZ_TS_SLOTS];
   if (has_y) memcpy(ys, req.values, sizeof ys);
 
-  for (int s = 0; s < PMZ_TS_SLOTS; s++) {
+  for (int s = 0; s < nslots; s++) {
     if (tids[s] >= 0) {
       g_ts_slots[s].active = 1;
       g_ts_slots[s].id = tids[s];
@@ -113,7 +125,15 @@ static int pmz_touch_sync_slots(void) {
     } else {
       g_ts_slots[s].active = 0;
       g_ts_slots[s].id = -1;
+      g_ts_slots[s].x = 0;
+      g_ts_slots[s].y = 0;
     }
+  }
+  for (int s = nslots; s < PMZ_TS_SLOTS; s++) {
+    g_ts_slots[s].active = 0;
+    g_ts_slots[s].id = -1;
+    g_ts_slots[s].x = 0;
+    g_ts_slots[s].y = 0;
   }
   return 1;
 }
@@ -181,9 +201,10 @@ static void pmz_touch_open(void) {
     }
     g_ts_fd = fd;
     snprintf(g_ts_name, sizeof g_ts_name, "%s", nm);
+    pmz_touch_query_slot_caps();
     if (pmz_touch_sync_slots()) {
       int cnt = 0, pslot = -1;
-      for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { cnt++; if (pslot < 0) pslot = s; }
+      for (int s = 0; s < g_ts_num_slots; s++) if (g_ts_slots[s].active) { cnt++; if (pslot < 0) pslot = s; }
       g_ts_prev_cnt = cnt; g_ts_prev_slot = pslot;
       if (pslot >= 0) { g_ts_prev_x = g_ts_slots[pslot].x; g_ts_prev_y = g_ts_slots[pslot].y; }
       g_ts_prev_two = cnt >= 2 ? 1 : 0;
@@ -381,27 +402,29 @@ static void pmz_touch_poll(napi_env env, napi_value arr, uint32_t *n) {
       struct input_event *ev = &evs[i];
       if (ev->type == EV_ABS) {
         if (ev->code == ABS_MT_SLOT) {
-          g_ts_cur_slot = (ev->value >= 0 && ev->value < PMZ_TS_SLOTS) ? ev->value : 0;
-        } else if (ev->code == ABS_MT_TRACKING_ID) {
-          if (ev->value >= 0) { g_ts_slots[g_ts_cur_slot].active = 1; g_ts_slots[g_ts_cur_slot].id = ev->value; }
-          else { g_ts_slots[g_ts_cur_slot].active = 0; }
-        } else if (ev->code == ABS_MT_POSITION_X) {
-          g_ts_slots[g_ts_cur_slot].x = ts_norm(ev->value, g_ts_min_x, g_ts_max_x, g_ts_out_w);
-        } else if (ev->code == ABS_MT_POSITION_Y) {
-          g_ts_slots[g_ts_cur_slot].y = ts_norm(ev->value, g_ts_min_y, g_ts_max_y, g_ts_out_h);
+          g_ts_cur_slot = (ev->value >= 0 && ev->value < g_ts_num_slots) ? ev->value : -1;
+        } else if (g_ts_cur_slot >= 0 && g_ts_cur_slot < g_ts_num_slots) {
+          if (ev->code == ABS_MT_TRACKING_ID) {
+            if (ev->value >= 0) { g_ts_slots[g_ts_cur_slot].active = 1; g_ts_slots[g_ts_cur_slot].id = ev->value; }
+            else { g_ts_slots[g_ts_cur_slot].active = 0; g_ts_slots[g_ts_cur_slot].id = -1; }
+          } else if (ev->code == ABS_MT_POSITION_X) {
+            g_ts_slots[g_ts_cur_slot].x = ts_norm(ev->value, g_ts_min_x, g_ts_max_x, g_ts_out_w);
+          } else if (ev->code == ABS_MT_POSITION_Y) {
+            g_ts_slots[g_ts_cur_slot].y = ts_norm(ev->value, g_ts_min_y, g_ts_max_y, g_ts_out_h);
+          }
         }
       } else if (ev->type == EV_SYN && ev->code == SYN_DROPPED) {
         if (pmz_touch_sync_slots()) {
           int cnt = 0, pslot = -1;
-          for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) cnt++;
+          for (int s = 0; s < g_ts_num_slots; s++) if (g_ts_slots[s].active) cnt++;
           if (cnt == 0 && g_ts_prev_cnt > 0) {
             pmz_touch_emit(env, arr, n, "touchend", g_ts_prev_x, g_ts_prev_y, 0, g_ts_prev_two);
             g_ts_prev_cnt = 0; g_ts_prev_slot = -1; g_ts_prev_two = 0;
           } else if (cnt > 0) {
-            if (g_ts_prev_slot >= 0 && g_ts_prev_slot < PMZ_TS_SLOTS && g_ts_slots[g_ts_prev_slot].active) {
+            if (g_ts_prev_slot >= 0 && g_ts_prev_slot < g_ts_num_slots && g_ts_slots[g_ts_prev_slot].active) {
               pslot = g_ts_prev_slot;
             } else {
-              for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { pslot = s; break; }
+              for (int s = 0; s < g_ts_num_slots; s++) if (g_ts_slots[s].active) { pslot = s; break; }
             }
             g_ts_prev_cnt = cnt; g_ts_prev_slot = pslot;
             if (pslot >= 0) { g_ts_prev_x = g_ts_slots[pslot].x; g_ts_prev_y = g_ts_slots[pslot].y; }
@@ -413,11 +436,11 @@ static void pmz_touch_poll(napi_env env, napi_value arr, uint32_t *n) {
         }
       } else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
         int cnt = 0, pslot = -1;
-        for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) cnt++;
-        if (g_ts_prev_slot >= 0 && g_ts_prev_slot < PMZ_TS_SLOTS && g_ts_slots[g_ts_prev_slot].active) {
+        for (int s = 0; s < g_ts_num_slots; s++) if (g_ts_slots[s].active) cnt++;
+        if (g_ts_prev_slot >= 0 && g_ts_prev_slot < g_ts_num_slots && g_ts_slots[g_ts_prev_slot].active) {
           pslot = g_ts_prev_slot;
         } else {
-          for (int s = 0; s < PMZ_TS_SLOTS; s++) if (g_ts_slots[s].active) { pslot = s; break; }
+          for (int s = 0; s < g_ts_num_slots; s++) if (g_ts_slots[s].active) { pslot = s; break; }
         }
         int px = (pslot >= 0) ? g_ts_slots[pslot].x : g_ts_prev_x;
         int py = (pslot >= 0) ? g_ts_slots[pslot].y : g_ts_prev_y;
@@ -445,6 +468,8 @@ static napi_value TouchInfo(napi_env env, napi_callback_info info) {
   set_int(env, o, "minX", g_ts_min_x); set_int(env, o, "maxX", g_ts_max_x);
   set_int(env, o, "minY", g_ts_min_y); set_int(env, o, "maxY", g_ts_max_y);
   set_int(env, o, "outW", g_ts_out_w); set_int(env, o, "outH", g_ts_out_h);
+  set_int(env, o, "numSlots", g_ts_num_slots);
+  set_int(env, o, "activeCount", g_ts_prev_cnt);
   return o;
 }
 
