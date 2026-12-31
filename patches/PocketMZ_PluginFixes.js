@@ -3285,10 +3285,18 @@
             return true;
         };
 
+        const hasVisibleChild = ch => {
+            if (!ch || !ch.length) return false;
+            for (let i = 0, n = ch.length; i < n; i++) {
+                const c = ch[i];
+                if (c && c.visible && c.renderable !== false && (c.worldAlpha === undefined || c.worldAlpha > 0)) return true;
+            }
+            return false;
+        };
+
         const wrappedRenderAdvanced = function(renderer) {
             const filters = this.filters;
-            if (!this._mask && !this.filterArea && filters && filters.length > 0 &&
-                (this.worldAlpha >= 0.998 || !this.children || this.children.length === 0)) {
+            if (!this._mask && filters && filters.length > 0) {
                 let af = null, count = 0;
                 for (let i = 0; i < filters.length; i++) {
                     const flt = filters[i];
@@ -3298,16 +3306,23 @@
                     }
                 }
                 if (count === 1 && af instanceof AlphaFilterCls &&
-                    Math.abs(af.alpha - 1) <= 0.002 &&
                     (af.blendMode === undefined || af.blendMode === NORMAL) &&
-                    (!af.state || af.state.blendMode === NORMAL) &&
-                    plainBlend(this)) {
-                    this._render(renderer);
-                    const ch = this.children;
-                    for (let i = 0, j = ch.length; i < j; i++) {
-                        ch[i].render(renderer);
+                    (!af.state || af.state.blendMode === NORMAL)) {
+                    const emptyTex = !(this._texture && this._texture.valid && (!PIXI.Texture || this._texture !== PIXI.Texture.EMPTY));
+                    if (emptyTex && !hasVisibleChild(this.children)) {
+                        return;
                     }
-                    return;
+                    if (!this.filterArea &&
+                        (this.worldAlpha >= 0.998 || !this.children || this.children.length === 0) &&
+                        Math.abs(af.alpha - 1) <= 0.002 &&
+                        plainBlend(this)) {
+                        this._render(renderer);
+                        const ch = this.children;
+                        for (let i = 0, j = ch.length; i < j; i++) {
+                            ch[i].render(renderer);
+                        }
+                        return;
+                    }
                 }
             }
             return _origRenderAdvanced.call(this, renderer);

@@ -1395,6 +1395,17 @@ function dualNeedsDraw() {
   return dualState.dirty || dualState.forceFrames > 0 || dualState.clearBothFrames > 0;
 }
 
+function dualCanCoalesceModeA(wasMenuOpen) {
+  if (!dualState.active || dualState.mode !== 'A') return false;
+  if (wasMenuOpen || dualState.menuWasOpen) return false;
+  if (typeof isMenuOpen === 'function' && isMenuOpen()) return false;
+  if (dualState.pendingMode || dualState.captureTopPending || dualState.captureBotPending) return false;
+  if (dualState.pendingMenuEnter || dualState.d1MaskBotUntilReady || dualState.d2MaskTopUntilReady) return false;
+  if (dualState.clearBothFrames > 0) return false;
+  if (mainGL && mainGL._clearFrames > 0) return false;
+  return true;
+}
+
 function dualEnsureGL() {
   if (dualState.glReady) return true;
   if (dualState.glFailed) return false;

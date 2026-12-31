@@ -325,9 +325,22 @@ function frameLoop() {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
       const ovPostNeed = (ppActive || hasFsVid) && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
+      const wasDualMenuOpen = !!(typeof dualState !== 'undefined' && dualState.menuWasOpen);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
+      let suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
+      let deferModeADualSwap = false;
+      if (dualActive && dualDirty && !drew && !ovSwapped && !ovPostNeed &&
+          !menuPaused && !ppActive && !hasFsVid && !shotPending && frames.length > 0 &&
+          typeof dualCanCoalesceModeA === 'function' && dualCanCoalesceModeA(wasDualMenuOpen)) {
+        const idleMs = lastGameDrewAt > 0 ? (tStart - lastGameDrewAt) : Infinity;
+        if (idleMs <= 120) {
+          deferModeADualSwap = true;
+        } else if (typeof repaintTopForDualIdle === 'function' && !repaintTopForDualIdle() && idleMs <= 500) {
+          deferModeADualSwap = true;
+        }
+      }
+      if (deferModeADualSwap) suppressEmptyDualSwap = true;
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
@@ -337,6 +350,9 @@ function frameLoop() {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+          if (!drew && !ovSwapped && ov && ovWasVis && mainGL && typeof ovComputeLayout === 'function' && typeof ovDrawDirect === 'function') {
+            try { ovDrawDirect(mainGL, ovComputeLayout()); } catch (_) {}
+          }
           if (mainGL) { mainGL._defaultFboId = savedDefFbo; }
         }
         if (typeof dualPresent === 'function') dualPresent(drew);

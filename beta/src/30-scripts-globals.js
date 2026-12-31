@@ -662,3 +662,29 @@ function overlayFrame(gameDrew, now, postPresent) {
   overlayFrame.n = (overlayFrame.n || 0) + 1;
   return false;
 }
+function repaintTopForDualIdle() {
+  if (typeof PIXI === 'undefined' || typeof Graphics === 'undefined') return false;
+  if (MV ? !(Graphics._renderer && Graphics._renderer.gl) : !(Graphics.app && Graphics.app.renderer)) return false;
+  const R = MV ? Graphics._renderer : Graphics.app.renderer;
+  const last = R && R._lastObjectRendered;
+  const curScene = typeof SceneManager !== 'undefined' && SceneManager._scene;
+  if (!last || (curScene && last !== curScene)) return false;
+  const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
+  const t = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
+  try {
+    protoRender.call(R, last);
+  } catch (e) {
+    if (MV && R.currentRenderer && R.currentRenderer.sprites) R.currentRenderer.currentIndex = 0;
+    log('dual idle top redraw skipped: ' + (e && e.message));
+    return false;
+  } finally {
+    if (t) _spk.ovRenderMs += nowMs() - t;
+  }
+  R._lastObjectRendered = last;
+  if (ov && ovWasVis && mainGL) {
+    const layout = ovComputeLayout();
+    ovDrawDirect(mainGL, layout);
+    R._lastObjectRendered = last;
+  }
+  return true;
+}

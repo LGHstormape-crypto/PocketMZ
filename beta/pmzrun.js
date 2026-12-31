@@ -951,9 +951,22 @@ function frameLoop() {
         try { ovSwapped = !!overlayFrame(drew, tStart); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
       }
       const ovPostNeed = (ppActive || hasFsVid) && typeof ovPostDrawCheck === 'function' && ovPostDrawCheck(drew, tStart);
+      const wasDualMenuOpen = !!(typeof dualState !== 'undefined' && dualState.menuWasOpen);
       const dualDirty = (typeof dualNeedsDraw === 'function') ? !!dualNeedsDraw() : false;
       const menuPaused = (typeof isMenuOpen === 'function' && isMenuOpen());
-      const suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
+      let suppressEmptyDualSwap = dualActive && (!ppActive || pp.mode === 'passthrough') && !menuPaused && !drew && !ovSwapped && !ovPostNeed && !dualDirty && frames.length > 0;
+      let deferModeADualSwap = false;
+      if (dualActive && dualDirty && !drew && !ovSwapped && !ovPostNeed &&
+          !menuPaused && !ppActive && !hasFsVid && !shotPending && frames.length > 0 &&
+          typeof dualCanCoalesceModeA === 'function' && dualCanCoalesceModeA(wasDualMenuOpen)) {
+        const idleMs = lastGameDrewAt > 0 ? (tStart - lastGameDrewAt) : Infinity;
+        if (idleMs <= 120) {
+          deferModeADualSwap = true;
+        } else if (typeof repaintTopForDualIdle === 'function' && !repaintTopForDualIdle() && idleMs <= 500) {
+          deferModeADualSwap = true;
+        }
+      }
+      if (deferModeADualSwap) suppressEmptyDualSwap = true;
       const tJs = nowMs();
       tEnd = tJs;
       if ((drew || ovSwapped || dualDirty || ovPostNeed) && !suppressEmptyDualSwap) {
@@ -963,6 +976,9 @@ function frameLoop() {
           const savedDefFbo = mainGL ? mainGL._defaultFboId : 0;
           if (mainGL) { mainGL._defaultFboId = 0; if (!mainGL._fb) pmz.bindFramebuffer(0x8D40, 0); }
           try { ovSwapped = !!overlayFrame(drew, tStart, true); } catch (e) { if (!overlayFrame.failed) { overlayFrame.failed = 1; otherErrors.push('overlay: ' + e.stack); log('OVERLAY ERROR', e && e.stack); } }
+          if (!drew && !ovSwapped && ov && ovWasVis && mainGL && typeof ovComputeLayout === 'function' && typeof ovDrawDirect === 'function') {
+            try { ovDrawDirect(mainGL, ovComputeLayout()); } catch (_) {}
+          }
           if (mainGL) { mainGL._defaultFboId = savedDefFbo; }
         }
         if (typeof dualPresent === 'function') dualPresent(drew);
@@ -2267,6 +2283,32 @@ function overlayFrame(gameDrew, now, postPresent) {
   if (mainGL) ovDrawDirect(mainGL, layout);
   overlayFrame.n = (overlayFrame.n || 0) + 1;
   return false;
+}
+function repaintTopForDualIdle() {
+  if (typeof PIXI === 'undefined' || typeof Graphics === 'undefined') return false;
+  if (MV ? !(Graphics._renderer && Graphics._renderer.gl) : !(Graphics.app && Graphics.app.renderer)) return false;
+  const R = MV ? Graphics._renderer : Graphics.app.renderer;
+  const last = R && R._lastObjectRendered;
+  const curScene = typeof SceneManager !== 'undefined' && SceneManager._scene;
+  if (!last || (curScene && last !== curScene)) return false;
+  const protoRender = (MV ? PIXI.WebGLRenderer : PIXI.Renderer).prototype.render;
+  const t = typeof _spk !== 'undefined' && _spk ? nowMs() : 0;
+  try {
+    protoRender.call(R, last);
+  } catch (e) {
+    if (MV && R.currentRenderer && R.currentRenderer.sprites) R.currentRenderer.currentIndex = 0;
+    log('dual idle top redraw skipped: ' + (e && e.message));
+    return false;
+  } finally {
+    if (t) _spk.ovRenderMs += nowMs() - t;
+  }
+  R._lastObjectRendered = last;
+  if (ov && ovWasVis && mainGL) {
+    const layout = ovComputeLayout();
+    ovDrawDirect(mainGL, layout);
+    R._lastObjectRendered = last;
+  }
+  return true;
 }
 // --- module: beta/src/40-input-mouse.js ---
 // ---------- input: SDL events -> engine keyboard & virtual mouse events ----------
@@ -4355,6 +4397,17 @@ function dualNeedsDraw() {
   if (dualState.mode === 'C') return false;
   if (dualState.pendingMenuEnter || dualState.d1MaskBotUntilReady || dualState.d2MaskTopUntilReady) return true;
   return dualState.dirty || dualState.forceFrames > 0 || dualState.clearBothFrames > 0;
+}
+
+function dualCanCoalesceModeA(wasMenuOpen) {
+  if (!dualState.active || dualState.mode !== 'A') return false;
+  if (wasMenuOpen || dualState.menuWasOpen) return false;
+  if (typeof isMenuOpen === 'function' && isMenuOpen()) return false;
+  if (dualState.pendingMode || dualState.captureTopPending || dualState.captureBotPending) return false;
+  if (dualState.pendingMenuEnter || dualState.d1MaskBotUntilReady || dualState.d2MaskTopUntilReady) return false;
+  if (dualState.clearBothFrames > 0) return false;
+  if (mainGL && mainGL._clearFrames > 0) return false;
+  return true;
 }
 
 function dualEnsureGL() {

@@ -852,6 +852,24 @@
     //     the GL scissor test. Anything unusual (offscreen target such as a fade or snapshot,
     //     another mask, rotation, changed filter, ADD/MULTIPLY... children whose blending
     //     would differ without the offscreen pass) uses the stock filter path.
+    const _winAbEnvOff = key => {
+        const env = window.process && process.env;
+        if (!env) return false;
+        const v = String(env["PMZ_" + key + "_OFF"] || env["POCKETMZ_" + key + "_OFF"] || "").trim().toLowerCase();
+        if (v === "1" || v === "true" || v === "on" || v === "yes") return true;
+        const v2 = String(env["POCKETMZ_" + key] || "").trim().toLowerCase();
+        return v2 === "0" || v2 === "off" || v2 === "false";
+    };
+    if (window.PMZ_WINCLIP_OFF === undefined && _winAbEnvOff("WINCLIP")) window.PMZ_WINCLIP_OFF = true;
+    if (window.PMZ_BACKCACHE_OFF === undefined && _winAbEnvOff("BACKCACHE")) window.PMZ_BACKCACHE_OFF = true;
+    if (window.PMZ_WLSTENCIL_OFF === undefined && _winAbEnvOff("WLSTENCIL")) window.PMZ_WLSTENCIL_OFF = true;
+    if (window.PMZ_WINCLIP_OFF || window.PMZ_BACKCACHE_OFF || window.PMZ_WLSTENCIL_OFF) {
+        try {
+            console.info("[PocketMZ] window render A/B off: WINCLIP=" + !!window.PMZ_WINCLIP_OFF +
+                " BACKCACHE=" + !!window.PMZ_BACKCACHE_OFF + " WLSTENCIL=" + !!window.PMZ_WLSTENCIL_OFF);
+        } catch (_) {}
+    }
+
     if (window.Window && Window.prototype._createClientArea && PIXI.filters && PIXI.filters.AlphaFilter) {
         const NORMAL = PIXI.BLEND_MODES.NORMAL;
         const plainBlend = c => {
@@ -1050,6 +1068,7 @@
                 while (children.length > 0) {
                     const win = children.pop();
                     if (win._isWindow && win.visible && win.openness > 0) {
+                        gl.enable(gl.STENCIL_TEST);
                         gl.stencilFunc(gl.EQUAL, 0, 0xffffffff);
                         gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
                         win.render(renderer);
@@ -1066,6 +1085,7 @@
                             gl.stencilMask(0xffffffff);
                             gl.clearStencil(1);
                             gl.clear(gl.STENCIL_BUFFER_BIT);
+                            gl.clearStencil(0);
                             gl.disable(gl.SCISSOR_TEST);
                         }
                         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
