@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -551,7 +552,8 @@ class TestR3Batch4Converter(unittest.TestCase):
 
     # ---- CV-6: win_long_path + shortened Work.base & .~pmzc ----
     def test_cv6_win_long_path_and_short_work_dir(self):
-        with mock.patch("pmz_converter.winpath.os.name", "nt"):
+        fake_nt_os = types.SimpleNamespace(name="nt", fspath=os.fspath, path=ntpath)
+        with mock.patch("pmz_converter.winpath.os", fake_nt_os):
             p = win_long_path(r"C:\games\long\dir\file.png")
             self.assertTrue(p.startswith("\\\\?\\"), p)
             self.assertEqual(win_long_path(p), p)
